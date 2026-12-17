@@ -161,6 +161,25 @@ export function buildFastMannequinCollider(mannequin: CompiledMannequin): FastCo
     }
   }
 
+  // Gentle vertical C1 smoothing pass eliminates piecewise-linear slice kinks (e.g. neck-shoulder fillet)
+  const smNx = new Float32Array(normX);
+  const smNy = new Float32Array(normY);
+  const smNz = new Float32Array(normZ);
+  for (let iy = 1; iy < nY - 1; iy += 1) {
+    for (let ia = 0; ia < nA; ia += 1) {
+      const iP = (iy - 1) * nA + ia;
+      const iC = iy * nA + ia;
+      const iN = (iy + 1) * nA + ia;
+      const nx = 0.25 * smNx[iP] + 0.5 * smNx[iC] + 0.25 * smNx[iN];
+      const ny = 0.25 * smNy[iP] + 0.5 * smNy[iC] + 0.25 * smNy[iN];
+      const nz = 0.25 * smNz[iP] + 0.5 * smNz[iC] + 0.25 * smNz[iN];
+      const len = Math.hypot(nx, ny, nz) || 1;
+      normX[iC] = nx / len;
+      normY[iC] = ny / len;
+      normZ[iC] = nz / len;
+    }
+  }
+
   const pad = 0.12;
   const bMinX = mannequin.colliderProxy.bounds.min.x - pad;
   const bMaxX = mannequin.colliderProxy.bounds.max.x + pad;
@@ -169,6 +188,10 @@ export function buildFastMannequinCollider(mannequin: CompiledMannequin): FastCo
   const bMinZ = mannequin.colliderProxy.bounds.min.z - pad;
   const bMaxZ = mannequin.colliderProxy.bounds.max.z + pad;
   const winY = Math.ceil(0.09 / Math.max(1e-4, dyStep));
+  const candD = new Float64Array(nY);
+  const candNx = new Float64Array(nY);
+  const candNy = new Float64Array(nY);
+  const candNz = new Float64Array(nY);
 
   return {
     id: `mannequin:${mannequin.name}`,
@@ -224,8 +247,11 @@ export function buildFastMannequinCollider(mannequin: CompiledMannequin): FastCo
       }
 
       // Exact continuous 3D closest point along the true-polar meridian over [y-9cm, y+9cm]
+      // Uses C-infinity Boltzmann normal blending across near-tied segments so concave creases
+      // (like the neck-shoulder junction) have zero normal-jump chatter!
       const rStart = Math.max(0, iy0 - winY);
       const rEnd = Math.min(nY - 2, iy0 + winY);
+      const segCount = rEnd - rStart + 1;
       let bestDistSq = Number.POSITIVE_INFINITY;
       let bestNx = 0;
       let bestNy = 0;
@@ -253,21 +279,52 @@ export function buildFastMannequinCollider(mannequin: CompiledMannequin): FastCo
         const cy = ay + aby * t;
         const cz = az + abz * t;
         const d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy) + (z - cz) * (z - cz);
+        const n0x = normX[o0 + ia0] + (normX[o0 + ia1] - normX[o0 + ia0]) * wa;
+        const n0y = normY[o0 + ia0] + (normY[o0 + ia1] - normY[o0 + ia0]) * wa;
+        const n0z = normZ[o0 + ia0] + (normZ[o0 + ia1] - normZ[o0 + ia0]) * wa;
+        const n1x = normX[o1 + ia0] + (normX[o1 + ia1] - normX[o1 + ia0]) * wa;
+        const n1y = normY[o1 + ia0] + (normY[o1 + ia1] - normY[o1 + ia0]) * wa;
+        const n1z = normZ[o1 + ia0] + (normZ[o1 + ia1] - normZ[o1 + ia0]) * wa;
+        const snx = n0x + (n1x - n0x) * t;
+        const sny = n0y + (n1y - n0y) * t;
+        const snz = n0z + (n1z - n0z) * t;
+
+        const k = r - rStart;
+        candD[k] = Math.sqrt(d2);
+        candNx[k] = snx;
+        candNy[k] = sny;
+        candNz[k] = snz;
+
         if (d2 < bestDistSq) {
           bestDistSq = d2;
-          const n0x = normX[o0 + ia0] + (normX[o0 + ia1] - normX[o0 + ia0]) * wa;
-          const n0y = normY[o0 + ia0] + (normY[o0 + ia1] - normY[o0 + ia0]) * wa;
-          const n0z = normZ[o0 + ia0] + (normZ[o0 + ia1] - normZ[o0 + ia0]) * wa;
-          const n1x = normX[o1 + ia0] + (normX[o1 + ia1] - normX[o1 + ia0]) * wa;
-          const n1y = normY[o1 + ia0] + (normY[o1 + ia1] - normY[o1 + ia0]) * wa;
-          const n1z = normZ[o1 + ia0] + (normZ[o1 + ia1] - normZ[o1 + ia0]) * wa;
-          bestNx = n0x + (n1x - n0x) * t;
-          bestNy = n0y + (n1y - n0y) * t;
-          bestNz = n0z + (n1z - n0z) * t;
+          bestNx = snx;
+          bestNy = sny;
+          bestNz = snz;
         }
       }
 
       const dist = Math.sqrt(bestDistSq);
+      // Smoothly blend normals of any meridian segments within 5mm of exact closest distance
+      const blendSigma = 0.0025;
+      let bnx = 0;
+      let bny = 0;
+      let bnz = 0;
+      let wSum = 0;
+      for (let k = 0; k < segCount; k += 1) {
+        const dd = candD[k] - dist;
+        if (dd < 0.01) {
+          const w = Math.exp(-dd / blendSigma);
+          bnx += w * candNx[k];
+          bny += w * candNy[k];
+          bnz += w * candNz[k];
+          wSum += w;
+        }
+      }
+      if (wSum > 1e-8) {
+        bestNx = bnx;
+        bestNy = bny;
+        bestNz = bnz;
+      }
       const nLen = Math.hypot(bestNx, bestNy, bestNz) || 1;
       out.distanceM = inside ? -dist : dist;
       out.nx = bestNx / nLen;

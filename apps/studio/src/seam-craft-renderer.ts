@@ -339,10 +339,10 @@ function buildPanelCreaseProfile(
     }
   }
 
-  const influenceMm = isLeather ? 10 : 15;
+  const influenceMm = isLeather ? 10 : 12;
   const influenceSq = influenceMm * influenceMm;
-  const aoStrength = isLeather ? 0.14 : 0.18;
-  const creaseStrength = isLeather ? 0.22 : 0.42;
+  const aoStrength = isLeather ? 0.14 : 0.09;
+  const creaseStrength = isLeather ? 0.22 : 0.18;
 
   for (let v = 0; v < vCount; v += 1) {
     const px = coords[v * 2] ?? 0;

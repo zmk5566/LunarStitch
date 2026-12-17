@@ -220,6 +220,7 @@ function solve3x3SpdNeg(
 export class UnifiedAvbdThinShellSolver {
   readonly solverIr: SolverIR;
   readonly vertexCount: number;
+  private readonly dofOfVertex: Int32Array;
 
   private readonly mode: SolverMode;
   private readonly substeps: number;
@@ -299,7 +300,25 @@ export class UnifiedAvbdThinShellSolver {
     options: AvbdSolverOptions = {},
   ) {
     this.solverIr = solverIr;
-    this.vertexCount = solverIr.totalVertices;
+    const weldedMap = solverIr.weldedDofOfVertex;
+    const hasWeld =
+      Array.isArray(weldedMap) &&
+      weldedMap.length === solverIr.totalVertices &&
+      typeof solverIr.weldedVertexCount === 'number' &&
+      solverIr.weldedVertexCount > 0 &&
+      solverIr.weldedVertexCount <= solverIr.totalVertices;
+    this.vertexCount = hasWeld ? solverIr.weldedVertexCount! : solverIr.totalVertices;
+    this.dofOfVertex = new Int32Array(solverIr.totalVertices);
+    if (hasWeld) {
+      for (let i = 0; i < solverIr.totalVertices; i += 1) {
+        this.dofOfVertex[i] = weldedMap![i];
+      }
+    } else {
+      for (let i = 0; i < solverIr.totalVertices; i += 1) {
+        this.dofOfVertex[i] = i;
+      }
+    }
+
     this.mode = options.mode ?? 'interactive';
     this.substeps = options.substeps ?? 2;
     this.iterations = options.iterations ?? (this.mode === 'pro' ? 12 : 6);
@@ -310,10 +329,31 @@ export class UnifiedAvbdThinShellSolver {
     this.enableSelfContact = options.enableSelfContact ?? true;
     this.dampingScale = options.dampingScale ?? 1.0;
 
-    this.pos = new Float64Array(solverIr.initialPositionsM);
-    this.restPos3d = new Float64Array(solverIr.initialPositionsM);
-    this.prevPos = new Float64Array(solverIr.initialPositionsM);
-    this.inertiaTarget = new Float64Array(solverIr.initialPositionsM);
+    this.pos = new Float64Array(this.vertexCount * 3);
+    if (hasWeld) {
+      const counts = new Int32Array(this.vertexCount);
+      for (let orig = 0; orig < solverIr.totalVertices; orig += 1) {
+        const d = this.dofOfVertex[orig];
+        this.pos[d * 3] += solverIr.initialPositionsM[orig * 3];
+        this.pos[d * 3 + 1] += solverIr.initialPositionsM[orig * 3 + 1];
+        this.pos[d * 3 + 2] += solverIr.initialPositionsM[orig * 3 + 2];
+        counts[d] += 1;
+      }
+      for (let d = 0; d < this.vertexCount; d += 1) {
+        if (counts[d] > 1) {
+          const inv = 1 / counts[d];
+          this.pos[d * 3] *= inv;
+          this.pos[d * 3 + 1] *= inv;
+          this.pos[d * 3 + 2] *= inv;
+        }
+      }
+    } else {
+      this.pos.set(solverIr.initialPositionsM);
+    }
+
+    this.restPos3d = new Float64Array(this.pos);
+    this.prevPos = new Float64Array(this.pos);
+    this.inertiaTarget = new Float64Array(this.pos);
     this.vel = new Float64Array(this.vertexCount * 3);
     this.mass = new Float64Array(this.vertexCount);
     this.invMass = new Float64Array(this.vertexCount);
@@ -338,6 +378,14 @@ export class UnifiedAvbdThinShellSolver {
 
     this.compileConstraints();
     this.buildAdjacencyCsr();
+
+    // Ensure welded t=0 midpoints start strictly outside any curved collider (mannequin/form)
+    if (hasWeld && (this.colliders.length > 0 || this.enableGroundPlane)) {
+      this.enforceStrictColliderClearance();
+      this.restPos3d.set(this.pos);
+      this.prevPos.set(this.pos);
+      this.inertiaTarget.set(this.pos);
+    }
 
     this.lastTelemetry = {
       mode: this.mode,
@@ -398,11 +446,18 @@ export class UnifiedAvbdThinShellSolver {
       const contactK = Math.max(1800, Math.min(35000, 2.5 * panelMembraneE[pIdx]));
 
       for (let v = vStart; v < vEnd; v += 1) {
-        this.panelIdOfVertex[v] = pIdx;
-        this.thicknessOfVertex[v] = mech.thicknessM;
-        this.frictionOfVertex[v] = mech.frictionCoefficient;
-        this.dampingOfVertex[v] = mech.damping;
-        this.contactStiffOfVertex[v] = contactK;
+        const d = this.dofOfVertex[v];
+        this.panelIdOfVertex[d] = pIdx;
+        this.thicknessOfVertex[d] = Math.max(this.thicknessOfVertex[d], mech.thicknessM);
+        this.frictionOfVertex[d] =
+          this.frictionOfVertex[d] > 0
+            ? 0.5 * (this.frictionOfVertex[d] + mech.frictionCoefficient)
+            : mech.frictionCoefficient;
+        this.dampingOfVertex[d] =
+          this.dampingOfVertex[d] > 0
+            ? 0.5 * (this.dampingOfVertex[d] + mech.damping)
+            : mech.damping;
+        this.contactStiffOfVertex[d] = Math.max(this.contactStiffOfVertex[d], contactK);
       }
 
       const cosG = Math.cos(mech.grainAngleRad);
@@ -410,21 +465,22 @@ export class UnifiedAvbdThinShellSolver {
       const rho = Math.max(0.06, mech.arealDensityKgM2);
 
       // 1. Orthotropic Baraff-Witkin 2D membrane triangles + lumped vertex mass
+      // Uses original per-panel 2D restCoordsMm for exact undeformed metric while assembling onto welded 3D DOFs!
       const tStart = p.triangleOffset;
       const tEnd = tStart + p.triangleCount;
       const triAreas = new Float64Array(p.triangleCount);
 
       for (let t = tStart; t < tEnd; t += 1) {
-        const i0 = ir.triangles[t * 3];
-        const i1 = ir.triangles[t * 3 + 1];
-        const i2 = ir.triangles[t * 3 + 2];
+        const orig0 = ir.triangles[t * 3];
+        const orig1 = ir.triangles[t * 3 + 1];
+        const orig2 = ir.triangles[t * 3 + 2];
 
-        const x0 = ir.restCoordsMm[i0 * 2] * 0.001;
-        const y0 = ir.restCoordsMm[i0 * 2 + 1] * 0.001;
-        const x1 = ir.restCoordsMm[i1 * 2] * 0.001;
-        const y1 = ir.restCoordsMm[i1 * 2 + 1] * 0.001;
-        const x2 = ir.restCoordsMm[i2 * 2] * 0.001;
-        const y2 = ir.restCoordsMm[i2 * 2 + 1] * 0.001;
+        const x0 = ir.restCoordsMm[orig0 * 2] * 0.001;
+        const y0 = ir.restCoordsMm[orig0 * 2 + 1] * 0.001;
+        const x1 = ir.restCoordsMm[orig1 * 2] * 0.001;
+        const y1 = ir.restCoordsMm[orig1 * 2 + 1] * 0.001;
+        const x2 = ir.restCoordsMm[orig2 * 2] * 0.001;
+        const y2 = ir.restCoordsMm[orig2 * 2 + 1] * 0.001;
 
         const u0 = x0 * cosG + y0 * sinG;
         const v0 = -x0 * sinG + y0 * cosG;
@@ -437,6 +493,11 @@ export class UnifiedAvbdThinShellSolver {
         const area = Math.abs(det) * 0.5;
         triAreas[t - tStart] = area;
         if (area < 1e-10) continue;
+
+        const i0 = this.dofOfVertex[orig0];
+        const i1 = this.dofOfVertex[orig1];
+        const i2 = this.dofOfVertex[orig2];
+        if (i0 === i1 || i1 === i2 || i2 === i0) continue;
 
         const mTriThird = (area * rho) / 3;
         this.mass[i0] += mTriThird;
@@ -472,19 +533,25 @@ export class UnifiedAvbdThinShellSolver {
 
       // 2. Bergou et al. (SIGGRAPH 2006) Quadratic Isometric Bending hinges (exact cotangent stencil)
       for (const h of p.hinges) {
-        const v0 = vStart + h.edge[0];
-        const v1 = vStart + h.edge[1];
-        const v2 = vStart + h.opposite[0];
-        const v3 = vStart + h.opposite[1];
+        const origV0 = vStart + h.edge[0];
+        const origV1 = vStart + h.edge[1];
+        const origV2 = vStart + h.opposite[0];
+        const origV3 = vStart + h.opposite[1];
 
-        const x0 = ir.restCoordsMm[v0 * 2] * 0.001;
-        const y0 = ir.restCoordsMm[v0 * 2 + 1] * 0.001;
-        const x1 = ir.restCoordsMm[v1 * 2] * 0.001;
-        const y1 = ir.restCoordsMm[v1 * 2 + 1] * 0.001;
-        const x2 = ir.restCoordsMm[v2 * 2] * 0.001;
-        const y2 = ir.restCoordsMm[v2 * 2 + 1] * 0.001;
-        const x3 = ir.restCoordsMm[v3 * 2] * 0.001;
-        const y3 = ir.restCoordsMm[v3 * 2 + 1] * 0.001;
+        const x0 = ir.restCoordsMm[origV0 * 2] * 0.001;
+        const y0 = ir.restCoordsMm[origV0 * 2 + 1] * 0.001;
+        const x1 = ir.restCoordsMm[origV1 * 2] * 0.001;
+        const y1 = ir.restCoordsMm[origV1 * 2 + 1] * 0.001;
+        const x2 = ir.restCoordsMm[origV2 * 2] * 0.001;
+        const y2 = ir.restCoordsMm[origV2 * 2 + 1] * 0.001;
+        const x3 = ir.restCoordsMm[origV3 * 2] * 0.001;
+        const y3 = ir.restCoordsMm[origV3 * 2 + 1] * 0.001;
+
+        const v0 = this.dofOfVertex[origV0];
+        const v1 = this.dofOfVertex[origV1];
+        const v2 = this.dofOfVertex[origV2];
+        const v3 = this.dofOfVertex[origV3];
+        if (v0 === v1 || v0 === v2 || v0 === v3 || v1 === v2 || v1 === v3 || v2 === v3) continue;
 
         const e0x = x1 - x0;
         const e0y = y1 - y0;
@@ -532,13 +599,17 @@ export class UnifiedAvbdThinShellSolver {
         });
       }
 
-      // 3. Dart V-Slit AVBD Zippers (internal sewn seam within a single panel -> tight lock < 0.5mm with zero oscillation)
+      // 3. Dart V-Slit AVBD Zippers (skipped when topologically welded into shared DOFs -> 0.00 mm gap!)
       const dartBaseMu = Math.max(5500, Math.min(48000, 5.2 * panelMembraneE[pIdx]));
       for (const slit of p.dartSlits) {
         const count = Math.min(slit.leftLegVertices.length, slit.rightLegVertices.length);
         for (let k = 0; k < count; k += 1) {
-          const vL = vStart + slit.leftLegVertices[k];
-          const vR = vStart + slit.rightLegVertices[k];
+          const vL = this.dofOfVertex[vStart + slit.leftLegVertices[k]];
+          const vR = this.dofOfVertex[vStart + slit.rightLegVertices[k]];
+          if (vL === vR) {
+            this.isSeamVertex[vL] = 1;
+            continue;
+          }
           const d0 = Math.hypot(
             this.pos[vR * 3] - this.pos[vL * 3],
             this.pos[vR * 3 + 1] - this.pos[vL * 3 + 1],
@@ -563,7 +634,7 @@ export class UnifiedAvbdThinShellSolver {
       this.invMass[i] = this.mass[i] > 1e-10 ? 1 / this.mass[i] : 0;
     }
 
-    // 4. Arc-Length Barycentric AVBD Seam Zippers
+    // 4. Arc-Length Barycentric AVBD Seam Zippers (for non-welded interior/lap seams)
     const panelByName = new Map(ir.panels.map((p) => [p.panelName, p]));
     for (const sz of ir.seamZippers) {
       const pA = panelByName.get(sz.panelA);
@@ -587,12 +658,12 @@ export class UnifiedAvbdThinShellSolver {
         const tB = (pB.triangleOffset + pair.triB) * 3;
         if (tA + 2 >= ir.triangles.length || tB + 2 >= ir.triangles.length) continue;
 
-        const a0 = ir.triangles[tA];
-        const a1 = ir.triangles[tA + 1];
-        const a2 = ir.triangles[tA + 2];
-        const b0 = ir.triangles[tB];
-        const b1 = ir.triangles[tB + 1];
-        const b2 = ir.triangles[tB + 2];
+        const a0 = this.dofOfVertex[ir.triangles[tA]];
+        const a1 = this.dofOfVertex[ir.triangles[tA + 1]];
+        const a2 = this.dofOfVertex[ir.triangles[tA + 2]];
+        const b0 = this.dofOfVertex[ir.triangles[tB]];
+        const b1 = this.dofOfVertex[ir.triangles[tB + 1]];
+        const b2 = this.dofOfVertex[ir.triangles[tB + 2]];
 
         this.isSeamVertex[a0] = 1;
         this.isSeamVertex[a1] = 1;
@@ -600,6 +671,8 @@ export class UnifiedAvbdThinShellSolver {
         this.isSeamVertex[b0] = 1;
         this.isSeamVertex[b1] = 1;
         this.isSeamVertex[b2] = 1;
+
+        if (sz.welded) continue;
 
         const [wa0, wa1, wa2] = pair.baryA;
         const [wb0, wb1, wb2] = pair.baryB;
@@ -802,8 +875,9 @@ export class UnifiedAvbdThinShellSolver {
   beginGrab(panelName: string, localVertexIdx: number, target: [number, number, number]): void {
     const spec = this.solverIr.panels.find((p) => p.panelName === panelName);
     if (!spec) return;
-    const globalIdx = spec.vertexOffset + localVertexIdx;
-    if (globalIdx < 0 || globalIdx >= this.vertexCount) return;
+    const origIdx = spec.vertexOffset + localVertexIdx;
+    if (origIdx < 0 || origIdx >= this.solverIr.totalVertices) return;
+    const globalIdx = this.dofOfVertex[origIdx];
 
     const gx = this.pos[globalIdx * 3];
     const gy = this.pos[globalIdx * 3 + 1];
@@ -812,11 +886,17 @@ export class UnifiedAvbdThinShellSolver {
     const falloff: Array<[number, number]> = [];
     this.grabWeightByVertex.clear();
     for (let v = spec.vertexOffset; v < spec.vertexOffset + spec.vertexCount; v += 1) {
-      const d = Math.hypot(this.pos[v * 3] - gx, this.pos[v * 3 + 1] - gy, this.pos[v * 3 + 2] - gz);
+      const dof = this.dofOfVertex[v];
+      if (this.grabWeightByVertex.has(dof)) continue;
+      const d = Math.hypot(
+        this.pos[dof * 3] - gx,
+        this.pos[dof * 3 + 1] - gy,
+        this.pos[dof * 3 + 2] - gz,
+      );
       if (d <= radius) {
         const w = Math.pow(1 - d / radius, 1.5);
-        falloff.push([v, w]);
-        this.grabWeightByVertex.set(v, w);
+        falloff.push([dof, w]);
+        this.grabWeightByVertex.set(dof, w);
       }
     }
     this.activeGrab = { vertexIndex: globalIdx, target, falloff };
@@ -834,13 +914,15 @@ export class UnifiedAvbdThinShellSolver {
   }
 
   pinVertex(globalVertexIdx: number, target: [number, number, number]): void {
-    if (globalVertexIdx >= 0 && globalVertexIdx < this.vertexCount) {
-      this.pinnedVertices.set(globalVertexIdx, target);
+    if (globalVertexIdx >= 0 && globalVertexIdx < this.solverIr.totalVertices) {
+      this.pinnedVertices.set(this.dofOfVertex[globalVertexIdx], target);
     }
   }
 
   unpinVertex(globalVertexIdx: number): void {
-    this.pinnedVertices.delete(globalVertexIdx);
+    if (globalVertexIdx >= 0 && globalVertexIdx < this.solverIr.totalVertices) {
+      this.pinnedVertices.delete(this.dofOfVertex[globalVertexIdx]);
+    }
   }
 
   getTelemetry(): SolverStepTelemetry {
@@ -1211,7 +1293,9 @@ export class UnifiedAvbdThinShellSolver {
     const dxPrevX = px - this.prevPos[v3];
     const dxPrevY = py - this.prevPos[v3 + 1];
     const dxPrevZ = pz - this.prevPos[v3 + 2];
-    const epsU = 0.0012; // 1.2mm smooth IPC static-to-kinetic friction transition (strictly eliminates stick-slip chatter!)
+    // Tight IPC static-to-kinetic friction regularization (0.15-0.25mm/substep):
+    // holds heavy waistbands & shoulders statically on slopes without creeping, while C1-smooth!
+    const epsU = this.mode === 'pro' ? 0.00015 : 0.00025;
 
     if (this.contactActive[vi]) {
       const nx = this.contactPlaneNx[vi];
@@ -1506,20 +1590,27 @@ export class UnifiedAvbdThinShellSolver {
     // Pro quasi-static mode uses stronger inertial damping (alphaV = 0.65) for rapid monotonic settling
     const velCarry = this.mode === 'pro' ? Math.exp(-5.0 * h) : Math.exp(-2.2 * h);
 
+    const allWelded = this.dartPairs.length === 0 && this.seamPairs.length === 0;
     let lastContacts = 0;
 
     for (let sub = 0; sub < this.substeps; sub += 1) {
       this.simTimeSeconds += h;
-      const stitchProgress = smoothstep(this.simTimeSeconds / Math.max(0.05, this.stitchRampSeconds));
-      // Stitch-first gravity ramp (CLO3D standard): let darts & seams close around authored landmarks
-      // (waist/shoulders) before applying full gravity so heavy skirts don't slide onto hips while unbuttoned!
-      const gravRamp =
-        this.colliders.length > 0
+      const stitchProgress = allWelded
+        ? 1
+        : smoothstep(this.simTimeSeconds / Math.max(0.05, this.stitchRampSeconds));
+      // When all darts & seams are already topologically welded at t=0, smoothly ramp gravity
+      // over 0.22s so the closed shell settles gently without impact bounce.
+      // For open leather/lap zippers, let zippers close before applying full gravity.
+      const gravRamp = allWelded
+        ? 0.08 + 0.92 * smoothstep(this.simTimeSeconds / 0.22)
+        : this.colliders.length > 0
           ? 0.04 + 0.96 * smoothstep((stitchProgress - 0.55) / 0.45)
           : 0.4 + 0.6 * stitchProgress;
       const effGy = gY * gravRamp;
       // Gentle friction glide during initial stitch + pre-wrap relaxation, then full natural Coulomb grip
-      const frictionScale = 0.08 + 0.92 * smoothstep((this.simTimeSeconds - 0.25) / 0.55);
+      const frictionScale = allWelded
+        ? 0.15 + 0.85 * smoothstep((this.simTimeSeconds - 0.12) / 0.35)
+        : 0.08 + 0.92 * smoothstep((this.simTimeSeconds - 0.25) / 0.55);
 
       // Snapshot start-of-substep strains & hinge angles for Rayleigh damping,
       // and detect fixed convex contact half-spaces ONCE per substep
@@ -1630,10 +1721,13 @@ export class UnifiedAvbdThinShellSolver {
       if (v > maxV) maxV = v;
     }
     const rmsV = Math.sqrt(sumV2 / Math.max(1, nVerts));
-    const stitchProgress = smoothstep(this.simTimeSeconds / Math.max(0.05, this.stitchRampSeconds));
+    const stitchProgress = allWelded
+      ? 1
+      : smoothstep(this.simTimeSeconds / Math.max(0.05, this.stitchRampSeconds));
     const pe = this.computePotentialEnergyJ();
+    const loadSettled = stitchProgress >= 0.999 && this.simTimeSeconds >= 0.25;
 
-    if (stitchProgress >= 0.999 && maxV < 0.025 && ke < 8e-5) {
+    if (loadSettled && maxV < 0.025 && ke < 8e-5) {
       this.stableFrameStreak += 1;
     } else {
       this.stableFrameStreak = 0;
@@ -1694,7 +1788,12 @@ export class UnifiedAvbdThinShellSolver {
       }
       options.onProgress?.(f, maxFrames, tel);
 
-      if (tel.stitchProgress >= 0.999 && tel.maxVelocityMs <= maxVThresh && tel.kineticEnergyJ <= keThresh) {
+      if (
+        tel.stitchProgress >= 0.999 &&
+        tel.simTimeSeconds >= 0.25 &&
+        tel.maxVelocityMs <= maxVThresh &&
+        tel.kineticEnergyJ <= keThresh
+      ) {
         streak += 1;
         if (streak >= 4) {
           converged = true;
@@ -1749,11 +1848,11 @@ export class UnifiedAvbdThinShellSolver {
       let sx = 0;
       let sy = 0;
       let sz = 0;
-      const baseOff = spec.vertexOffset * 3;
       for (let i = 0; i < spec.vertexCount; i += 1) {
-        const x = this.pos[baseOff + i * 3];
-        const y = this.pos[baseOff + i * 3 + 1];
-        const z = this.pos[baseOff + i * 3 + 2];
+        const d3 = this.dofOfVertex[spec.vertexOffset + i] * 3;
+        const x = this.pos[d3];
+        const y = this.pos[d3 + 1];
+        const z = this.pos[d3 + 2];
         positions[i * 3] = x;
         positions[i * 3 + 1] = y;
         positions[i * 3 + 2] = z;
@@ -1776,15 +1875,34 @@ export class UnifiedAvbdThinShellSolver {
    * directly into the solver buffer so all audits and 3D views update seamlessly.
    */
   loadExternalPositions(positionsByPanel: Record<string, number[]>): void {
+    const accum = new Float64Array(this.vertexCount * 3);
+    const counts = new Int32Array(this.vertexCount);
     for (const spec of this.solverIr.panels) {
       const ext = positionsByPanel[spec.panelName];
       if (!ext || ext.length !== spec.vertexCount * 3) continue;
-      const baseOff = spec.vertexOffset * 3;
-      for (let i = 0; i < ext.length; i += 1) {
-        this.pos[baseOff + i] = ext[i];
-        this.prevPos[baseOff + i] = ext[i];
-        this.vel[baseOff + i] = 0;
+      for (let i = 0; i < spec.vertexCount; i += 1) {
+        const d = this.dofOfVertex[spec.vertexOffset + i];
+        accum[d * 3] += ext[i * 3];
+        accum[d * 3 + 1] += ext[i * 3 + 1];
+        accum[d * 3 + 2] += ext[i * 3 + 2];
+        counts[d] += 1;
       }
+    }
+    for (let d = 0; d < this.vertexCount; d += 1) {
+      if (counts[d] === 0) continue;
+      const inv = 1 / counts[d];
+      const x = accum[d * 3] * inv;
+      const y = accum[d * 3 + 1] * inv;
+      const z = accum[d * 3 + 2] * inv;
+      this.pos[d * 3] = x;
+      this.pos[d * 3 + 1] = y;
+      this.pos[d * 3 + 2] = z;
+      this.prevPos[d * 3] = x;
+      this.prevPos[d * 3 + 1] = y;
+      this.prevPos[d * 3 + 2] = z;
+      this.vel[d * 3] = 0;
+      this.vel[d * 3 + 1] = 0;
+      this.vel[d * 3 + 2] = 0;
     }
     this.simTimeSeconds = Math.max(this.simTimeSeconds, this.stitchRampSeconds);
   }
@@ -1806,18 +1924,29 @@ export class UnifiedAvbdThinShellSolver {
       const pA = panelByName.get(sz.panelA);
       const pB = panelByName.get(sz.panelB);
       if (!pA || !pB) continue;
+      if (sz.welded) {
+        // Topologically welded boundary seam: matched boundary vertices share identical 3D DOFs (0.00 mm gap)
+        const cnt = Math.max(1, sz.pairs.length);
+        totalCount += cnt;
+        perSeam.push({
+          seamName: sz.seamName,
+          meanGapMm: 0,
+          maxGapMm: 0,
+        });
+        continue;
+      }
       let sum = 0;
       let max = 0;
       let cnt = 0;
       for (const pair of sz.pairs) {
         const tA = (pA.triangleOffset + pair.triA) * 3;
         const tB = (pB.triangleOffset + pair.triB) * 3;
-        const a0 = ir.triangles[tA] * 3;
-        const a1 = ir.triangles[tA + 1] * 3;
-        const a2 = ir.triangles[tA + 2] * 3;
-        const b0 = ir.triangles[tB] * 3;
-        const b1 = ir.triangles[tB + 1] * 3;
-        const b2 = ir.triangles[tB + 2] * 3;
+        const a0 = this.dofOfVertex[ir.triangles[tA]] * 3;
+        const a1 = this.dofOfVertex[ir.triangles[tA + 1]] * 3;
+        const a2 = this.dofOfVertex[ir.triangles[tA + 2]] * 3;
+        const b0 = this.dofOfVertex[ir.triangles[tB]] * 3;
+        const b1 = this.dofOfVertex[ir.triangles[tB + 1]] * 3;
+        const b2 = this.dofOfVertex[ir.triangles[tB + 2]] * 3;
         const [wa0, wa1, wa2] = pair.baryA;
         const [wb0, wb1, wb2] = pair.baryB;
         const ax = wa0 * pos[a0] + wa1 * pos[a1] + wa2 * pos[a2];
@@ -1849,24 +1978,33 @@ export class UnifiedAvbdThinShellSolver {
   }
 
   evaluateCurrentDartGaps(): { dartCount: number; meanGapMm: number; maxGapMm: number } {
-    if (this.dartPairs.length === 0) return { dartCount: 0, meanGapMm: 0, maxGapMm: 0 };
+    if (this.solverIr.totalDartSlits === 0) return { dartCount: 0, meanGapMm: 0, maxGapMm: 0 };
     let sum = 0;
     let max = 0;
-    for (const p of this.dartPairs) {
-      const l3 = p.vLeft * 3;
-      const r3 = p.vRight * 3;
-      const dMm =
-        Math.hypot(
-          this.pos[r3] - this.pos[l3],
-          this.pos[r3 + 1] - this.pos[l3 + 1],
-          this.pos[r3 + 2] - this.pos[l3 + 2],
-        ) * 1000;
-      sum += dMm;
-      if (dMm > max) max = dMm;
+    let countAll = 0;
+    for (const spec of this.solverIr.panels) {
+      for (const slit of spec.dartSlits) {
+        const cnt = Math.min(slit.leftLegVertices.length, slit.rightLegVertices.length);
+        for (let k = 0; k < cnt; k += 1) {
+          const l3 = this.dofOfVertex[spec.vertexOffset + slit.leftLegVertices[k]] * 3;
+          const r3 = this.dofOfVertex[spec.vertexOffset + slit.rightLegVertices[k]] * 3;
+          const dMm =
+            l3 === r3
+              ? 0
+              : Math.hypot(
+                  this.pos[r3] - this.pos[l3],
+                  this.pos[r3 + 1] - this.pos[l3 + 1],
+                  this.pos[r3 + 2] - this.pos[l3 + 2],
+                ) * 1000;
+          sum += dMm;
+          if (dMm > max) max = dMm;
+          countAll += 1;
+        }
+      }
     }
     return {
       dartCount: this.solverIr.totalDartSlits,
-      meanGapMm: Number((sum / this.dartPairs.length).toFixed(2)),
+      meanGapMm: Number((countAll > 0 ? sum / countAll : 0).toFixed(2)),
       maxGapMm: Number(max.toFixed(2)),
     };
   }

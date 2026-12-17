@@ -116,6 +116,47 @@ function samplePathBindings(
   return out;
 }
 
+function findPathBoundaryVertices(
+  panel: CompiledPanel,
+  pm: PanelMesh3D,
+  path: CompiledPath,
+): number[] {
+  const local = path.points.map((p) => ({ x: p.x - panel.x, y: p.y - panel.y }));
+  if (local.length < 2) return [];
+  const vCount = Math.floor(pm.panelCoordsMm.length / 2);
+  const hits: Array<{ v: number; s: number }> = [];
+  for (let v = 0; v < vCount; v += 1) {
+    const vx = pm.panelCoordsMm[v * 2];
+    const vy = pm.panelCoordsMm[v * 2 + 1];
+    let minD = Number.POSITIVE_INFINITY;
+    let bestS = 0;
+    let cum = 0;
+    for (let i = 0; i + 1 < local.length; i += 1) {
+      const ax = local[i].x;
+      const ay = local[i].y;
+      const bx = local[i + 1].x;
+      const by = local[i + 1].y;
+      const abx = bx - ax;
+      const aby = by - ay;
+      const l2 = abx * abx + aby * aby;
+      const segLen = Math.sqrt(l2);
+      const t =
+        l2 > 1e-9 ? Math.max(0, Math.min(1, ((vx - ax) * abx + (vy - ay) * aby) / l2)) : 0;
+      const d = Math.hypot(vx - (ax + t * abx), vy - (ay + t * aby));
+      if (d < minD) {
+        minD = d;
+        bestS = cum + t * segLen;
+      }
+      cum += segLen;
+    }
+    if (minD < 1.25) {
+      hits.push({ v, s: bestS });
+    }
+  }
+  hits.sort((a, b) => a.s - b.s);
+  return hits.map((h) => h.v);
+}
+
 /**
  * Builds the canonical, solver-agnostic `SolverIR` (`/scene/solver-ir.json`) and
  * live `SceneSeamAudit` (`/scene/seam-audit.json`) from compiled IR, 2D CDT meshes,
@@ -185,6 +226,46 @@ export function buildSolverIrAndSeamAudit(params: {
       dartSlits,
       hinges,
     });
+  }
+
+  // Build Union-Find for exact topological welding of dart legs & conforming boundary seams
+  // (keeps per-triangle 2D rest metrics separate while unifying 3D simulation DOFs -> 0.00 mm gap!)
+  const totalVertices = initialPositionsM.length / 3;
+  const parent = new Int32Array(totalVertices);
+  for (let i = 0; i < totalVertices; i += 1) parent[i] = i;
+  const ufFind = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r];
+    let c = x;
+    while (c !== r) {
+      const next = parent[c];
+      parent[c] = r;
+      c = next;
+    }
+    return r;
+  };
+  const ufUnion = (a: number, b: number): void => {
+    const ra = ufFind(a);
+    const rb = ufFind(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  const allowTopologicalWeld = arrangementMode !== 'flat-sheet';
+  const panelSpecByName = new Map(panelSpecs.map((p) => [p.panelName, p]));
+
+  if (allowTopologicalWeld) {
+    // 1. Topologically weld every cut-open dart V-slit's 1:1 matched leg vertices
+    for (const pSpec of panelSpecs) {
+      for (const slit of pSpec.dartSlits) {
+        const cnt = Math.min(slit.leftLegVertices.length, slit.rightLegVertices.length);
+        for (let k = 0; k < cnt; k += 1) {
+          ufUnion(
+            pSpec.vertexOffset + slit.leftLegVertices[k],
+            pSpec.vertexOffset + slit.rightLegVertices[k],
+          );
+        }
+      }
+    }
   }
 
   // Build paired arc-length seam zippers & evaluate exact 3D residual gap per seam
@@ -266,6 +347,53 @@ export function buildSolverIrAndSeamAudit(params: {
       });
     }
 
+    // 2. Topologically weld 1:1 conforming `panel_edge` boundary seams (e.g., skirt side seams, bodice seams)
+    let welded = false;
+    if (
+      allowTopologicalWeld &&
+      pathA.kind === 'panel_edge' &&
+      pathB.kind === 'panel_edge' &&
+      seam.construction !== 'lap'
+    ) {
+      const specA = panelSpecByName.get(panelA.name);
+      const specB = panelSpecByName.get(panelB.name);
+      if (specA && specB) {
+        const vertsA = findPathBoundaryVertices(panelA, pmA, pathA);
+        const vertsB = findPathBoundaryVertices(panelB, pmB, pathB);
+        if (vertsA.length >= 2 && vertsA.length === vertsB.length) {
+          let fwdSum = 0;
+          let revSum = 0;
+          const m = vertsA.length;
+          for (let k = 0; k < m; k += 1) {
+            const a3 = vertsA[k] * 3;
+            const bF = vertsB[k] * 3;
+            const bR = vertsB[m - 1 - k] * 3;
+            fwdSum += Math.hypot(
+              pmA.positions[a3] - pmB.positions[bF],
+              pmA.positions[a3 + 1] - pmB.positions[bF + 1],
+              pmA.positions[a3 + 2] - pmB.positions[bF + 2],
+            );
+            revSum += Math.hypot(
+              pmA.positions[a3] - pmB.positions[bR],
+              pmA.positions[a3 + 1] - pmB.positions[bR + 1],
+              pmA.positions[a3 + 2] - pmB.positions[bR + 2],
+            );
+          }
+          const rev = revSum + 1e-4 < fwdSum;
+          const avgPairDistM = Math.min(fwdSum, revSum) / m;
+          // Only weld seams that are genuinely adjacent in Stage A 3D wrap/fold (< 8 cm avg gap)
+          if (avgPairDistM < 0.08) {
+            for (let k = 0; k < m; k += 1) {
+              const gA = specA.vertexOffset + vertsA[k];
+              const gB = specB.vertexOffset + vertsB[rev ? m - 1 - k : k];
+              ufUnion(gA, gB);
+            }
+            welded = true;
+          }
+        }
+      }
+    }
+
     seamZippers.push({
       seamName: seam.name,
       seamType: seam.type,
@@ -278,6 +406,7 @@ export function buildSolverIrAndSeamAudit(params: {
       lengthBMm: Number(lenB.toFixed(2)),
       easeRatio: Number((Math.max(lenA, lenB) / Math.max(1e-3, Math.min(lenA, lenB))).toFixed(3)),
       reversedB,
+      welded,
       pairs,
     });
 
@@ -293,11 +422,27 @@ export function buildSolverIrAndSeamAudit(params: {
     });
   }
 
+  // Compact Union-Find roots into contiguous welded 3D DOF indices [0..weldedVertexCount-1]
+  const rootToDof = new Map<number, number>();
+  const weldedDofOfVertex = new Array<number>(totalVertices);
+  let weldedVertexCount = 0;
+  for (let i = 0; i < totalVertices; i += 1) {
+    const r = ufFind(i);
+    let dof = rootToDof.get(r);
+    if (dof === undefined) {
+      dof = weldedVertexCount++;
+      rootToDof.set(r, dof);
+    }
+    weldedDofOfVertex[i] = dof;
+  }
+
   const solverIr: SolverIR = {
     schemaVersion: 'lunarstitch.solver-ir/1',
     projectName: ir.project.name,
     arrangementMode,
-    totalVertices: initialPositionsM.length / 3,
+    totalVertices,
+    weldedVertexCount,
+    weldedDofOfVertex,
     totalTriangles: triangles.length / 3,
     totalHinges,
     totalDartSlits,

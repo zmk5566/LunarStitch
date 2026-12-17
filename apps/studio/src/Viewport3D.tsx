@@ -368,7 +368,7 @@ export function Viewport3D({
         let maxX = Number.NEGATIVE_INFINITY;
         let maxY = Number.NEGATIVE_INFINITY;
         let maxZ = Number.NEGATIVE_INFINITY;
-        for (const pm of panelMeshes) {
+        for (const pm of latestMeshesRef.current.panelMeshes) {
           for (let i = 0; i < pm.positions.length; i += 3) {
             const x = pm.positions[i];
             const y = pm.positions[i + 1];
@@ -417,7 +417,7 @@ export function Viewport3D({
       }
       controls.update();
     },
-    [mannequin, arrangementMode, panelMeshes],
+    [mannequin, arrangementMode],
   );
 
   // Initialize Three.js renderer, linked 3D reticle marker, and pointer listeners once
@@ -676,8 +676,11 @@ export function Viewport3D({
         .map((m) => m.snapshotHash)
         .join('|')
     : '';
-  const latestMeshesRef = useRef({ panelMeshes, strainFields });
-  latestMeshesRef.current = { panelMeshes, strainFields };
+  const supportFormsKey = supportForms
+    .map((f) => `${f.name}:${f.kind}:${f.mesh.positions.length}`)
+    .join('|');
+  const latestMeshesRef = useRef({ panelMeshes, strainFields, supportForms });
+  latestMeshesRef.current = { panelMeshes, strainFields, supportForms };
 
   // Rebuild scene geometry ONLY when topology, materials, mannequin, forms, or displayMode change
   // (NEVER on per-frame physics ticks — those update GPU buffers in-place at 60fps below!)
@@ -687,7 +690,11 @@ export function Viewport3D({
     const controls = controlsRef.current;
     const textureLib = textureLibRef.current;
     if (!group || !camera || !controls) return;
-    const { panelMeshes: currentMeshes, strainFields: currentStrain } = latestMeshesRef.current;
+    const {
+      panelMeshes: currentMeshes,
+      strainFields: currentStrain,
+      supportForms: currentSupportForms,
+    } = latestMeshesRef.current;
 
     let cancelled = false;
 
@@ -774,8 +781,8 @@ export function Viewport3D({
     }
 
     // 1b. Render unified Support Forms (parametric bag payloads like MacBook 13 or loaded .STL inserts)
-    if (arrangementMode !== 'flat-sheet' && supportForms.length > 0) {
-      for (const form of supportForms) {
+    if (arrangementMode !== 'flat-sheet' && currentSupportForms.length > 0) {
+      for (const form of currentSupportForms) {
         const geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.Float32BufferAttribute(form.mesh.positions, 3));
         geo.setAttribute('normal', new THREE.Float32BufferAttribute(form.mesh.normals, 3));
@@ -1104,15 +1111,19 @@ export function Viewport3D({
       }
     }
 
-    if (displayMode !== 'material') {
-      setPbrSurfaceSummary(displayMode === 'strain' ? 'Strain Map' : 'Wireframe');
-    } else if (activeSurfaces.size > 0) {
-      const names = [...activeSurfaces];
-      setPbrSurfaceSummary(names.length === 1 ? `PBR: ${names[0]}` : `PBR: ${names.length} maps`);
-      void Promise.allSettled(pendingTextures);
-    } else {
-      setPbrSurfaceSummary('PBR: Scalar');
-    }
+    const nextSummary =
+      displayMode !== 'material'
+        ? displayMode === 'strain'
+          ? 'Strain Map'
+          : 'Wireframe'
+        : activeSurfaces.size > 0
+          ? (() => {
+              const names = [...activeSurfaces];
+              void Promise.allSettled(pendingTextures);
+              return names.length === 1 ? `PBR: ${names[0]}` : `PBR: ${names.length} maps`;
+            })()
+          : 'PBR: Scalar';
+    setPbrSurfaceSummary((prev) => (prev === nextSummary ? prev : nextSummary));
 
     const cameraKey = `${projectKey}:${arrangementMode}`;
     if (lastCameraKeyRef.current !== cameraKey) {
@@ -1127,7 +1138,7 @@ export function Viewport3D({
     ir,
     projectKey,
     mannequin,
-    supportForms,
+    supportFormsKey,
     arrangementMode,
     topologyKey,
     materialKey,

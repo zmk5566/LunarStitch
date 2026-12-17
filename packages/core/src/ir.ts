@@ -583,6 +583,8 @@ export interface SolverSeamZipper {
   lengthBMm: number;
   easeRatio: number;
   reversedB: boolean;
+  /** True when both sides share 1:1 conforming boundary vertices and are topologically welded in 3D. */
+  welded?: boolean;
   pairs: SeamZipperPair[];
 }
 
@@ -618,6 +620,10 @@ export interface SolverIR {
   projectName: string;
   arrangementMode: 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet';
   totalVertices: number;
+  /** Number of unique 3D simulation DOFs after topological welding of conforming darts & boundary seams. */
+  weldedVertexCount?: number;
+  /** Maps each per-panel vertex index [0..totalVertices-1] to its shared 3D DOF index [0..weldedVertexCount-1]. */
+  weldedDofOfVertex?: number[];
   totalTriangles: number;
   totalHinges: number;
   totalDartSlits: number;
