@@ -69,6 +69,16 @@ export interface LeatherEdgeRimSpec {
   edgeColorHex: number;
 }
 
+export interface SeamBridgeSpec {
+  seamName: string;
+  panelA: string;
+  panelB: string;
+  pairsA: BoundSurfacePoint[];
+  pairsB: BoundSurfacePoint[];
+  colorHex: number;
+  isLeather: boolean;
+}
+
 export interface CompiledCraftVisuals {
   stitches: BoundStitchInstance[];
   punches: BoundPunchInstance[];
@@ -77,6 +87,7 @@ export interface CompiledCraftVisuals {
   totalPunchInstances: number;
   creasesByPanel: Map<string, PanelSeamCreaseProfile>;
   leatherRims: LeatherEdgeRimSpec[];
+  seamBridges: SeamBridgeSpec[];
 }
 
 /**
@@ -469,6 +480,7 @@ export function compileCraftVisuals(
   const punches: BoundPunchInstance[] = [];
   const creasesByPanel = new Map<string, PanelSeamCreaseProfile>();
   const leatherRims: LeatherEdgeRimSpec[] = [];
+  const seamBridges: SeamBridgeSpec[] = [];
 
   if (!ir || panelMeshes.length === 0) {
     return {
@@ -478,6 +490,7 @@ export function compileCraftVisuals(
       totalPunchInstances: 0,
       creasesByPanel,
       leatherRims,
+      seamBridges,
     };
   }
 
@@ -587,6 +600,53 @@ export function compileCraftVisuals(
 
     processPath(pathA);
     processPath(pathB);
+
+    // Compile watertight Seam Valley Bridge Strip for stitched apparel seams (eliminates 0.2mm sub-pixel
+    // mannequin skin bleed between non-conforming CDT panel boundaries once physically zipped!)
+    if (!isLeatherSeam && pathA && pathB && pathA.points.length >= 2 && pathB.points.length >= 2) {
+      const pmA = meshByPanel.get(pathA.panel);
+      const pmB = meshByPanel.get(pathB.panel);
+      const panA = ir.panels[pathA.panel];
+      if (pmA && pmB && panA) {
+        const samplesA = resamplePolylineMm(pathA.points, 8.0, 0);
+        const samplesB = resamplePolylineMm(pathB.points, 8.0, 0);
+        const count = Math.min(samplesA.length, samplesB.length);
+        if (count >= 2) {
+          // Resample both to identical count so quads pair cleanly 1:1
+          const resA = resamplePolylineExactCount(pathA.points, count);
+          const resB = resamplePolylineExactCount(pathB.points, count);
+          const boundA = resA.map((pt) => bindPoint2DToMesh(pmA, pt.x, pt.y));
+          const boundB = resB.map((pt) => bindPoint2DToMesh(pmB, pt.x, pt.y));
+          if (boundA.every(Boolean) && boundB.every(Boolean)) {
+            const validA = boundA as BoundSurfacePoint[];
+            let validB = boundB as BoundSurfacePoint[];
+            // Orient B to match A's 3D start-to-start direction
+            const dSame = dist3dBound(validA[0], pmA.positions, validB[0], pmB.positions);
+            const dFlip = dist3dBound(
+              validA[0],
+              pmA.positions,
+              validB[validB.length - 1],
+              pmB.positions,
+            );
+            if (dFlip < dSame) validB = [...validB].reverse();
+
+            const app = resolvePanelAppearance(ir, panA.name);
+            const [r, g, b] = app.baseColorFactor;
+            // Seam valley darkened fabric color (~74% of base fabric albedo)
+            const bridgeColor = new THREE.Color().setRGB(r * 0.72, g * 0.72, b * 0.74).getHex();
+            seamBridges.push({
+              seamName: seam.name,
+              panelA: pathA.panel,
+              panelB: pathB.panel,
+              pairsA: validA,
+              pairsB: validB,
+              colorHex: bridgeColor,
+              isLeather: false,
+            });
+          }
+        }
+      }
+    }
   }
 
   // 2. Compile delicate tailored dart stitching along every cut-open & zipped dart slit
@@ -670,7 +730,210 @@ export function compileCraftVisuals(
     totalPunchInstances,
     creasesByPanel,
     leatherRims,
+    seamBridges,
   };
+}
+
+function resamplePolylineExactCount(pts: Point2D[], count: number): Point2D[] {
+  const cum: number[] = [0];
+  for (let i = 1; i < pts.length; i += 1) {
+    cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  }
+  const total = cum[cum.length - 1];
+  const out: Point2D[] = [];
+  let seg = 0;
+  for (let k = 0; k < count; k += 1) {
+    const s = count > 1 ? (k / (count - 1)) * total : 0;
+    while (seg + 1 < cum.length - 1 && cum[seg + 1] < s) seg += 1;
+    const len = Math.max(1e-6, cum[seg + 1] - cum[seg]);
+    const t = Math.max(0, Math.min(1, (s - cum[seg]) / len));
+    out.push({
+      x: pts[seg].x + (pts[seg + 1].x - pts[seg].x) * t,
+      y: pts[seg].y + (pts[seg + 1].y - pts[seg].y) * t,
+    });
+  }
+  return out;
+}
+
+function dist3dBound(
+  a: BoundSurfacePoint,
+  posA: number[] | Float32Array,
+  b: BoundSurfacePoint,
+  posB: number[] | Float32Array,
+): number {
+  const ax =
+    a.b0 * posA[a.triV0 * 3] + a.b1 * posA[a.triV1 * 3] + a.b2 * posA[a.triV2 * 3];
+  const ay =
+    a.b0 * posA[a.triV0 * 3 + 1] + a.b1 * posA[a.triV1 * 3 + 1] + a.b2 * posA[a.triV2 * 3 + 1];
+  const az =
+    a.b0 * posA[a.triV0 * 3 + 2] + a.b1 * posA[a.triV1 * 3 + 2] + a.b2 * posA[a.triV2 * 3 + 2];
+  const bx =
+    b.b0 * posB[b.triV0 * 3] + b.b1 * posB[b.triV1 * 3] + b.b2 * posB[b.triV2 * 3];
+  const by =
+    b.b0 * posB[b.triV0 * 3 + 1] + b.b1 * posB[b.triV1 * 3 + 1] + b.b2 * posB[b.triV2 * 3 + 1];
+  const bz =
+    b.b0 * posB[b.triV0 * 3 + 2] + b.b1 * posB[b.triV1 * 3 + 2] + b.b2 * posB[b.triV2 * 3 + 2];
+  return Math.hypot(ax - bx, ay - by, az - bz);
+}
+
+/**
+ * Visually welds physically-closed dart leg vertex pairs (< 2.5mm gap when stitchProgress >= 0.9)
+ * directly in the display position buffer so zero bright mannequin skin pixels can bleed through
+ * a closed dark-fabric dart at any zoom level. Does NOT alter solver state.
+ */
+export function weldClosedDartDisplayPositions(
+  pm: PanelMesh3D,
+  displayPositions: Float32Array,
+  stitchProgress: number,
+): void {
+  if (stitchProgress < 0.9 || !pm.dartSlits || pm.dartSlits.length === 0) return;
+  const maxWeldDistSq = 0.0025 * 0.0025; // only weld darts that physically closed < 2.5 mm!
+  for (const slit of pm.dartSlits) {
+    const count = Math.min(slit.leftLegVertices.length, slit.rightLegVertices.length);
+    for (let k = 0; k < count; k += 1) {
+      const l3 = slit.leftLegVertices[k] * 3;
+      const r3 = slit.rightLegVertices[k] * 3;
+      if (l3 + 2 >= displayPositions.length || r3 + 2 >= displayPositions.length) continue;
+      const dx = displayPositions[r3] - displayPositions[l3];
+      const dy = displayPositions[r3 + 1] - displayPositions[l3 + 1];
+      const dz = displayPositions[r3 + 2] - displayPositions[l3 + 2];
+      if (dx * dx + dy * dy + dz * dz <= maxWeldDistSq) {
+        const mx = 0.5 * (displayPositions[l3] + displayPositions[r3]);
+        const my = 0.5 * (displayPositions[l3 + 1] + displayPositions[r3 + 1]);
+        const mz = 0.5 * (displayPositions[l3 + 2] + displayPositions[r3 + 2]);
+        displayPositions[l3] = mx;
+        displayPositions[l3 + 1] = my;
+        displayPositions[l3 + 2] = mz;
+        displayPositions[r3] = mx;
+        displayPositions[r3 + 1] = my;
+        displayPositions[r3 + 2] = mz;
+      }
+    }
+  }
+}
+
+export function createSeamBridgeGeometry(spec: SeamBridgeSpec): THREE.BufferGeometry {
+  const segCount = Math.max(0, spec.pairsA.length - 1);
+  const positions = new Float32Array(segCount * 4 * 3);
+  const normals = new Float32Array(segCount * 4 * 3);
+  const indices = new Uint32Array(segCount * 6);
+  for (let s = 0; s < segCount; s += 1) {
+    const v = s * 4;
+    const i = s * 6;
+    indices[i] = v;
+    indices[i + 1] = v + 1;
+    indices[i + 2] = v + 2;
+    indices[i + 3] = v + 1;
+    indices[i + 4] = v + 3;
+    indices[i + 5] = v + 2;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  return geo;
+}
+
+/**
+ * Updates a stitched apparel seam-valley bridge ribbon in-place at 60fps.
+ * Only renders when physically stitched (`stitchProgress >= 0.88`) and local pair gap < 6 mm,
+ * sealing sub-pixel raster cracks between non-conforming panel boundaries with authentic seam-valley shading.
+ */
+export function updateSeamBridgeGeometry(
+  geo: THREE.BufferGeometry,
+  spec: SeamBridgeSpec,
+  panelMeshesByName: Map<string, PanelMesh3D>,
+  normalsByPanel: Map<string, Float32Array>,
+  mannequinCenterZ: number | null,
+  stitchProgress: number,
+): void {
+  const posAttr = geo.getAttribute('position') as THREE.BufferAttribute | undefined;
+  const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
+  if (!posAttr || !normAttr) return;
+  const outP = posAttr.array as Float32Array;
+  const outN = normAttr.array as Float32Array;
+
+  const pmA = panelMeshesByName.get(spec.panelA);
+  const pmB = panelMeshesByName.get(spec.panelB);
+  const normA = normalsByPanel.get(spec.panelA);
+  const normB = normalsByPanel.get(spec.panelB);
+  if (!pmA || !pmB || !normA || !normB || stitchProgress < 0.88) {
+    outP.fill(0);
+    posAttr.needsUpdate = true;
+    return;
+  }
+
+  const segCount = spec.pairsA.length - 1;
+  const _a0 = new THREE.Vector3();
+  const _b0 = new THREE.Vector3();
+  const _a1 = new THREE.Vector3();
+  const _b1 = new THREE.Vector3();
+  const _na0 = new THREE.Vector3();
+  const _nb0 = new THREE.Vector3();
+  const _na1 = new THREE.Vector3();
+  const _nb1 = new THREE.Vector3();
+  const _nAvg = new THREE.Vector3();
+  const _span = new THREE.Vector3();
+
+  // Slight 0.9mm wing overlap onto both panels + -0.15mm recess hides sub-pixel gaps cleanly without z-fighting
+  const overlapM = 0.0009;
+  const recessM = -0.00018;
+
+  for (let s = 0; s < segCount; s += 1) {
+    evalBoundPoint(spec.pairsA[s], pmA.positions, normA, _a0, _na0);
+    evalBoundPoint(spec.pairsB[s], pmB.positions, normB, _b0, _nb0);
+    evalBoundPoint(spec.pairsA[s + 1], pmA.positions, normA, _a1, _na1);
+    evalBoundPoint(spec.pairsB[s + 1], pmB.positions, normB, _b1, _nb1);
+
+    const base = s * 12;
+    if (_a0.distanceTo(_b0) > 0.006 || _a1.distanceTo(_b1) > 0.006) {
+      for (let k = 0; k < 12; k += 1) outP[base + k] = 0;
+      continue;
+    }
+
+    _nAvg.copy(_na0).add(_nb0).add(_na1).add(_nb1);
+    if (_nAvg.lengthSq() < 1e-10) _nAvg.set(0, 1, 0);
+    else _nAvg.normalize();
+    if (mannequinCenterZ !== null) {
+      const mx = 0.5 * (_a0.x + _b0.x);
+      const mz = 0.5 * (_a0.z + _b0.z);
+      if (_nAvg.x * mx + _nAvg.z * (mz - mannequinCenterZ) < 0) _nAvg.negate();
+    }
+
+    // Widen segment slightly across seam direction so triangles tuck cleanly under both stitched edges
+    const widen = (pA: THREE.Vector3, pB: THREE.Vector3, outBase: number) => {
+      _span.copy(pB).sub(pA);
+      const len = _span.length();
+      if (len > 1e-6) {
+        _span.multiplyScalar(overlapM / len);
+      } else {
+        // Already flush: build perpendicular ribbon width along tangent x normal
+        _span.copy(_a1).sub(_a0).cross(_nAvg);
+        const wLen = _span.length();
+        if (wLen > 1e-6) _span.multiplyScalar(overlapM / wLen);
+        else _span.set(0, 0, 0);
+      }
+      outP[outBase] = pA.x - _span.x + _nAvg.x * recessM;
+      outP[outBase + 1] = pA.y - _span.y + _nAvg.y * recessM;
+      outP[outBase + 2] = pA.z - _span.z + _nAvg.z * recessM;
+      outP[outBase + 3] = pB.x + _span.x + _nAvg.x * recessM;
+      outP[outBase + 4] = pB.y + _span.y + _nAvg.y * recessM;
+      outP[outBase + 5] = pB.z + _span.z + _nAvg.z * recessM;
+    };
+
+    widen(_a0, _b0, base);
+    widen(_a1, _b1, base + 6);
+
+    for (let k = 0; k < 4; k += 1) {
+      outN[base + k * 3] = _nAvg.x;
+      outN[base + k * 3 + 1] = _nAvg.y;
+      outN[base + k * 3 + 2] = _nAvg.z;
+    }
+  }
+
+  posAttr.needsUpdate = true;
+  normAttr.needsUpdate = true;
+  geo.computeBoundingSphere();
 }
 
 /**

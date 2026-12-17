@@ -26,10 +26,14 @@ import {
   createArchedStitchGeometry,
   createLeatherEdgeRimGeometry,
   createPrickingPunchGeometry,
+  createSeamBridgeGeometry,
   updateCraftInstancedMeshes,
   updateLeatherEdgeRimGeometry,
+  updateSeamBridgeGeometry,
+  weldClosedDartDisplayPositions,
   type CompiledCraftVisuals,
   type LeatherEdgeRimSpec,
+  type SeamBridgeSpec,
 } from './seam-craft-renderer.ts';
 import {
   map3dTriangleHitToLinkedSurface,
@@ -301,6 +305,7 @@ export function Viewport3D({
   const punchMeshRef = useRef<THREE.InstancedMesh | null>(null);
   const leatherBackShellMapRef = useRef<Map<string, { mesh: THREE.Mesh; thicknessM: number }>>(new Map());
   const leatherRimMapRef = useRef<Map<string, { mesh: THREE.Mesh; spec: LeatherEdgeRimSpec }>>(new Map());
+  const seamBridgeListRef = useRef<Array<{ mesh: THREE.Mesh; spec: SeamBridgeSpec }>>([]);
   const linkedMarkerRef = useRef<ReturnType<typeof createLinkedSurfaceMarker> | null>(null);
   const lastCameraKeyRef = useRef<string | null>(null);
 
@@ -702,6 +707,7 @@ export function Viewport3D({
     panelMeshDataMapRef.current.clear();
     leatherBackShellMapRef.current.clear();
     leatherRimMapRef.current.clear();
+    seamBridgeListRef.current = [];
     stitchMeshRef.current = null;
     punchMeshRef.current = null;
     craftDataRef.current = null;
@@ -824,7 +830,11 @@ export function Viewport3D({
         }
         geo.setAttribute('position', new THREE.BufferAttribute(frontPos, 3));
       } else {
-        geo.setAttribute('position', new THREE.Float32BufferAttribute(pm.positions, 3));
+        const dispPos = new Float32Array(pm.positions);
+        if (enableCraft && physicsSnapshot) {
+          weldClosedDartDisplayPositions(pm, dispPos, physicsSnapshot.stitchProgress);
+        }
+        geo.setAttribute('position', new THREE.BufferAttribute(dispPos, 3));
       }
       geo.setAttribute('normal', new THREE.BufferAttribute(displayNormals, 3));
       geo.setIndex(pm.indices);
@@ -1067,6 +1077,31 @@ export function Viewport3D({
         manCenterZ,
         true,
       );
+
+      // Layer 2b: Watertight Seam-Valley Bridge Ribbons (eliminate sub-pixel mannequin bleed on stitched seams)
+      const curStitchProg = physicsSnapshot?.stitchProgress ?? 0;
+      for (const bridgeSpec of craft.seamBridges) {
+        const bGeo = createSeamBridgeGeometry(bridgeSpec);
+        updateSeamBridgeGeometry(
+          bGeo,
+          bridgeSpec,
+          panelMeshDataMapRef.current,
+          baseNormalsByPanel,
+          manCenterZ,
+          curStitchProg,
+        );
+        const bMat = new THREE.MeshStandardMaterial({
+          color: bridgeSpec.colorHex,
+          roughness: 0.9,
+          metalness: 0.0,
+          side: THREE.DoubleSide,
+        });
+        const bMesh = new THREE.Mesh(bGeo, bMat);
+        bMesh.frustumCulled = false;
+        bMesh.renderOrder = 4;
+        group.add(bMesh);
+        seamBridgeListRef.current.push({ mesh: bMesh, spec: bridgeSpec });
+      }
     }
 
     if (displayMode !== 'material') {
@@ -1143,6 +1178,9 @@ export function Viewport3D({
         }
       } else {
         posOut.set(pm.positions);
+        if (craft && displayMode === 'material' && showStitches && physicsSnapshot) {
+          weldClosedDartDisplayPositions(pm, posOut, physicsSnapshot.stitchProgress);
+        }
       }
       posAttr.needsUpdate = true;
 
@@ -1218,8 +1256,19 @@ export function Viewport3D({
         manCenterZ,
         false,
       );
+      const stitchProg = physicsSnapshot?.stitchProgress ?? 0;
+      for (const entry of seamBridgeListRef.current) {
+        updateSeamBridgeGeometry(
+          entry.mesh.geometry,
+          entry.spec,
+          panelMeshDataMapRef.current,
+          baseNormalsByPanel,
+          manCenterZ,
+          stitchProg,
+        );
+      }
     }
-  }, [panelMeshes, strainFields, displayMode, showStitches, mannequin]);
+  }, [panelMeshes, strainFields, displayMode, showStitches, mannequin, physicsSnapshot]);
 
   // Lightweight 60fps imperative update for linked 3D surface reticle & hover/selection highlight
   useEffect(() => {

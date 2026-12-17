@@ -532,8 +532,8 @@ export class UnifiedAvbdThinShellSolver {
         });
       }
 
-      // 3. Dart V-Slit AVBD Zippers
-      const dartBaseMu = Math.max(2500, Math.min(28000, 3.0 * panelMembraneE[pIdx]));
+      // 3. Dart V-Slit AVBD Zippers (internal sewn seam within a single panel -> tight lock < 0.5mm with zero oscillation)
+      const dartBaseMu = Math.max(5500, Math.min(48000, 5.2 * panelMembraneE[pIdx]));
       for (const slit of p.dartSlits) {
         const count = Math.min(slit.leftLegVertices.length, slit.rightLegVertices.length);
         for (let k = 0; k < count; k += 1) {
@@ -922,7 +922,7 @@ export class UnifiedAvbdThinShellSolver {
         // Curvature-aware ridge margin: smoothly lifts upward-sloping curved ridges
         // (e.g., shoulder cap where ny > 0.15) so 20mm CDT triangle chords clear the convex ridge cleanly,
         // while keeping vertical waist/bust clearance razor-tight!
-        const ridgeBoost = bNy > 0.06 ? (bNy - 0.06) * 0.0095 : 0;
+        const ridgeBoost = bNy > 0.06 ? (bNy - 0.06) * 0.0098 : 0;
         const effMargin = margin + ridgeBoost;
         this.contactActive[i] = 1;
         this.contactPlaneNx[i] = bNx;
@@ -1511,7 +1511,12 @@ export class UnifiedAvbdThinShellSolver {
     for (let sub = 0; sub < this.substeps; sub += 1) {
       this.simTimeSeconds += h;
       const stitchProgress = smoothstep(this.simTimeSeconds / Math.max(0.05, this.stitchRampSeconds));
-      const gravRamp = this.colliders.length > 0 ? 0.25 + 0.75 * stitchProgress : 0.45 + 0.55 * stitchProgress;
+      // Stitch-first gravity ramp (CLO3D standard): let darts & seams close around authored landmarks
+      // (waist/shoulders) before applying full gravity so heavy skirts don't slide onto hips while unbuttoned!
+      const gravRamp =
+        this.colliders.length > 0
+          ? 0.04 + 0.96 * smoothstep((stitchProgress - 0.55) / 0.45)
+          : 0.4 + 0.6 * stitchProgress;
       const effGy = gY * gravRamp;
       // Gentle friction glide during initial stitch + pre-wrap relaxation, then full natural Coulomb grip
       const frictionScale = 0.08 + 0.92 * smoothstep((this.simTimeSeconds - 0.25) / 0.55);
