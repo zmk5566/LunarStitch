@@ -189,6 +189,41 @@ export interface CompiledAnchor {
   point: Point2D;
 }
 
+export type HardwareKind = 'rivet' | 'stud' | 'snap' | 'grommet' | 'bartack';
+
+export interface CompiledHardware {
+  name: string;
+  kind: HardwareKind;
+  panel: string;
+  /** Panel-local coordinates in mm (relative to panel.x, panel.y). */
+  localX: number;
+  localY: number;
+  /** Authored 2D sheet coordinates in mm (panel.x + localX, panel.y + localY). */
+  point: Point2D;
+  /** Outer cap/washer diameter in mm (or stitch width for bartack). */
+  diameterMm: number;
+  /** Punch/drill hole diameter in mm for 2D fabrication (0 for bartack). */
+  holeDiameterMm: number;
+  /** Bar-tack span length in mm (only used when kind === 'bartack'). */
+  lengthMm: number;
+  /** Orientation angle in radians in the 2D pattern plane. */
+  angleRad: number;
+  /** Named finish (antique_copper, antique_brass, nickel, gunmetal, gold) or #RRGGBB. */
+  finish: string;
+  /** Resolved sRGB hex color string (e.g. '#D9864E'). */
+  colorHex: string;
+  /** Whether hardware renders on both panel faces (e.g. double-cap leather rivet). */
+  bothFaces: boolean;
+  /** Optional parametric placement anchor metadata when placed along a path or edge. */
+  placement?: {
+    path?: string;
+    edge?: string;
+    fraction?: number;
+    distanceMm?: number;
+    insetMm?: number;
+  };
+}
+
 export interface CompiledOverlay {
   name: string;
   panel: string;
@@ -325,6 +360,15 @@ export interface CompiledBom {
     holesTotal: number;
   }>;
   holesTotal: number;
+  hardware: Array<{
+    kind: HardwareKind;
+    finish: string;
+    diameterMm: number;
+    holeDiameterMm: number;
+    count: number;
+    items: string[];
+  }>;
+  hardwareTotal: number;
   warnings: string[];
 }
 
@@ -359,6 +403,7 @@ export interface LunarIr {
   placements: Record<string, CompiledPlacement>;
   fixtures: Record<string, CompiledFixture>;
   seams: Record<string, CompiledSeam>;
+  hardware: Record<string, CompiledHardware>;
   layouts: Record<string, CompiledLayout>;
   /** Plugin-owned domain extensions (e.g., leather, apparel, mannequin). */
   extensions: Record<string, Record<string, unknown>>;

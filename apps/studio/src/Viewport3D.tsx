@@ -1103,10 +1103,13 @@ export function Viewport3D({
       let hardwareInst: THREE.InstancedMesh | null = null;
       if (craft.totalHardwareInstances > 0) {
         const rivetGeo = createCraftRivetGeometry();
-        const rivetMat = new THREE.MeshStandardMaterial({
+        // Warm brushed metallic PBR tuned for 3-point studio lighting (no dark-env blackout!)
+        const rivetMat = new THREE.MeshPhysicalMaterial({
           color: 0xffffff,
-          metalness: 0.84,
-          roughness: 0.28,
+          metalness: 0.48,
+          roughness: 0.3,
+          clearcoat: 0.45,
+          clearcoatRoughness: 0.18,
         });
         hardwareInst = new THREE.InstancedMesh(rivetGeo, rivetMat, craft.totalHardwareInstances);
         hardwareInst.frustumCulled = false;

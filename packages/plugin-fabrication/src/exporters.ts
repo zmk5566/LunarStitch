@@ -82,7 +82,95 @@ export function exportLayeredSvg(
     })
     .join('\n');
 
+  const hardwareElements: ExportLayerElement[] = [];
+  for (const hw of scope.hardware) {
+    const attrs = {
+      'data-panel': hw.panel,
+      'data-hardware': hw.name,
+      'data-kind': hw.kind,
+    };
+    if (hw.kind === 'bartack') {
+      const halfL = hw.lengthMm * 0.5;
+      const halfW = Math.max(0.8, hw.diameterMm * 0.45);
+      const ca = Math.cos(hw.angleRad);
+      const sa = Math.sin(hw.angleRad);
+      const px = -sa;
+      const py = ca;
+      // Spine bar + 5 cross-hash ticks representing a dense bar-tack reinforcement
+      hardwareElements.push({
+        id: `hw-bt-spine-${hw.name}`,
+        kind: 'line',
+        points: [
+          { x: hw.point.x - ca * halfL, y: hw.point.y - sa * halfL },
+          { x: hw.point.x + ca * halfL, y: hw.point.y + sa * halfL },
+        ],
+        attributes: attrs,
+      });
+      for (let k = -2; k <= 2; k += 1) {
+        const along = (k / 2) * halfL * 0.85;
+        const cx = hw.point.x + ca * along;
+        const cy = hw.point.y + sa * along;
+        hardwareElements.push({
+          id: `hw-bt-tick-${hw.name}-${k + 2}`,
+          kind: 'line',
+          points: [
+            { x: cx - px * halfW, y: cy - py * halfW },
+            { x: cx + px * halfW, y: cy + py * halfW },
+          ],
+          attributes: attrs,
+        });
+      }
+    } else {
+      const outerR = hw.diameterMm * 0.5;
+      const crossR = Math.max(outerR * 1.35, outerR + 1.8);
+      hardwareElements.push({
+        id: `hw-outer-${hw.name}`,
+        kind: 'circle',
+        center: hw.point,
+        radius: outerR,
+        attributes: attrs,
+      });
+      if (hw.holeDiameterMm > 0.1) {
+        hardwareElements.push({
+          id: `hw-hole-${hw.name}`,
+          kind: 'circle',
+          center: hw.point,
+          radius: hw.holeDiameterMm * 0.5,
+          attributes: attrs,
+        });
+      }
+      hardwareElements.push(
+        {
+          id: `hw-cross-h-${hw.name}`,
+          kind: 'line',
+          points: [
+            { x: hw.point.x - crossR, y: hw.point.y },
+            { x: hw.point.x + crossR, y: hw.point.y },
+          ],
+          attributes: attrs,
+        },
+        {
+          id: `hw-cross-v-${hw.name}`,
+          kind: 'line',
+          points: [
+            { x: hw.point.x, y: hw.point.y - crossR },
+            { x: hw.point.x, y: hw.point.y + crossR },
+          ],
+          attributes: attrs,
+        },
+      );
+    }
+  }
+
   const pluginLayers = collectPluginLayers(ir, scope, contributors);
+  if (hardwareElements.length > 0) {
+    pluginLayers.push({
+      layerId: 'HARDWARE',
+      stroke: '#b45309',
+      strokeWidth: 0.32,
+      elements: hardwareElements,
+    });
+  }
   const pluginGroups = pluginLayers
     .map((layer) => {
       const dash = layer.dashArray ? ` stroke-dasharray="${escapeXml(layer.dashArray)}"` : '';
@@ -148,6 +236,45 @@ export function exportLayeredDxf(
 
   for (const panel of scope.panels) output += polyline(panel.outline, 'CUT', true);
   for (const path of scope.paths) output += polyline(path.points, 'STITCH_MARK', false);
+
+  for (const hw of scope.hardware) {
+    if (hw.kind === 'bartack') {
+      const halfL = hw.lengthMm * 0.5;
+      const ca = Math.cos(hw.angleRad);
+      const sa = Math.sin(hw.angleRad);
+      output += polyline(
+        [
+          { x: hw.point.x - ca * halfL, y: hw.point.y - sa * halfL },
+          { x: hw.point.x + ca * halfL, y: hw.point.y + sa * halfL },
+        ],
+        'HARDWARE',
+        false,
+      );
+    } else {
+      const outerR = hw.diameterMm * 0.5;
+      const crossR = Math.max(outerR * 1.35, outerR + 1.8);
+      output += circle(hw.point, outerR, 'HARDWARE');
+      if (hw.holeDiameterMm > 0.1) {
+        output += circle(hw.point, hw.holeDiameterMm * 0.5, 'HARDWARE');
+      }
+      output += polyline(
+        [
+          { x: hw.point.x - crossR, y: hw.point.y },
+          { x: hw.point.x + crossR, y: hw.point.y },
+        ],
+        'HARDWARE',
+        false,
+      );
+      output += polyline(
+        [
+          { x: hw.point.x, y: hw.point.y - crossR },
+          { x: hw.point.x, y: hw.point.y + crossR },
+        ],
+        'HARDWARE',
+        false,
+      );
+    }
+  }
 
   for (const layer of collectPluginLayers(ir, scope, contributors)) {
     for (const el of layer.elements) {

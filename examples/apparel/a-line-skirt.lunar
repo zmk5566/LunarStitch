@@ -158,6 +158,50 @@ project "A-Line Denim Skirt" {
     seam_allowance = sa;
   }
 
+  // Authoritative denim stress-point hardware & reinforcements
+  // (Single Source of Truth: exported on 2D SVG/DXF HARDWARE layer, BOM, and 3D Viewport)
+  hardware side_rivet_r {
+    kind = rivet;
+    panel = skirt_front;
+    path = front_side_r;
+    fraction = 0.945;
+    inset = 14mm;
+    diameter = 9.5mm;
+    hole_diameter = 2.5mm;
+    finish = antique_copper;
+  }
+
+  hardware side_rivet_l {
+    kind = rivet;
+    panel = skirt_front;
+    path = front_side_l;
+    fraction = 0.055;
+    inset = 14mm;
+    diameter = 9.5mm;
+    hole_diameter = 2.5mm;
+    finish = antique_copper;
+  }
+
+  hardware side_bartack_r {
+    kind = bartack;
+    panel = skirt_front;
+    path = front_side_r;
+    fraction = 0.985;
+    inset = 4mm;
+    length = 7mm;
+    finish = gold;
+  }
+
+  hardware side_bartack_l {
+    kind = bartack;
+    panel = skirt_front;
+    path = front_side_l;
+    fraction = 0.015;
+    inset = 4mm;
+    length = 7mm;
+    finish = gold;
+  }
+
   layout denim_cut {
     material = indigo_denim;
     gap = 15mm;

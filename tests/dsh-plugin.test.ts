@@ -251,3 +251,53 @@ test('Cybernetic DSH loop: diagnose fit -> semantic param patch with What-If phy
 
   await dshFork.dispose();
 });
+
+test('First-class hardware is strictly single-source-of-truth across .lunar IR, BOM, 2D SVG, and R12 DXF', async () => {
+  // 1. Pattern WITHOUT hardware blocks -> ZERO hardware in IR, BOM, SVG, or DXF
+  const bodiceSrc = await readFile(
+    resolve(import.meta.dirname, '../examples/apparel/tailored-bodice-block.lunar'),
+    'utf8',
+  );
+  const rt1 = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': bodiceSrc },
+    autoCompile: false,
+  });
+  await rt1.ready;
+  const c1 = await rt1.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(c1.ok, true);
+  assert.equal(Object.keys(c1.ir!.hardware).length, 0);
+  assert.equal(c1.ir!.bom.hardwareTotal, 0);
+  const svg1 = await rt1.vfs.readText('/out/project.svg');
+  const dxf1 = await rt1.vfs.readText('/out/project.dxf');
+  assert.doesNotMatch(svg1, /id="HARDWARE"/);
+  assert.doesNotMatch(dxf1, /\nHARDWARE\n/);
+  await rt1.dispose();
+
+  // 2. Pattern WITH explicit hardware blocks (A-Line Denim Skirt) -> exact 1:1 sync across IR, BOM, SVG & DXF
+  const skirtSrc = await readFile(
+    resolve(import.meta.dirname, '../examples/apparel/a-line-skirt.lunar'),
+    'utf8',
+  );
+  const rt2 = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': skirtSrc },
+    autoCompile: false,
+  });
+  await rt2.ready;
+  const c2 = await rt2.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(c2.ok, true);
+  assert.equal(Object.keys(c2.ir!.hardware).length, 4);
+  assert.equal(c2.ir!.bom.hardwareTotal, 4);
+  assert.equal(c2.ir!.hardware.side_rivet_r.kind, 'rivet');
+  assert.equal(c2.ir!.hardware.side_rivet_r.holeDiameterMm, 2.5);
+  assert.equal(c2.ir!.hardware.side_bartack_r.kind, 'bartack');
+
+  const svg2 = await rt2.vfs.readText('/out/project.svg');
+  const dxf2 = await rt2.vfs.readText('/out/project.dxf');
+  assert.match(svg2, /id="HARDWARE"/);
+  assert.match(svg2, /id="hw-outer-side_rivet_r"/);
+  assert.match(svg2, /id="hw-hole-side_rivet_r"/);
+  assert.match(svg2, /id="hw-cross-h-side_rivet_r"/);
+  assert.match(svg2, /id="hw-bt-spine-side_bartack_r"/);
+  assert.match(dxf2, /\nHARDWARE\n/);
+  await rt2.dispose();
+});

@@ -4,6 +4,7 @@ import {
   hashCanonicalJson,
   lengthMm,
   nonNegativeLengthMm,
+  pointAtDistance,
   pointInPolygonOrBoundary,
   polygonArea,
   polylineMetrics,
@@ -14,6 +15,7 @@ import {
   type CompiledBom,
   type CompiledFixture,
   type CompiledGather,
+  type CompiledHardware,
   type CompiledLayout,
   type CompiledOverlay,
   type CompiledPanel,
@@ -23,6 +25,7 @@ import {
   type CompiledSeam,
   type CompiledThread,
   type CompilerDiagnostic,
+  type HardwareKind,
   type LunarIr,
   type LunarService,
   type NestingPlacement,
@@ -42,6 +45,7 @@ const CORE_BLOCK_TYPES = new Set([
   'panel',
   'path',
   'anchor',
+  'hardware',
   'overlay',
   'assembly',
   'gather',
@@ -50,6 +54,18 @@ const CORE_BLOCK_TYPES = new Set([
   'seam',
   'layout',
 ]);
+
+const HARDWARE_FINISH_HEX: Record<string, string> = {
+  antique_copper: '#D9864E',
+  copper: '#DE8852',
+  antique_brass: '#DCB360',
+  brass: '#E0BA66',
+  gold: '#E2A642',
+  nickel: '#D0D6DE',
+  silver: '#D6DCE3',
+  gunmetal: '#646C7A',
+  matte_black: '#343840',
+};
 
 export function compileLunarSource(source: string, lunar: LunarService): LunarIr {
   const ast = parseLunar(source);
@@ -250,6 +266,155 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
       throw new Error(`anchor '${block.name}' must lie inside panel '${panel.name}'`);
     }
     anchors[block.name] = { name: block.name, panel: panel.name, x, y, point };
+  }
+
+  // First-class Hardware & Reinforcements (`rivet`, `stud`, `snap`, `grommet`, `bartack`)
+  // Strictly authored in `.lunar` -> single source of truth across 2D SVG/DXF, BOM, and 3D!
+  const hardware: Record<string, CompiledHardware> = {};
+  for (const block of grouped.get('hardware') ?? []) {
+    const props = block.properties;
+    const panelName = nonEmptyText(props.panel, `hardware ${block.name}.panel`);
+    const panel = panels[panelName];
+    if (!panel) throw new Error(`hardware ${block.name}.panel references unknown '${panelName}'`);
+
+    const kind = oneOf(
+      String(props.kind ?? 'rivet'),
+      ['rivet', 'stud', 'snap', 'grommet', 'bartack'] as const,
+      `${block.name}.kind`,
+    ) as HardwareKind;
+
+    const mat = materials[panel.material];
+    const isThickLeather =
+      (mat?.profileRef ?? '').startsWith('leather.') || (mat?.thickness ?? 0) >= 1.1;
+
+    const defaultDia = kind === 'bartack' ? 2.6 : kind === 'grommet' ? 12 : kind === 'snap' ? 12 : 9;
+    const diameterMm =
+      props.diameter !== undefined
+        ? positiveLengthMm(props.diameter, `${block.name}.diameter`)
+        : defaultDia;
+    const defaultHoleDia =
+      kind === 'bartack' ? 0 : kind === 'grommet' ? diameterMm * 0.55 : 2.5;
+    const holeDiameterMm =
+      props.hole_diameter !== undefined
+        ? nonNegativeLengthMm(props.hole_diameter, `${block.name}.hole_diameter`)
+        : defaultHoleDia;
+    const lengthMmVal =
+      props.length !== undefined
+        ? positiveLengthMm(props.length, `${block.name}.length`)
+        : kind === 'bartack'
+          ? 8
+          : diameterMm;
+
+    const finishRaw = String(
+      props.finish ?? (kind === 'bartack' ? 'gold' : isThickLeather ? 'antique_brass' : 'antique_copper'),
+    );
+    const colorHex = /^#[0-9a-fA-F]{6}$/.test(finishRaw)
+      ? finishRaw.toUpperCase()
+      : (HARDWARE_FINISH_HEX[finishRaw.toLowerCase()] ?? '#D9864E');
+
+    const bothFaces =
+      props.both_faces !== undefined
+        ? booleanValue(props.both_faces, `${block.name}.both_faces`)
+        : isThickLeather && kind !== 'bartack';
+
+    let point: { x: number; y: number };
+    let angleRad =
+      props.angle !== undefined
+        ? expectDimension(props.angle, 'angle', `${block.name}.angle`)
+        : 0;
+    let placement: CompiledHardware['placement'];
+
+    if (props.path !== undefined || props.edge !== undefined) {
+      let poly: { x: number; y: number }[] | undefined;
+      let pathRef: string | undefined;
+      let edgeRef: string | undefined;
+      if (props.path !== undefined) {
+        pathRef = nonEmptyText(props.path, `${block.name}.path`);
+        poly = paths[pathRef]?.points;
+        if (!poly) throw new Error(`hardware ${block.name}.path references unknown '${pathRef}'`);
+      } else {
+        edgeRef = nonEmptyText(props.edge, `${block.name}.edge`);
+        poly = panel.namedEdges?.[edgeRef];
+        if (!poly) {
+          throw new Error(`hardware ${block.name}.edge '${edgeRef}' not found on panel '${panel.name}'`);
+        }
+      }
+      const metrics = polylineMetrics(poly);
+      let targetDist: number;
+      let fracUsed: number | undefined;
+      let distUsed: number | undefined;
+      if (props.distance !== undefined) {
+        distUsed = nonNegativeLengthMm(props.distance, `${block.name}.distance`);
+        targetDist = Math.min(metrics.length, distUsed);
+      } else {
+        fracUsed = props.fraction !== undefined ? unitInterval(props.fraction, `${block.name}.fraction`) : 0.5;
+        targetDist = metrics.length * fracUsed;
+      }
+      const sampled = pointAtDistance(metrics, targetDist);
+      const insetMm =
+        props.inset !== undefined ? lengthMm(props.inset, `${block.name}.inset`) : 0;
+
+      // Orient perpendicular inward toward panel centroid
+      const outline = panel.sewOutline ?? panel.outline;
+      let cx = 0;
+      let cy = 0;
+      for (const p of outline) {
+        cx += p.x;
+        cy += p.y;
+      }
+      cx /= Math.max(1, outline.length);
+      cy /= Math.max(1, outline.length);
+
+      let nx = -Math.sin(sampled.tangent);
+      let ny = Math.cos(sampled.tangent);
+      if (nx * (cx - sampled.x) + ny * (cy - sampled.y) < 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+      point = { x: sampled.x + nx * insetMm, y: sampled.y + ny * insetMm };
+      if (props.angle === undefined) {
+        // Default bartack runs perpendicular across seam; rivets align tangent to seam
+        angleRad = kind === 'bartack' ? Math.atan2(ny, nx) : sampled.tangent;
+      }
+      placement = {
+        ...(pathRef ? { path: pathRef } : {}),
+        ...(edgeRef ? { edge: edgeRef } : {}),
+        ...(fracUsed !== undefined ? { fraction: fracUsed } : {}),
+        ...(distUsed !== undefined ? { distanceMm: distUsed } : {}),
+        ...(insetMm !== 0 ? { insetMm } : {}),
+      };
+    } else if (props.x !== undefined && props.y !== undefined) {
+      const lx = lengthMm(props.x, `${block.name}.x`);
+      const ly = lengthMm(props.y, `${block.name}.y`);
+      point = { x: panel.x + lx, y: panel.y + ly };
+    } else {
+      throw new Error(
+        `hardware '${block.name}' requires either (x + y) or (path/edge + fraction/distance)`,
+      );
+    }
+
+    if (!pointInPolygonOrBoundary(point, panel.outline)) {
+      throw new Error(
+        `hardware '${block.name}' at (${(point.x - panel.x).toFixed(1)}, ${(point.y - panel.y).toFixed(1)})mm lies outside panel '${panel.name}'`,
+      );
+    }
+
+    hardware[block.name] = {
+      name: block.name,
+      kind,
+      panel: panel.name,
+      localX: Number((point.x - panel.x).toFixed(3)),
+      localY: Number((point.y - panel.y).toFixed(3)),
+      point: { x: Number(point.x.toFixed(3)), y: Number(point.y.toFixed(3)) },
+      diameterMm,
+      holeDiameterMm,
+      lengthMm: lengthMmVal,
+      angleRad,
+      finish: finishRaw,
+      colorHex,
+      bothFaces,
+      ...(placement ? { placement } : {}),
+    };
   }
 
   // Overlays
@@ -486,7 +651,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     };
   }
 
-  const bom = buildBom(parts, panels, materials, seams, layouts);
+  const bom = buildBom(parts, panels, materials, seams, hardware, layouts);
   for (const warning of bom.warnings) {
     diagnostics.push({ severity: 'warning', message: warning });
   }
@@ -513,6 +678,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     placements,
     fixtures,
     seams,
+    hardware,
     layouts,
     extensions,
     bom,
@@ -847,6 +1013,7 @@ function buildBom(
   panels: Record<string, CompiledPanel>,
   materials: Record<string, ResolvedMaterial>,
   seams: Record<string, CompiledSeam>,
+  hardware: Record<string, CompiledHardware>,
   layouts: Record<string, CompiledLayout>,
 ): CompiledBom {
   const panelItems = Object.values(panels).map((panel) => ({
@@ -919,6 +1086,36 @@ function buildBom(
     .filter((seam) => !seam.withinTolerance)
     .map((seam) => `Seam '${seam.name}' exceeds pitch/ease tolerance`);
 
+  const hardwareGroupMap = new Map<
+    string,
+    {
+      kind: HardwareKind;
+      finish: string;
+      diameterMm: number;
+      holeDiameterMm: number;
+      count: number;
+      items: string[];
+    }
+  >();
+  for (const hw of Object.values(hardware)) {
+    const key = `${hw.kind}:${hw.finish}:${hw.diameterMm}:${hw.holeDiameterMm}`;
+    const cur = hardwareGroupMap.get(key);
+    if (cur) {
+      cur.count += 1;
+      cur.items.push(hw.name);
+    } else {
+      hardwareGroupMap.set(key, {
+        kind: hw.kind,
+        finish: hw.finish,
+        diameterMm: hw.diameterMm,
+        holeDiameterMm: hw.holeDiameterMm,
+        count: 1,
+        items: [hw.name],
+      });
+    }
+  }
+  const hardwareBom = [...hardwareGroupMap.values()];
+
   return {
     parts: partItems,
     panels: panelItems,
@@ -927,6 +1124,8 @@ function buildBom(
     leatherAreaMm2: cutAreaMm2,
     thread: threadItems,
     holesTotal: threadItems.reduce((sum, item) => sum + item.holesTotal, 0),
+    hardware: hardwareBom,
+    hardwareTotal: Object.keys(hardware).length,
     warnings,
   };
 }
