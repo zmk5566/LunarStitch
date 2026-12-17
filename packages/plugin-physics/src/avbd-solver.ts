@@ -144,6 +144,15 @@ interface SeamZipperPair {
   lz: number;
 }
 
+interface SeamFoldSpring {
+  vA: number;
+  vB: number;
+  restChordM: number;
+  kFold: number;
+  betaFold: number;
+  cPrev: number;
+}
+
 interface ActiveGrab {
   vertexIndex: number;
   target: [number, number, number];
@@ -260,6 +269,7 @@ export class UnifiedAvbdThinShellSolver {
   private readonly hinges: BendingHinge[] = [];
   private readonly dartPairs: DartZipperPair[] = [];
   private readonly seamPairs: SeamZipperPair[] = [];
+  private readonly seamFoldSprings: SeamFoldSpring[] = [];
 
   // Vertex-centric CSR adjacency tables (zero heap allocations in hot loop!)
   private vTriOff!: Int32Array;
@@ -279,6 +289,10 @@ export class UnifiedAvbdThinShellSolver {
   private vSeamSide!: Uint8Array; // 0 = side A, 1 = side B
   private vSeamWeight!: Float64Array;
 
+  private vFoldOff!: Int32Array;
+  private vFoldIdx!: Int32Array;
+  private vFoldSide!: Uint8Array; // 0 = vA, 1 = vB
+
   private readonly colliders: FastCollider[] = [];
   private readonly spatialHash = new SpatialHashContact(0.015);
   private readonly queryOut: ColliderQueryResult = { distanceM: 0, nx: 0, ny: 1, nz: 0 };
@@ -286,6 +300,7 @@ export class UnifiedAvbdThinShellSolver {
 
   private activeGrab: ActiveGrab | null = null;
   private readonly grabWeightByVertex = new Map<number, number>();
+  private readonly defaultPinnedVertices = new Map<number, [number, number, number]>();
   private readonly pinnedVertices = new Map<number, [number, number, number]>();
 
   private tick = 0;
@@ -387,6 +402,26 @@ export class UnifiedAvbdThinShellSolver {
       this.inertiaTarget.set(this.pos);
     }
 
+    // Apply solver-agnostic fixture pins from SolverIR (e.g., hanging strap apex on hook)
+    if (solverIr.pinnedVertices && solverIr.pinnedVertices.length > 0) {
+      const specByName = new Map(solverIr.panels.map((p) => [p.panelName, p]));
+      for (const group of solverIr.pinnedVertices) {
+        const spec = specByName.get(group.panelName);
+        if (!spec) continue;
+        for (const localIdx of group.localVertexIndices) {
+          if (localIdx < 0 || localIdx >= spec.vertexCount) continue;
+          const dof = this.dofOfVertex[spec.vertexOffset + localIdx];
+          const anchorPos: [number, number, number] = [
+            this.pos[dof * 3],
+            this.pos[dof * 3 + 1],
+            this.pos[dof * 3 + 2],
+          ];
+          this.defaultPinnedVertices.set(dof, anchorPos);
+          this.pinnedVertices.set(dof, anchorPos);
+        }
+      }
+    }
+
     this.lastTelemetry = {
       mode: this.mode,
       tick: 0,
@@ -407,6 +442,7 @@ export class UnifiedAvbdThinShellSolver {
     const ir = this.solverIr;
     const panelIndexByName = new Map<string, number>();
     const panelMembraneE = new Float64Array(ir.panels.length);
+    const panelBendD = new Float64Array(ir.panels.length);
 
     ir.panels.forEach((p, pIdx) => {
       panelIndexByName.set(p.panelName, pIdx);
@@ -432,10 +468,15 @@ export class UnifiedAvbdThinShellSolver {
       // Kirchhoff-Love plate bending rigidity D ~ t^3 / complianceScale.bend (N*m)
       // 1.8mm veg-tan leather -> D ~ 0.024 N*m (stands upright crisply)
       // 0.45mm linen -> D ~ 4.5e-6 N*m (natural soft drape)
-      const bendModulusD = Math.max(
-        4e-7,
-        Math.min(0.09, (0.024 * Math.pow(mech.thicknessM / 0.0018, 3)) / Math.max(0.15, mech.complianceScale.bend)),
-      );
+      // Authored leathercraft reinforcements (salpa/bontex/texon/eva) add parallel laminate plate rigidity!
+      const baseBendD =
+        (0.024 * Math.pow(mech.thicknessM / 0.0018, 3)) / Math.max(0.15, mech.complianceScale.bend);
+      const reinf = mech.reinforcement;
+      const compositeBendD = reinf
+        ? baseBendD * reinf.bendMultiplier + reinf.addedBendModulusNm
+        : baseBendD;
+      const bendModulusD = Math.max(4e-7, Math.min(reinf ? 0.38 : 0.09, compositeBendD));
+      panelBendD[pIdx] = bendModulusD;
 
       // Physical Rayleigh damping time constant (s): slightly higher for leather than silk
       const betaM = (0.0022 + 0.0018 * Math.min(1.5, thicknessRatio)) * this.dampingScale;
@@ -532,6 +573,11 @@ export class UnifiedAvbdThinShellSolver {
       }
 
       // 2. Bergou et al. (SIGGRAPH 2006) Quadratic Isometric Bending hinges (exact cotangent stencil)
+      // For genuinely molded/creased leather bag panels in Stage A (e.g., U-gusset bends or 180° over-top flaps
+      // where Stage-A dihedral |theta0| > 12.6°), leather takes a permanent molded set: replace flat-rest
+      // Bergou spring-back with a rotation-invariant molded-angle rest-chord hinge (v2 <-> v3) so molded
+      // U-gussets and flaps hold their crafted curvature instead of catapulting flat!
+      const isFoldedBag = ir.arrangementMode === 'seam-graph-fold';
       for (const h of p.hinges) {
         const origV0 = vStart + h.edge[0];
         const origV1 = vStart + h.edge[1];
@@ -553,6 +599,61 @@ export class UnifiedAvbdThinShellSolver {
         const v3 = this.dofOfVertex[origV3];
         if (v0 === v1 || v0 === v2 || v0 === v3 || v1 === v2 || v1 === v3 || v2 === v3) continue;
 
+        if (isFoldedBag) {
+          const p0x = this.pos[v0 * 3];
+          const p0y = this.pos[v0 * 3 + 1];
+          const p0z = this.pos[v0 * 3 + 2];
+          const eX = this.pos[v1 * 3] - p0x;
+          const eY = this.pos[v1 * 3 + 1] - p0y;
+          const eZ = this.pos[v1 * 3 + 2] - p0z;
+          const aX = this.pos[v2 * 3] - p0x;
+          const aY = this.pos[v2 * 3 + 1] - p0y;
+          const aZ = this.pos[v2 * 3 + 2] - p0z;
+          const bX = this.pos[v3 * 3] - p0x;
+          const bY = this.pos[v3 * 3 + 1] - p0y;
+          const bZ = this.pos[v3 * 3 + 2] - p0z;
+          // Outward normals of tri (v0,v1,v2) and tri (v1,v0,v3)
+          const n1x = eY * aZ - eZ * aY;
+          const n1y = eZ * aX - eX * aZ;
+          const n1z = eX * aY - eY * aX;
+          const n2x = bY * eZ - bZ * eY;
+          const n2y = bZ * eX - bX * eZ;
+          const n2z = bX * eY - bY * eX;
+          const l1 = Math.hypot(n1x, n1y, n1z);
+          const l2 = Math.hypot(n2x, n2y, n2z);
+          if (l1 > 1e-10 && l2 > 1e-10) {
+            const cosTheta = Math.max(
+              -1,
+              Math.min(1, (n1x * n2x + n1y * n2y + n1z * n2z) / (l1 * l2)),
+            );
+            // |cos(12.6 deg)| ~ 0.976: genuinely curved/molded leather bend (U-gusset, flap fold, strap bend),
+            // ignoring both +1 and -1 coplanar flat triangles regardless of triangle winding!
+            if (Math.abs(cosTheta) < 0.976) {
+              const restChordM = Math.hypot(
+                this.pos[v2 * 3] - this.pos[v3 * 3],
+                this.pos[v2 * 3 + 1] - this.pos[v3 * 3 + 1],
+                this.pos[v2 * 3 + 2] - this.pos[v3 * 3 + 2],
+              );
+              const areaSum = (triAreas[h.triangles[0]] ?? 2e-4) + (triAreas[h.triangles[1]] ?? 2e-4);
+              if (restChordM > 0.004) {
+                const kMold = Math.max(
+                  1.5,
+                  Math.min(260, (2.2 * bendModulusD) / Math.max(1e-4, areaSum)),
+                );
+                this.seamFoldSprings.push({
+                  vA: v2,
+                  vB: v3,
+                  restChordM,
+                  kFold: kMold,
+                  betaFold: betaB,
+                  cPrev: 0,
+                });
+              }
+              continue;
+            }
+          }
+        }
+
         const e0x = x1 - x0;
         const e0y = y1 - y0;
         const e1x = x2 - x0;
@@ -564,23 +665,39 @@ export class UnifiedAvbdThinShellSolver {
         const e4x = x3 - x1;
         const e4y = y3 - y1;
 
-        const cotAngle = (ax: number, ay: number, bx: number, by: number): number => {
+        const cotAngle = (ax: number, ay: number, bx: number, by: number): number | null => {
           const cross = Math.abs(ax * by - ay * bx);
-          if (cross < 1e-10) return 0;
-          return Math.max(-4, Math.min(4, (ax * bx + ay * by) / cross));
+          if (cross < 1e-10) return null;
+          return (ax * bx + ay * by) / cross;
         };
 
         const cot1 = cotAngle(e0x, e0y, e1x, e1y);
         const cot2 = cotAngle(e0x, e0y, e2x, e2y);
         const cot3 = cotAngle(-e0x, -e0y, e3x, e3y);
         const cot4 = cotAngle(-e0x, -e0y, e4x, e4y);
+        if (cot1 === null || cot2 === null || cot3 === null || cot4 === null) continue;
+        // Skip near-collinear sliver hinges (< ~3 deg) rather than clamping cotangents
+        // (clamping individual cotangents breaks sum(c_r * x_r) = 0 on flat panels!)
+        if (
+          Math.abs(cot1) > 18 ||
+          Math.abs(cot2) > 18 ||
+          Math.abs(cot3) > 18 ||
+          Math.abs(cot4) > 18
+        ) {
+          continue;
+        }
 
         const c0 = cot3 + cot4;
         const c1 = cot1 + cot2;
         const c2 = -(cot1 + cot3);
         const c3 = -(cot2 + cot4);
         const areaSum = (triAreas[h.triangles[0]] ?? 2e-4) + (triAreas[h.triangles[1]] ?? 2e-4);
-        const kIso = (3 * bendModulusD) / Math.max(1e-10, areaSum);
+        const rawKIso = (3 * bendModulusD) / Math.max(1e-10, areaSum);
+        // Keep Hessian diagonal kIso * c_r^2 well-conditioned on sharp boundary corner triangles
+        // by scaling kIso uniformly (preserves exact flat-plane nullspace sum(c_r * x_r) == 0!).
+        const maxC2 = Math.max(c0 * c0, c1 * c1, c2 * c2, c3 * c3, 1);
+        const maxDiagK = Math.max(1800, 1.5 * panelMembraneE[pIdx]);
+        const kIso = Math.min(rawKIso, maxDiagK / maxC2);
 
         this.hinges.push({
           v0,
@@ -707,6 +824,156 @@ export class UnifiedAvbdThinShellSolver {
         });
       }
     }
+
+    // 5. Inter-Panel Structural Seam Corner Fold Springs (turned_inside / corner seams on 3D-folded bags)
+    // Physically models the double-layer turned & saddle-stitched leather seam allowance rib that resists
+    // 90° box-corner parallelogram collapse without ever fighting the seam zipper (zero-gap rest chord d0).
+    if (ir.arrangementMode === 'seam-graph-fold') {
+      const seenFoldPairs = new Set<string>();
+      const findInteriorLeverVertex = (
+        spec: (typeof ir.panels)[number],
+        sx: number,
+        sy: number,
+        szPos: number,
+        tx: number,
+        ty: number,
+        tz: number,
+      ): { dof: number; ux: number; uy: number; uz: number; r: number } | null => {
+        let bestDof = -1;
+        let bestScore = Number.POSITIVE_INFINITY;
+        let bestUx = 0;
+        let bestUy = 0;
+        let bestUz = 0;
+        let bestR = 0;
+        const targetR = 0.036;
+        for (let v = spec.vertexOffset; v < spec.vertexOffset + spec.vertexCount; v += 1) {
+          const dof = this.dofOfVertex[v];
+          const d3 = dof * 3;
+          const ux = this.pos[d3] - sx;
+          const uy = this.pos[d3 + 1] - sy;
+          const uz = this.pos[d3 + 2] - szPos;
+          const r = Math.hypot(ux, uy, uz);
+          if (r < 0.013 || r > 0.085) continue;
+          const tProj = Math.abs(ux * tx + uy * ty + uz * tz);
+          if (tProj > r * 0.58) continue;
+          const score = Math.abs(r - targetR) + 0.9 * tProj;
+          if (score < bestScore) {
+            bestScore = score;
+            bestDof = dof;
+            bestUx = ux;
+            bestUy = uy;
+            bestUz = uz;
+            bestR = r;
+          }
+        }
+        return bestDof >= 0 ? { dof: bestDof, ux: bestUx, uy: bestUy, uz: bestUz, r: bestR } : null;
+      };
+
+      for (const sz of ir.seamZippers) {
+        if (sz.construction !== 'turned_inside' && sz.construction !== 'corner') continue;
+        const pA = panelByName.get(sz.panelA);
+        const pB = panelByName.get(sz.panelB);
+        if (!pA || !pB || sz.pairs.length < 2) continue;
+
+        const idxA = panelIndexByName.get(sz.panelA)!;
+        const idxB = panelIndexByName.get(sz.panelB)!;
+        const maxThick = Math.max(pA.mechanics.thicknessM, pB.mechanics.thicknessM);
+        const avgBendD = 0.5 * (panelBendD[idxA] + panelBendD[idxB]);
+        if (maxThick < 0.0009 && avgBendD < 0.002) continue;
+
+        // Effective folded seam flange rigidity: laminate bending + 2-layer turned allowance rib
+        const flangeRibD = 0.008 * Math.pow(maxThick / 0.0013, 3);
+        const effSeamD = Math.max(avgBendD, flangeRibD);
+        const meanLenM = 0.5 * (sz.lengthAMm + sz.lengthBMm) * 0.001;
+        const pairSpacingM = meanLenM / Math.max(1, sz.pairs.length - 1);
+
+        // Precompute Stage-A 3D seam points for tangent estimation
+        const seamPtsA: Array<[number, number, number]> = [];
+        const seamPtsB: Array<[number, number, number]> = [];
+        for (const pair of sz.pairs) {
+          const tA = (pA.triangleOffset + pair.triA) * 3;
+          const tB = (pB.triangleOffset + pair.triB) * 3;
+          if (tA + 2 >= ir.triangles.length || tB + 2 >= ir.triangles.length) {
+            seamPtsA.push([0, 0, 0]);
+            seamPtsB.push([0, 0, 0]);
+            continue;
+          }
+          const a0 = this.dofOfVertex[ir.triangles[tA]] * 3;
+          const a1 = this.dofOfVertex[ir.triangles[tA + 1]] * 3;
+          const a2 = this.dofOfVertex[ir.triangles[tA + 2]] * 3;
+          const b0 = this.dofOfVertex[ir.triangles[tB]] * 3;
+          const b1 = this.dofOfVertex[ir.triangles[tB + 1]] * 3;
+          const b2 = this.dofOfVertex[ir.triangles[tB + 2]] * 3;
+          const [wa0, wa1, wa2] = pair.baryA;
+          const [wb0, wb1, wb2] = pair.baryB;
+          seamPtsA.push([
+            wa0 * this.pos[a0] + wa1 * this.pos[a1] + wa2 * this.pos[a2],
+            wa0 * this.pos[a0 + 1] + wa1 * this.pos[a1 + 1] + wa2 * this.pos[a2 + 1],
+            wa0 * this.pos[a0 + 2] + wa1 * this.pos[a1 + 2] + wa2 * this.pos[a2 + 2],
+          ]);
+          seamPtsB.push([
+            wb0 * this.pos[b0] + wb1 * this.pos[b1] + wb2 * this.pos[b2],
+            wb0 * this.pos[b0 + 1] + wb1 * this.pos[b1 + 1] + wb2 * this.pos[b2 + 1],
+            wb0 * this.pos[b0 + 2] + wb1 * this.pos[b1 + 2] + wb2 * this.pos[b2 + 2],
+          ]);
+        }
+
+        const nPairs = seamPtsA.length;
+        for (let k = 0; k < nPairs; k += 1) {
+          const prev = seamPtsA[Math.max(0, k - 1)];
+          const next = seamPtsA[Math.min(nPairs - 1, k + 1)];
+          let tx = next[0] - prev[0];
+          let ty = next[1] - prev[1];
+          let tz = next[2] - prev[2];
+          const tLen = Math.hypot(tx, ty, tz);
+          if (tLen < 1e-6) continue;
+          tx /= tLen;
+          ty /= tLen;
+          tz /= tLen;
+
+          const pSa = seamPtsA[k];
+          const pSb = seamPtsB[k];
+          const leverA = findInteriorLeverVertex(pA, pSa[0], pSa[1], pSa[2], tx, ty, tz);
+          const leverB = findInteriorLeverVertex(pB, pSb[0], pSb[1], pSb[2], tx, ty, tz);
+          if (!leverA || !leverB || leverA.dof === leverB.dof) continue;
+
+          const cosAng =
+            (leverA.ux * leverB.ux + leverA.uy * leverB.uy + leverA.uz * leverB.uz) /
+            (leverA.r * leverB.r);
+          // Only brace genuinely folded corners (> ~44° dihedral, never flat co-directional overlaps)
+          if (cosAng > 0.72) continue;
+
+          // Zero-seam-gap rest chord d0 = ||uA - uB|| so corner brace never fights the closed seam zipper!
+          const restChordM = Math.hypot(
+            leverA.ux - leverB.ux,
+            leverA.uy - leverB.uy,
+            leverA.uz - leverB.uz,
+          );
+          if (restChordM < 0.014) continue;
+
+          const lo = Math.min(leverA.dof, leverB.dof);
+          const hi = Math.max(leverA.dof, leverB.dof);
+          const key = `${lo}:${hi}`;
+          if (seenFoldPairs.has(key)) continue;
+          seenFoldPairs.add(key);
+
+          const rEff = 0.5 * (leverA.r + leverB.r);
+          const spacingScale = Math.max(0.5, Math.min(2.0, pairSpacingM / 0.02));
+          const kFold = Math.max(
+            32,
+            Math.min(720, (11 * effSeamD * spacingScale) / Math.max(5e-4, rEff * rEff)),
+          );
+          this.seamFoldSprings.push({
+            vA: leverA.dof,
+            vB: leverB.dof,
+            restChordM,
+            kFold,
+            betaFold: 0.0038 * this.dampingScale,
+            cPrev: 0,
+          });
+        }
+      }
+    }
   }
 
   /**
@@ -830,6 +1097,28 @@ export class UnifiedAvbdThinShellSolver {
       pushSeam(sp.b1, s, 1, sp.wb1);
       pushSeam(sp.b2, s, 1, sp.wb2);
     }
+
+    // 5. Vertex -> Inter-Panel Seam Corner Fold Springs
+    const fDeg = new Int32Array(nV);
+    for (let f = 0; f < this.seamFoldSprings.length; f += 1) {
+      fDeg[this.seamFoldSprings[f].vA] += 1;
+      fDeg[this.seamFoldSprings[f].vB] += 1;
+    }
+    this.vFoldOff = new Int32Array(nV + 1);
+    for (let i = 0; i < nV; i += 1) this.vFoldOff[i + 1] = this.vFoldOff[i] + fDeg[i];
+    const totalFRefs = this.vFoldOff[nV];
+    this.vFoldIdx = new Int32Array(totalFRefs);
+    this.vFoldSide = new Uint8Array(totalFRefs);
+    const fCur = new Int32Array(this.vFoldOff);
+    for (let f = 0; f < this.seamFoldSprings.length; f += 1) {
+      const sf = this.seamFoldSprings[f];
+      const pA = fCur[sf.vA]++;
+      this.vFoldIdx[pA] = f;
+      this.vFoldSide[pA] = 0;
+      const pB = fCur[sf.vB]++;
+      this.vFoldIdx[pB] = f;
+      this.vFoldSide[pB] = 1;
+    }
   }
 
   reset(): void {
@@ -853,6 +1142,9 @@ export class UnifiedAvbdThinShellSolver {
     this.activeGrab = null;
     this.grabWeightByVertex.clear();
     this.pinnedVertices.clear();
+    for (const [dof, anchorPos] of this.defaultPinnedVertices.entries()) {
+      this.pinnedVertices.set(dof, anchorPos);
+    }
     this.tick = 0;
     this.simTimeSeconds = 0;
     this.stableFrameStreak = 0;
@@ -929,6 +1221,14 @@ export class UnifiedAvbdThinShellSolver {
     return { ...this.lastTelemetry };
   }
 
+  getSeamFoldSpringCount(): number {
+    return this.seamFoldSprings.length;
+  }
+
+  getPinnedVertexCount(): number {
+    return this.pinnedVertices.size;
+  }
+
   /**
    * Snapshots start-of-substep membrane strains & hinge dihedral angles for
    * rigid-motion-invariant Rayleigh strain-rate damping.
@@ -961,6 +1261,15 @@ export class UnifiedAvbdThinShellSolver {
       hg.qyPrev = hg.c0 * pos[i0 + 1] + hg.c1 * pos[i1 + 1] + hg.c2 * pos[i2 + 1] + hg.c3 * pos[i3 + 1];
       hg.qzPrev = hg.c0 * pos[i0 + 2] + hg.c1 * pos[i1 + 2] + hg.c2 * pos[i2 + 2] + hg.c3 * pos[i3 + 2];
     }
+
+    for (let f = 0; f < this.seamFoldSprings.length; f += 1) {
+      const sf = this.seamFoldSprings[f];
+      const a3 = sf.vA * 3;
+      const b3 = sf.vB * 3;
+      sf.cPrev =
+        Math.hypot(pos[a3] - pos[b3], pos[a3 + 1] - pos[b3 + 1], pos[a3 + 2] - pos[b3 + 2]) -
+        sf.restChordM;
+    }
   }
 
   /**
@@ -978,7 +1287,7 @@ export class UnifiedAvbdThinShellSolver {
     const detectBand = 0.014; // 14mm broad capture band around margin
 
     for (let i = 0; i < nVerts; i += 1) {
-      if (this.invMass[i] === 0) continue;
+      if (this.invMass[i] === 0 || this.pinnedVertices.has(i)) continue;
       const i3 = i * 3;
       const px = pos[i3];
       const py = pos[i3 + 1];
@@ -1285,6 +1594,46 @@ export class UnifiedAvbdThinShellSolver {
       }
     }
 
+    // 5b. Incident Inter-Panel Seam Corner Fold Springs (rotation-invariant rest-chord + Rayleigh damping)
+    const fEnd = this.vFoldOff[vi + 1];
+    if (fEnd > this.vFoldOff[vi]) {
+      const foldRamp = 0.25 + 0.75 * stitchProgress;
+      for (let ptr = this.vFoldOff[vi]; ptr < fEnd; ptr += 1) {
+        const sf = this.seamFoldSprings[this.vFoldIdx[ptr]];
+        const isB = this.vFoldSide[ptr] === 1;
+        const a3 = sf.vA * 3;
+        const b3 = sf.vB * 3;
+        const rx = pos[a3] - pos[b3];
+        const ry = pos[a3 + 1] - pos[b3 + 1];
+        const rz = pos[a3 + 2] - pos[b3 + 2];
+        const d = Math.hypot(rx, ry, rz);
+        if (d <= 1e-7) continue;
+        const invD = 1 / d;
+        const nx = rx * invD;
+        const ny = ry * invD;
+        const nz = rz * invD;
+        const C = d - sf.restChordM;
+        const kEff = sf.kFold * foldRamp;
+        const damp = sf.betaFold * invH;
+        const fScalar = kEff * (C + damp * (C - sf.cPrev));
+        const sign = isB ? -1 : 1;
+        gx += sign * fScalar * nx;
+        gy += sign * fScalar * ny;
+        gz += sign * fScalar * nz;
+
+        const kAxial = kEff * (1 + damp);
+        // Clamp tangential geometric stiffness >= 0 under compression so 3x3 Hessian stays strictly SPD
+        const kTang = C > 0 ? kEff * (C * invD) : 0;
+        const kDiff = kAxial - kTang;
+        h00 += kTang + kDiff * nx * nx;
+        h01 += kDiff * nx * ny;
+        h02 += kDiff * nx * nz;
+        h11 += kTang + kDiff * ny * ny;
+        h12 += kDiff * ny * nz;
+        h22 += kTang + kDiff * nz * nz;
+      }
+    }
+
     // 6. Rigid Contact Convex Half-Space (fixed per substep -> exact C1 convex quadratic, zero normal chatter!)
     //    + Tabletop Ground Plane + Smooth VBD/IPC Coulomb Friction
     let inContact = false;
@@ -1521,7 +1870,7 @@ export class UnifiedAvbdThinShellSolver {
     const pos = this.pos;
     const out = this.queryOut;
     for (let i = 0; i < this.vertexCount; i += 1) {
-      if (this.invMass[i] === 0) continue;
+      if (this.invMass[i] === 0 || this.pinnedVertices.has(i)) continue;
       const i3 = i * 3;
       const floorMargin = this.thicknessOfVertex[i] * 0.5 + 0.0016;
       for (let c = 0; c < this.colliders.length; c += 1) {
@@ -1587,8 +1936,8 @@ export class UnifiedAvbdThinShellSolver {
     const yTarget = this.inertiaTarget;
     const vel = this.vel;
 
-    // Pro quasi-static mode uses stronger inertial damping (alphaV = 0.65) for rapid monotonic settling
-    const velCarry = this.mode === 'pro' ? Math.exp(-5.0 * h) : Math.exp(-2.2 * h);
+    // Pro quasi-static mode uses stronger inertial damping for rapid monotonic equilibrium settling
+    const velCarry = this.mode === 'pro' ? Math.exp(-6.5 * h) : Math.exp(-2.2 * h);
 
     const allWelded = this.dartPairs.length === 0 && this.seamPairs.length === 0;
     let lastContacts = 0;
@@ -1624,6 +1973,20 @@ export class UnifiedAvbdThinShellSolver {
         prevPos[i3] = pos[i3];
         prevPos[i3 + 1] = pos[i3 + 1];
         prevPos[i3 + 2] = pos[i3 + 2];
+
+        const pinned = this.pinnedVertices.get(i);
+        if (pinned) {
+          pos[i3] = pinned[0];
+          pos[i3 + 1] = pinned[1];
+          pos[i3 + 2] = pinned[2];
+          yTarget[i3] = pinned[0];
+          yTarget[i3 + 1] = pinned[1];
+          yTarget[i3 + 2] = pinned[2];
+          vel[i3] = 0;
+          vel[i3 + 1] = 0;
+          vel[i3 + 2] = 0;
+          continue;
+        }
 
         const vx = vel[i3] * velCarry;
         const vy = vel[i3 + 1] * velCarry;
@@ -1686,7 +2049,7 @@ export class UnifiedAvbdThinShellSolver {
       const maxSpeedSq = maxSpeed * maxSpeed;
       for (let i = 0; i < nVerts; i += 1) {
         const i3 = i * 3;
-        if (this.invMass[i] === 0) {
+        if (this.invMass[i] === 0 || this.pinnedVertices.has(i)) {
           vel[i3] = 0;
           vel[i3 + 1] = 0;
           vel[i3 + 2] = 0;
@@ -1713,7 +2076,7 @@ export class UnifiedAvbdThinShellSolver {
     let maxV = 0;
     let sumV2 = 0;
     for (let i = 0; i < nVerts; i += 1) {
-      if (this.invMass[i] === 0) continue;
+      if (this.invMass[i] === 0 || this.pinnedVertices.has(i)) continue;
       const v2 = vel[i * 3] ** 2 + vel[i * 3 + 1] ** 2 + vel[i * 3 + 2] ** 2;
       ke += 0.5 * this.mass[i] * v2;
       sumV2 += v2;

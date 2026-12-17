@@ -16,6 +16,7 @@ import type {
   PanelStrainField,
   SceneCollisionAudit,
   SceneStrainAudit,
+  StrapPosture,
 } from '@lunarstitch/plugin-mannequin';
 import type { MesherConfig, SceneMeshQualityAudit } from '@lunarstitch/plugin-mesher';
 import type { PhysicsFrameSnapshot, SolverMode } from '@lunarstitch/plugin-physics';
@@ -68,6 +69,8 @@ interface Viewport3DProps {
   supportFormsEnabled: boolean;
   arrangementMode: 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet';
   bagArrangement: BagArrangementPreference;
+  hasBagStrap: boolean;
+  strapPosture: StrapPosture;
   panelMeshes: PanelMesh3D[];
   collisionAudit: SceneCollisionAudit | null;
   strainFields: Record<string, PanelStrainField>;
@@ -89,6 +92,7 @@ interface Viewport3DProps {
   onHoverSurface: (surface: LinkedSurfacePoint | null) => void;
   onUpdateMesherConfig: (patch: Partial<MesherConfig>) => void;
   onChangeBagArrangement: (mode: BagArrangementPreference) => void;
+  onChangeStrapPosture: (posture: StrapPosture) => void;
   onToggleSupportForms: () => void;
   onLoadStlFile: (file: File) => void;
   onChangeSolverMode: (mode: SolverMode) => void;
@@ -256,6 +260,8 @@ export function Viewport3D({
   supportFormsEnabled,
   arrangementMode,
   bagArrangement,
+  hasBagStrap,
+  strapPosture,
   panelMeshes,
   collisionAudit,
   strainFields,
@@ -277,6 +283,7 @@ export function Viewport3D({
   onHoverSurface,
   onUpdateMesherConfig,
   onChangeBagArrangement,
+  onChangeStrapPosture,
   onToggleSupportForms,
   onLoadStlFile,
   onChangeSolverMode,
@@ -1207,7 +1214,7 @@ export function Viewport3D({
           : 'PBR: Scalar';
     setPbrSurfaceSummary((prev) => (prev === nextSummary ? prev : nextSummary));
 
-    const cameraKey = `${projectKey}:${arrangementMode}`;
+    const cameraKey = `${projectKey}:${arrangementMode}:${hasBagStrap ? strapPosture : 'none'}`;
     if (lastCameraKeyRef.current !== cameraKey) {
       lastCameraKeyRef.current = cameraKey;
       applyCameraPreset('3/4');
@@ -1222,6 +1229,8 @@ export function Viewport3D({
     mannequin,
     supportFormsKey,
     arrangementMode,
+    hasBagStrap,
+    strapPosture,
     topologyKey,
     materialKey,
     showLandmarks,
@@ -1501,6 +1510,19 @@ export function Viewport3D({
           {mannequin && (
             <button onClick={() => setShowLandmarks((v) => !v)}>
               {showLandmarks ? 'Landmarks' : 'Landmarks: Off'}
+            </button>
+          )}
+          {!mannequin && hasBagStrap && bagArrangement === '3d' && (
+            <button
+              className={strapPosture === 'hang' ? 'primary' : ''}
+              onClick={() => onChangeStrapPosture(strapPosture === 'hang' ? 'rest' : 'hang')}
+              title={
+                strapPosture === 'hang'
+                  ? 'Strap apex pinned on display hook — click to lay strap resting on table behind bag'
+                  : 'Strap resting on table behind bag — click to hang bag from strap apex hook'
+              }
+            >
+              Strap: {strapPosture === 'hang' ? 'Hang' : 'Rest'}
             </button>
           )}
           {!mannequin && hasAnySupportForms && (

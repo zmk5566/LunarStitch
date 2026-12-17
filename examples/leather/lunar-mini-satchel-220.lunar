@@ -159,6 +159,7 @@ project "Lunar Mini Satchel 220" {
   panel front {
     shape = rounded_rect;
     material = body_leather;
+    reinforcement = salpa;
     part = body_shell;
     layer = exterior_face;
     width = face_cut_width;
@@ -171,6 +172,7 @@ project "Lunar Mini Satchel 220" {
   panel back {
     shape = rounded_rect;
     material = body_leather;
+    reinforcement = salpa;
     part = body_shell;
     layer = exterior_face;
     width = face_cut_width;
@@ -185,6 +187,7 @@ project "Lunar Mini Satchel 220" {
   panel u_gusset {
     shape = rounded_rect;
     material = body_leather;
+    reinforcement = salpa;
     part = body_shell;
     layer = side_bottom_gusset;
     width = gusset_cut_length;
@@ -354,5 +357,39 @@ project "Lunar Mini Satchel 220" {
     enabled = true;
     terminal = true;
     label = "Material hook at mini-satchel strap apex";
+  }
+
+  // Interior satchel shaping form (toggleable via Studio Form: IN/OUT).
+  form satchel_insert {
+    shape = rounded_box;
+    width = 190mm;
+    height = 126mm;
+    depth = 34mm;
+    radius = 14mm;
+    base_y = 14mm;
+    label = "Satchel Shaping Form";
+  }
+
+  // First-class antique brass strap-anchor rivets centered between the double transverse stitch rows.
+  hardware rivet_strap_side {
+    kind = rivet;
+    panel = strap;
+    x = (strap_outer_row + strap_inner_row) / 2;
+    y = strap_width / 2;
+    diameter = 8mm;
+    hole_diameter = 2.5mm;
+    finish = antique_brass;
+    both_faces = true;
+  }
+
+  hardware rivet_strap_back {
+    kind = rivet;
+    panel = strap;
+    x = strap_length - (strap_outer_row + strap_inner_row) / 2;
+    y = strap_width / 2;
+    diameter = 8mm;
+    hole_diameter = 2.5mm;
+    finish = antique_brass;
+    both_faces = true;
   }
 }

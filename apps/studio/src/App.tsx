@@ -15,7 +15,7 @@ import {
   type MultiViewRenderBundle,
   type SuggestedControlLever,
 } from '@lunarstitch/plugin-dsh';
-import type { BagArrangementPreference } from '@lunarstitch/plugin-mannequin';
+import type { BagArrangementPreference, StrapPosture } from '@lunarstitch/plugin-mannequin';
 import type { MesherConfig } from '@lunarstitch/plugin-mesher';
 import type { PhysicsFrameSnapshot, SolverMode } from '@lunarstitch/plugin-physics';
 import type { VfsStat } from '@lunarstitch/vfs';
@@ -354,6 +354,7 @@ export function App() {
     proposalManager.resetForProjectSwitch();
     setProposals([]);
     runtime.mannequin?.clearCustomStlForm();
+    runtime.mannequin?.resetStrapPostureAuto();
     setExampleId(nextId);
     setSelectedPanel(null);
     setHoveredSurface(null);
@@ -432,6 +433,18 @@ export function App() {
     (mode: BagArrangementPreference) => {
       stopAndResetPhysics();
       runtime.mannequin?.setBagArrangement(mode);
+      setSceneRev((r) => r + 1);
+      void (async () => {
+        setVfsFiles(await runtime.vfs.walk('/'));
+      })();
+    },
+    [runtime, stopAndResetPhysics],
+  );
+
+  const handleChangeStrapPosture = useCallback(
+    (posture: StrapPosture) => {
+      stopAndResetPhysics();
+      runtime.mannequin?.setStrapPosture(posture);
       setSceneRev((r) => r + 1);
       void (async () => {
         setVfsFiles(await runtime.vfs.walk('/'));
@@ -698,6 +711,8 @@ export function App() {
   const supportFormsEnabled = runtime.mannequin?.isSupportFormsEnabled() ?? true;
   const arrangementMode = runtime.mannequin?.getArrangementMode() ?? 'flat-sheet';
   const bagArrangement = runtime.mannequin?.getBagArrangement() ?? '3d';
+  const hasBagStrap = runtime.mannequin?.hasBagStrap() ?? false;
+  const strapPosture = runtime.mannequin?.getStrapPosture() ?? 'rest';
   const stageAPanelMeshes = runtime.mannequin?.getPanelMeshes() ?? [];
   const panelMeshes = physicsSnapshot ? physicsSnapshot.panelMeshes : stageAPanelMeshes;
   const collisionAudit =
@@ -912,6 +927,29 @@ export function App() {
                         ))}
                       </select>
                     </div>
+
+                    {!mannequin && (
+                      <div className="control-row" style={{ marginTop: 6 }}>
+                        <label htmlFor="panel-reinf-select">Reinforcement</label>
+                        <select
+                          id="panel-reinf-select"
+                          value={ir.panels[activePanelAppearance.panel]?.reinforcement?.kind ?? 'none'}
+                          onChange={(e) => {
+                            stopAndResetPhysics();
+                            const val = e.target.value;
+                            void handlePatchLunarProperties('panel', activePanelAppearance.panel, [
+                              { prop: 'reinforcement', value: val === 'none' ? null : val },
+                            ]);
+                          }}
+                        >
+                          <option value="none">None (Unreinforced)</option>
+                          <option value="salpa">Salpa 0.8mm (Bonded leather)</option>
+                          <option value="bontex">Bontex 1.2mm (Bag board)</option>
+                          <option value="texon">Texon 1.0mm (Luggage board)</option>
+                          <option value="eva">EVA 2.0mm (Foam padding)</option>
+                        </select>
+                      </div>
+                    )}
 
                     <div className="kv-grid">
                       <span>Part / Layer</span>
@@ -1694,6 +1732,8 @@ export function App() {
             supportFormsEnabled={supportFormsEnabled}
             arrangementMode={arrangementMode}
             bagArrangement={bagArrangement}
+            hasBagStrap={hasBagStrap}
+            strapPosture={strapPosture}
             panelMeshes={panelMeshes}
             collisionAudit={collisionAudit}
             strainFields={strainFields}
@@ -1715,6 +1755,7 @@ export function App() {
             onHoverSurface={setHoveredSurface}
             onUpdateMesherConfig={handleUpdateMesherConfig}
             onChangeBagArrangement={handleChangeBagArrangement}
+            onChangeStrapPosture={handleChangeStrapPosture}
             onToggleSupportForms={handleToggleSupportForms}
             onLoadStlFile={handleLoadStlFile}
             onChangeSolverMode={handleChangeSolverMode}

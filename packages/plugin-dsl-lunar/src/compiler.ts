@@ -19,6 +19,7 @@ import {
   type CompiledLayout,
   type CompiledOverlay,
   type CompiledPanel,
+  type CompiledPanelReinforcement,
   type CompiledPart,
   type CompiledPath,
   type CompiledPlacement,
@@ -30,6 +31,7 @@ import {
   type LunarService,
   type NestingPlacement,
   type PanelBodyPlacement,
+  type PanelReinforcementKind,
   type ParsedBlock,
   type Quantity,
   type ResolvedMaterial,
@@ -65,6 +67,46 @@ const HARDWARE_FINISH_HEX: Record<string, string> = {
   silver: '#D6DCE3',
   gunmetal: '#646C7A',
   matte_black: '#343840',
+};
+
+const REINFORCEMENT_CATALOG: Record<
+  Exclude<PanelReinforcementKind, 'none'>,
+  {
+    label: string;
+    defaultThicknessMm: number;
+    arealDensityKgM2: number;
+    bendMultiplier: number;
+    addedBendModulusNm: number;
+  }
+> = {
+  bontex: {
+    label: 'Bontex cellulose bag board',
+    defaultThicknessMm: 1.2,
+    arealDensityKgM2: 0.85,
+    bendMultiplier: 20,
+    addedBendModulusNm: 0.16,
+  },
+  texon: {
+    label: 'Texon rigid luggage board',
+    defaultThicknessMm: 1.0,
+    arealDensityKgM2: 0.72,
+    bendMultiplier: 15,
+    addedBendModulusNm: 0.12,
+  },
+  salpa: {
+    label: 'Salpa bonded leather stiffener',
+    defaultThicknessMm: 0.8,
+    arealDensityKgM2: 0.5,
+    bendMultiplier: 8,
+    addedBendModulusNm: 0.06,
+  },
+  eva: {
+    label: 'EVA closed-cell foam stiffener',
+    defaultThicknessMm: 2.0,
+    arealDensityKgM2: 0.2,
+    bendMultiplier: 4,
+    addedBendModulusNm: 0.02,
+  },
 };
 
 export function compileLunarSource(source: string, lunar: LunarService): LunarIr {
@@ -188,6 +230,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     });
 
     const bodyPlacement = compileBodyPlacement(props, block.name);
+    const reinforcement = compilePanelReinforcement(props, block.name);
     const panel: CompiledPanel = {
       name: block.name,
       shape: shapeName,
@@ -210,6 +253,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
       ...(shapeResult.bottomRadius !== undefined ? { bottomRadius: shapeResult.bottomRadius } : {}),
       ...(shapeResult.topWidth !== undefined ? { topWidth: shapeResult.topWidth } : {}),
       ...(bodyPlacement ? { bodyPlacement } : {}),
+      ...(reinforcement ? { reinforcement } : {}),
       ...(shapeResult.metadata ? { metadata: shapeResult.metadata } : {}),
     };
     panels[panel.name] = panel;
@@ -897,6 +941,34 @@ function compileMaterial(block: ParsedBlock, lunar: LunarService): ResolvedMater
   };
 }
 
+function compilePanelReinforcement(
+  props: Record<string, ResolvedPropertyValue>,
+  panelName: string,
+): CompiledPanelReinforcement | undefined {
+  if (props.reinforcement === undefined) return undefined;
+  const kind = oneOf(
+    String(props.reinforcement).toLowerCase(),
+    ['none', 'bontex', 'salpa', 'texon', 'eva'] as const,
+    `${panelName}.reinforcement`,
+  );
+  if (kind === 'none') return undefined;
+  const spec = REINFORCEMENT_CATALOG[kind];
+  const thicknessMm =
+    props.reinforcement_thickness !== undefined
+      ? positiveLengthMm(props.reinforcement_thickness, `${panelName}.reinforcement_thickness`)
+      : spec.defaultThicknessMm;
+  const thicknessRatio = Math.max(0.35, Math.min(2.5, thicknessMm / spec.defaultThicknessMm));
+  const bendScale = Math.pow(thicknessRatio, 3);
+  return {
+    kind,
+    label: spec.label,
+    thicknessMm: Number(thicknessMm.toFixed(2)),
+    arealDensityKgM2: Number((spec.arealDensityKgM2 * thicknessRatio).toFixed(3)),
+    bendMultiplier: Number(Math.max(1, spec.bendMultiplier * bendScale).toFixed(2)),
+    addedBendModulusNm: Number((spec.addedBendModulusNm * bendScale).toFixed(4)),
+  };
+}
+
 function compileBodyPlacement(
   props: Record<string, ResolvedPropertyValue>,
   panelName: string,
@@ -1047,6 +1119,7 @@ function buildBom(
     family: materials[panel.material].family,
     thickness: materials[panel.material].thickness,
     areaMm2: panel.area,
+    ...(panel.reinforcement ? { reinforcement: panel.reinforcement.kind } : {}),
   }));
   const partItems = Object.values(parts).map((part) => ({
     part: part.name,
@@ -1139,6 +1212,38 @@ function buildBom(
   }
   const hardwareBom = [...hardwareGroupMap.values()];
 
+  const reinforcementGroupMap = new Map<
+    string,
+    {
+      kind: Exclude<PanelReinforcementKind, 'none'>;
+      label: string;
+      thicknessMm: number;
+      panels: string[];
+      areaMm2: number;
+    }
+  >();
+  let reinforcementAreaMm2 = 0;
+  for (const panel of Object.values(panels)) {
+    const r = panel.reinforcement;
+    if (!r) continue;
+    reinforcementAreaMm2 += panel.area;
+    const key = `${r.kind}:${r.thicknessMm}`;
+    const cur = reinforcementGroupMap.get(key);
+    if (cur) {
+      cur.panels.push(panel.name);
+      cur.areaMm2 += panel.area;
+    } else {
+      reinforcementGroupMap.set(key, {
+        kind: r.kind,
+        label: r.label,
+        thicknessMm: r.thicknessMm,
+        panels: [panel.name],
+        areaMm2: panel.area,
+      });
+    }
+  }
+  const reinforcementsBom = [...reinforcementGroupMap.values()];
+
   return {
     parts: partItems,
     panels: panelItems,
@@ -1149,6 +1254,8 @@ function buildBom(
     holesTotal: threadItems.reduce((sum, item) => sum + item.holesTotal, 0),
     hardware: hardwareBom,
     hardwareTotal: Object.keys(hardware).length,
+    reinforcements: reinforcementsBom,
+    reinforcementAreaMm2,
     warnings,
   };
 }

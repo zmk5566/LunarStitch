@@ -146,6 +146,7 @@ project "Lunar Courier 13" {
   panel front {
     shape = rounded_rect;
     material = body_leather;
+    reinforcement = salpa;
     part = body_shell;
     layer = exterior;
     width = bag_width;
@@ -158,6 +159,7 @@ project "Lunar Courier 13" {
   panel back {
     shape = rounded_rect;
     material = body_leather;
+    reinforcement = salpa;
     part = body_shell;
     layer = exterior;
     width = bag_width;
@@ -170,6 +172,7 @@ project "Lunar Courier 13" {
   panel bottom {
     shape = rounded_rect;
     material = body_leather;
+    reinforcement = bontex;
     part = body_shell;
     layer = exterior;
     width = bag_width;
@@ -182,6 +185,7 @@ project "Lunar Courier 13" {
   panel left_side {
     shape = trapezoid;
     material = body_leather;
+    reinforcement = salpa;
     part = body_shell;
     layer = exterior;
     width = bottom_depth;
@@ -194,6 +198,7 @@ project "Lunar Courier 13" {
   panel right_side {
     shape = trapezoid;
     material = body_leather;
+    reinforcement = salpa;
     part = body_shell;
     layer = exterior;
     width = bottom_depth;
@@ -386,5 +391,40 @@ project "Lunar Courier 13" {
     enabled = false;
     terminal = true;
     label = "Optional shoulder-strap support";
+  }
+
+  // Interior 13-inch laptop + main-compartment shaping form (toggleable via Studio Form: IN/OUT).
+  form courier_payload {
+    shape = rounded_box;
+    width = 305mm;
+    height = 225mm;
+    depth = 22mm;
+    radius = 8mm;
+    base_y = 14mm;
+    offset_z = 14mm;
+    label = "13-inch Laptop + Bag Shaping Form";
+  }
+
+  // First-class antique brass strap-anchor rivets (single source of truth across 2D HARDWARE, BOM, and 3D).
+  hardware rivet_strap_left {
+    kind = rivet;
+    panel = strap;
+    x = 14mm;
+    y = strap_width / 2;
+    diameter = 9mm;
+    hole_diameter = 2.5mm;
+    finish = antique_brass;
+    both_faces = true;
+  }
+
+  hardware rivet_strap_right {
+    kind = rivet;
+    panel = strap;
+    x = strap_length - 14mm;
+    y = strap_width / 2;
+    diameter = 9mm;
+    hole_diameter = 2.5mm;
+    finish = antique_brass;
+    both_faces = true;
   }
 }

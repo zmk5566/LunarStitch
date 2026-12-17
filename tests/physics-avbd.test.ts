@@ -207,3 +207,114 @@ test('plugin-physics AVBD stitches MacBook sleeve around payload and simulates m
   assert.ok(minY >= -0.002, `satchel should rest cleanly on ground plane, got minY=${minY}`);
   await rt2.dispose();
 });
+
+test('structured leather bags stay upright via reinforcements, corner fold springs, support forms, and Hang/Rest strap posture', async () => {
+  const maxYOf = (meshes: Array<{ panelName: string; positions: number[] }>, name: string): number => {
+    const m = meshes.find((p) => p.panelName === name);
+    assert.ok(m, `missing panel ${name}`);
+    let mx = -Infinity;
+    for (let i = 1; i < m.positions.length; i += 3) {
+      if (m.positions[i] > mx) mx = m.positions[i];
+    }
+    return mx * 1000;
+  };
+
+  // 1. Lunar Courier 13: bontex bottom + salpa walls + courier_payload form + strap rivets + Rest/Hang posture
+  const courierSrc = await readFile(resolve(LEATHER_DIR, 'lunar-courier-13.lunar'), 'utf8');
+  const rtC = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': courierSrc },
+    autoCompile: false,
+  });
+  await rtC.ready;
+  const compiledC = await rtC.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(compiledC.ok, true);
+  assert.ok(compiledC.ir);
+  assert.equal(compiledC.ir.panels.bottom.reinforcement?.kind, 'bontex');
+  assert.equal(compiledC.ir.panels.front.reinforcement?.kind, 'salpa');
+  assert.equal(compiledC.ir.panels.flap.reinforcement, undefined);
+  assert.equal(compiledC.ir.bom.reinforcements.length, 2);
+  assert.ok(compiledC.ir.bom.reinforcementAreaMm2 > 0);
+  assert.equal(compiledC.ir.bom.hardwareTotal, 2);
+
+  // Default posture follows fixture enabled=false -> 'rest' (strap lays behind bag, no pins)
+  assert.equal(rtC.mannequin?.hasBagStrap(), true);
+  assert.equal(rtC.mannequin?.getStrapPosture(), 'rest');
+  const colC = rtC.mannequin?.getCollisionAudit();
+  assert.ok(colC?.collisionFree, `Courier 13 Stage-A form should be collision-free, got ${colC?.totalPenetratingVertices}`);
+  const solverIrRest = rtC.mannequin?.getSolverIr();
+  assert.equal(solverIrRest?.strapPosture, 'rest');
+  assert.equal(solverIrRest?.pinnedVertices, undefined);
+
+  const restA = rtC.mannequin!.getPanelMeshes();
+  assert.ok(maxYOf(restA, 'strap') < 280, `Rest strap should stay near bag height, got ${maxYOf(restA, 'strap')}mm`);
+
+  // Form: IN + Rest retains > 90% wall height
+  const proCIn = rtC.physics?.solveProEquilibrium({ maxFrames: 120 });
+  assert.ok(proCIn);
+  const ratioIn = maxYOf(proCIn.snapshot.panelMeshes, 'front') / maxYOf(restA, 'front');
+  assert.ok(ratioIn > 0.9, `Courier Form:IN should retain > 90% front height, got ${(ratioIn * 100).toFixed(1)}%`);
+  assert.ok(proCIn.snapshot.seamGapSummary.meanGapMm < 1.0);
+
+  // Form: OUT (empty!) still retains > 84% wall height via bontex/salpa + corner fold springs
+  rtC.mannequin?.setSupportFormsEnabled(false);
+  const proCOut = rtC.physics?.solveProEquilibrium({ maxFrames: 120 });
+  assert.ok(proCOut);
+  const ratioOut = maxYOf(proCOut.snapshot.panelMeshes, 'front') / maxYOf(restA, 'front');
+  assert.ok(ratioOut > 0.84, `Courier empty Form:OUT should retain > 84% front height, got ${(ratioOut * 100).toFixed(1)}%`);
+
+  // Switching to Hang posture arches strap upward & emits pinned apex vertices
+  rtC.mannequin?.setSupportFormsEnabled(true);
+  rtC.mannequin?.setStrapPosture('hang');
+  const solverIrHang = rtC.mannequin?.getSolverIr();
+  assert.equal(solverIrHang?.strapPosture, 'hang');
+  assert.ok((solverIrHang?.pinnedVertices?.[0]?.localVertexIndices.length ?? 0) >= 3);
+  await rtC.dispose();
+
+  // 2. Lunar Mini Satchel 220: salpa walls + satchel_insert form + Hang default (fixture enabled=true)
+  const satchelSrc = await readFile(resolve(LEATHER_DIR, 'lunar-mini-satchel-220.lunar'), 'utf8');
+  const rtS = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': satchelSrc },
+    autoCompile: false,
+  });
+  await rtS.ready;
+  const compiledS = await rtS.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(compiledS.ok, true);
+  assert.equal(compiledS.ir?.bom.reinforcements.length, 1);
+  assert.equal(compiledS.ir?.bom.hardwareTotal, 2);
+  assert.equal(rtS.mannequin?.getStrapPosture(), 'hang');
+  assert.equal(rtS.mannequin?.getCollisionAudit()?.collisionFree, true);
+
+  const stageAS = rtS.mannequin!.getPanelMeshes();
+  // Stage-A strap seams must be cleanly aligned (no 200mm crossed strap ends!)
+  const stageASeamMax = rtS.mannequin?.getSeamAudit()?.globalMaxGapMm ?? 999;
+  assert.ok(stageASeamMax < 45, `Mini Satchel Stage-A max seam gap should be < 45mm, got ${stageASeamMax}mm`);
+
+  // Form: IN + Rest converges to equilibrium with > 92% front wall height!
+  rtS.mannequin?.setStrapPosture('rest');
+  const proSRest = rtS.physics?.solveProEquilibrium({ maxFrames: 140 });
+  assert.ok(proSRest);
+  assert.equal(proSRest.report.converged, true);
+  const satRatio = maxYOf(proSRest.snapshot.panelMeshes, 'front') / maxYOf(stageAS, 'front');
+  assert.ok(satRatio > 0.92, `Mini Satchel should retain > 92% front height, got ${(satRatio * 100).toFixed(1)}%`);
+
+  // Form: OUT + Hang (empty!) still retains > 90% front wall height!
+  rtS.mannequin?.setSupportFormsEnabled(false);
+  rtS.mannequin?.setStrapPosture('hang');
+  const proSEmpty = rtS.physics?.solveProEquilibrium({ maxFrames: 120 });
+  assert.ok(proSEmpty);
+  const satEmptyRatio = maxYOf(proSEmpty.snapshot.panelMeshes, 'front') / maxYOf(stageAS, 'front');
+  assert.ok(satEmptyRatio > 0.9, `Mini Satchel empty Hang should retain > 90% front height, got ${(satEmptyRatio * 100).toFixed(1)}%`);
+  await rtS.dispose();
+
+  // 3. Single Source of Truth check: MacBook Sleeve without reinforcement emits 0 BOM reinforcements
+  const sleeveSrc = await readFile(resolve(LEATHER_DIR, 'macbook-13-sleeve.lunar'), 'utf8');
+  const rtM = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': sleeveSrc },
+    autoCompile: false,
+  });
+  await rtM.ready;
+  const compiledM = await rtM.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(compiledM.ir?.bom.reinforcements.length, 0);
+  assert.equal(rtM.mannequin?.hasBagStrap(), false);
+  await rtM.dispose();
+});

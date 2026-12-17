@@ -118,6 +118,18 @@ export interface PanelBodyPlacement {
   side?: 'center' | 'left' | 'right';
 }
 
+export type PanelReinforcementKind = 'none' | 'bontex' | 'salpa' | 'texon' | 'eva';
+
+export interface CompiledPanelReinforcement {
+  kind: Exclude<PanelReinforcementKind, 'none'>;
+  label: string;
+  thicknessMm: number;
+  arealDensityKgM2: number;
+  bendMultiplier: number;
+  /** Intrinsic Kirchhoff-Love plate bending rigidity D_stiffener (N·m) added in parallel to the leather shell. */
+  addedBendModulusNm: number;
+}
+
 export interface CompiledPanel {
   name: string;
   shape: string;
@@ -141,6 +153,8 @@ export interface CompiledPanel {
   namedEdges?: Record<string, Point2D[]>;
   area: number;
   bodyPlacement?: PanelBodyPlacement;
+  /** Optional authored leathercraft stiffener laminated onto this panel (strict single source of truth). */
+  reinforcement?: CompiledPanelReinforcement;
   metadata?: Record<string, unknown>;
 }
 
@@ -339,6 +353,7 @@ export interface CompiledBom {
     family: string;
     thickness: number;
     areaMm2: number;
+    reinforcement?: string;
   }>;
   materials: Array<{
     material: string;
@@ -376,6 +391,14 @@ export interface CompiledBom {
     items: string[];
   }>;
   hardwareTotal: number;
+  reinforcements: Array<{
+    kind: Exclude<PanelReinforcementKind, 'none'>;
+    label: string;
+    thicknessMm: number;
+    panels: string[];
+    areaMm2: number;
+  }>;
+  reinforcementAreaMm2: number;
   warnings: string[];
 }
 
@@ -662,15 +685,31 @@ export interface SolverPanelSpec {
       shear: number;
       bend: number;
     };
+    reinforcement?: {
+      kind: Exclude<PanelReinforcementKind, 'none'>;
+      thicknessM: number;
+      arealDensityKgM2: number;
+      bendMultiplier: number;
+      addedBendModulusNm: number;
+    };
   };
   dartSlits: DartSlitBinding[];
   hinges: DihedralHinge[];
+}
+
+export interface SolverPinnedGroup {
+  fixtureName: string;
+  panelName: string;
+  /** Local vertex indices into `panelSpec` pinned to their Stage A positions (e.g., hanging strap hook). */
+  localVertexIndices: number[];
+  reason: string;
 }
 
 export interface SolverIR {
   schemaVersion: 'lunarstitch.solver-ir/1';
   projectName: string;
   arrangementMode: 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet';
+  strapPosture?: 'hang' | 'rest';
   totalVertices: number;
   /** Number of unique 3D simulation DOFs after topological welding of conforming darts & boundary seams. */
   weldedVertexCount?: number;
@@ -688,6 +727,8 @@ export interface SolverIR {
   triangles: number[];
   panels: SolverPanelSpec[];
   seamZippers: SolverSeamZipper[];
+  /** Optional solver-agnostic pinned vertex groups (e.g., bag strap hanging on a hook fixture). */
+  pinnedVertices?: SolverPinnedGroup[];
   colliders: {
     groundPlaneY: number;
     mannequins: string[];

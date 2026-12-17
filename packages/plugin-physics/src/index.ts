@@ -274,8 +274,10 @@ export class PhysicsService extends Service {
 
     const mannequins = Object.values(mannequinSvc.getMannequins());
     const supportForms = mannequinSvc.getActiveSupportForms();
+    const pinnedCount = (solverIr.pinnedVertices ?? []).reduce((s, g) => s + g.localVertexIndices.length, 0);
     const sig =
-      `${mode}:${ir.project.name}:${solverIr.arrangementMode}:${solverIr.totalVertices}:${solverIr.totalTriangles}:` +
+      `${mode}:${ir.project.name}:${solverIr.arrangementMode}:${solverIr.strapPosture ?? 'none'}:${pinnedCount}:` +
+      `${solverIr.totalVertices}:${solverIr.totalTriangles}:` +
       `${solverIr.totalDartSlits}:${solverIr.totalSeamZippers}:${supportForms.map((f) => f.name).join(',')}`;
 
     this.basePanelMeshes = baseMeshes;
@@ -299,8 +301,10 @@ export class PhysicsService extends Service {
     if (!solverIr) return null;
     const mode: SolverMode = modeOverride ?? this.activeSolverMode;
     const supportForms = mannequinSvc.getActiveSupportForms();
+    const pinnedCount = (solverIr.pinnedVertices ?? []).reduce((s, g) => s + g.localVertexIndices.length, 0);
     const sig =
-      `${mode}:${ir.project.name}:${solverIr.arrangementMode}:${solverIr.totalVertices}:${solverIr.totalTriangles}:` +
+      `${mode}:${ir.project.name}:${solverIr.arrangementMode}:${solverIr.strapPosture ?? 'none'}:${pinnedCount}:` +
+      `${solverIr.totalVertices}:${solverIr.totalTriangles}:` +
       `${solverIr.totalDartSlits}:${solverIr.totalSeamZippers}:${supportForms.map((f) => f.name).join(',')}`;
 
     if (!this.solver || this.boundSignature !== sig) {

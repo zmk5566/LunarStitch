@@ -1,5 +1,6 @@
 import { Context, Service } from '@deepseek-ai/cordis';
 import {
+  lengthMm,
   nonNegativeLengthMm,
   positiveLengthMm,
   type CompiledSupportForm,
@@ -10,7 +11,11 @@ import {
   type SolverIR,
 } from '@lunarstitch/core';
 import { VirtualComputedMount } from '@lunarstitch/vfs';
-import { buildSeamGraphFoldedMeshes } from './bag-arrangement.ts';
+import {
+  buildSeamGraphFoldedMeshes,
+  detectBagStraps,
+  type StrapPosture,
+} from './bag-arrangement.ts';
 import { auditMannequinCollisions, type SceneCollisionAudit } from './collision.ts';
 import { generateRoundedBoxForm, generateTaperedBoxForm, parseStlForm } from './forms.ts';
 import {
@@ -98,6 +103,7 @@ export class MannequinService extends Service {
   static inject = ['vfs', 'lunar'];
 
   private bagArrangement: BagArrangementPreference = '3d';
+  private strapPostureOverride: StrapPosture | null = null;
   private supportFormsEnabled = true;
   private customStlForm: CompiledSupportForm | null = null;
   private stateVersion = 0;
@@ -172,6 +178,10 @@ export class MannequinService extends Service {
               props.base_y !== undefined
                 ? nonNegativeLengthMm(props.base_y, `${block.name}.base_y`) * 0.001
                 : undefined;
+            const centerZ =
+              props.offset_z !== undefined
+                ? lengthMm(props.offset_z, `${block.name}.offset_z`) * 0.001
+                : undefined;
 
             if (shape === 'tapered_box') {
               const widthMm = positiveLengthMm(props.width, `${block.name}.width`);
@@ -197,6 +207,7 @@ export class MannequinService extends Service {
                 topDepthMm,
                 radiusMm,
                 baseY,
+                centerZ,
               });
             } else {
               const widthMm = positiveLengthMm(props.width ?? { value: 260, dimension: 'length' }, `${block.name}.width`);
@@ -214,6 +225,7 @@ export class MannequinService extends Service {
                 depthMm,
                 radiusMm,
                 baseY,
+                centerZ,
               });
               if (props.source !== undefined) {
                 form.externalAsset = { vfsPath: String(props.source), format: 'stl' };
@@ -361,6 +373,34 @@ export class MannequinService extends Service {
     this.invalidateCaches();
   }
 
+  hasBagStrap(): boolean {
+    const ir = this.ctx.lunar.getActiveIr();
+    if (!ir || Object.keys(this.getMannequins()).length > 0) return false;
+    return detectBagStraps(ir).length > 0;
+  }
+
+  getStrapPosture(): StrapPosture {
+    if (this.strapPostureOverride) return this.strapPostureOverride;
+    const ir = this.ctx.lunar.getActiveIr();
+    if (!ir) return 'rest';
+    const straps = detectBagStraps(ir);
+    return straps.some((s) => s.fixtureEnabled) ? 'hang' : 'rest';
+  }
+
+  setStrapPosture(posture: StrapPosture): void {
+    if (this.getStrapPosture() === posture && this.strapPostureOverride === posture) return;
+    this.strapPostureOverride = posture;
+    this.stateVersion += 1;
+    this.invalidateCaches();
+  }
+
+  resetStrapPostureAuto(): void {
+    if (this.strapPostureOverride === null) return;
+    this.strapPostureOverride = null;
+    this.stateVersion += 1;
+    this.invalidateCaches();
+  }
+
   isSupportFormsEnabled(): boolean {
     return this.supportFormsEnabled;
   }
@@ -450,8 +490,9 @@ export class MannequinService extends Service {
     if (!ir) return [];
     const mesher = this.ctx.lunar.getMesher();
     const simMeshes = mesher ? mesher.meshIr(ir) : null;
+    const effectiveStrapPosture = this.getStrapPosture();
     const meshSignature =
-      `${this.stateVersion}:${this.bagArrangement}:${this.supportFormsEnabled}:` +
+      `${this.stateVersion}:${this.bagArrangement}:${effectiveStrapPosture}:${this.supportFormsEnabled}:` +
       (simMeshes
         ? Object.values(simMeshes)
             .map(
@@ -480,7 +521,9 @@ export class MannequinService extends Service {
       panelMeshes = buildScenePanelMeshes(ir, mannequins, simMeshes);
       mode = 'mannequin-wrap';
     } else if (this.bagArrangement === '3d') {
-      const folded = buildSeamGraphFoldedMeshes(ir, simMeshes, activeForms);
+      const folded = buildSeamGraphFoldedMeshes(ir, simMeshes, activeForms, {
+        strapPosture: effectiveStrapPosture,
+      });
       if (folded) {
         panelMeshes = folded;
         mode = 'seam-graph-fold';
@@ -569,6 +612,7 @@ export class MannequinService extends Service {
       arrangementMode: this.cachedArrangementMode,
       mannequinNames: Object.keys(this.getMannequins()),
       supportForms: this.getActiveSupportForms(),
+      strapPosture: this.hasBagStrap() ? this.getStrapPosture() : undefined,
     });
     return this.cachedSolverBundle;
   }

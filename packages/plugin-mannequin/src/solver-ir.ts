@@ -12,8 +12,10 @@ import {
   type SimMesh2D,
   type SolverIR,
   type SolverPanelSpec,
+  type SolverPinnedGroup,
   type SolverSeamZipper,
 } from '@lunarstitch/core';
+import { detectBagStraps, type StrapPosture } from './bag-arrangement.ts';
 
 function locatePointInPanelMesh2D(
   pm: PanelMesh3D,
@@ -169,8 +171,9 @@ export function buildSolverIrAndSeamAudit(params: {
   arrangementMode: 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet';
   mannequinNames: string[];
   supportForms: CompiledSupportForm[];
+  strapPosture?: StrapPosture;
 }): { solverIr: SolverIR; seamAudit: SceneSeamAudit } {
-  const { ir, panelMeshes, simMeshes, arrangementMode, mannequinNames, supportForms } = params;
+  const { ir, panelMeshes, simMeshes, arrangementMode, mannequinNames, supportForms, strapPosture } = params;
   const meshByPanel = new Map<string, PanelMesh3D>(panelMeshes.map((m) => [m.panelName, m]));
 
   const initialPositionsM: number[] = [];
@@ -182,7 +185,9 @@ export function buildSolverIrAndSeamAudit(params: {
   let totalDartSlits = 0;
 
   for (const pm of panelMeshes) {
+    const panel = ir.panels[pm.panelName];
     const mat = ir.materials[pm.materialName];
+    const reinf = panel?.reinforcement;
     const sim = simMeshes?.[pm.panelName];
     const vertexOffset = initialPositionsM.length / 3;
     const triangleOffset = triangles.length / 3;
@@ -204,6 +209,7 @@ export function buildSolverIrAndSeamAudit(params: {
     totalHinges += hinges.length;
     totalDartSlits += dartSlits.length;
 
+    const baseDensity = mat?.mechanics.arealDensityKgM2 ?? 0.3;
     panelSpecs.push({
       panelName: pm.panelName,
       partName: pm.partName,
@@ -215,13 +221,24 @@ export function buildSolverIrAndSeamAudit(params: {
       triangleCount: tCount,
       mechanics: {
         thicknessM: mat?.mechanics.thicknessM ?? 0.001,
-        arealDensityKgM2: mat?.mechanics.arealDensityKgM2 ?? 0.3,
+        arealDensityKgM2: Number((baseDensity + (reinf?.arealDensityKgM2 ?? 0)).toFixed(4)),
         workingStrainX: mat?.mechanics.workingStrainX ?? 0.02,
         workingStrainY: mat?.mechanics.workingStrainY ?? 0.02,
         frictionCoefficient: mat?.mechanics.frictionCoefficient ?? 0.45,
         damping: mat?.mechanics.damping ?? 0.97,
         grainAngleRad: mat?.fabrication.grainAngleRad ?? 0,
         complianceScale: mat?.mechanics.complianceScale ?? { stretch: 1, shear: 1, bend: 1 },
+        ...(reinf
+          ? {
+              reinforcement: {
+                kind: reinf.kind,
+                thicknessM: Number((reinf.thicknessMm * 0.001).toFixed(5)),
+                arealDensityKgM2: reinf.arealDensityKgM2,
+                bendMultiplier: reinf.bendMultiplier,
+                addedBendModulusNm: reinf.addedBendModulusNm,
+              },
+            }
+          : {}),
       },
       dartSlits,
       hinges,
@@ -436,10 +453,51 @@ export function buildSolverIrAndSeamAudit(params: {
     weldedDofOfVertex[i] = dof;
   }
 
+  // Emit solver-agnostic pinned vertex groups for hanging strap hooks (`strapPosture === 'hang'`)
+  const pinnedVertices: SolverPinnedGroup[] = [];
+  if (arrangementMode === 'seam-graph-fold' && strapPosture === 'hang') {
+    const straps = detectBagStraps(ir);
+    for (const strap of straps) {
+      const panel = ir.panels[strap.panelName];
+      const pm = meshByPanel.get(strap.panelName);
+      if (!panel || !pm) continue;
+      const alongX = panel.width >= panel.height;
+      const targetStation = strap.anchorLocalMm
+        ? alongX
+          ? strap.anchorLocalMm.x
+          : strap.anchorLocalMm.y
+        : (alongX ? panel.width : panel.height) * 0.5;
+      const vCount = Math.floor(pm.panelCoordsMm.length / 2);
+      const bandMm = 28;
+      const scored: Array<{ idx: number; dist: number }> = [];
+      const inBand: number[] = [];
+      for (let v = 0; v < vCount; v += 1) {
+        const sCoord = alongX ? pm.panelCoordsMm[v * 2] : pm.panelCoordsMm[v * 2 + 1];
+        const dist = Math.abs(sCoord - targetStation);
+        scored.push({ idx: v, dist });
+        if (dist <= bandMm) inBand.push(v);
+      }
+      let chosen = inBand;
+      if (chosen.length < 3) {
+        scored.sort((a, b) => a.dist - b.dist);
+        chosen = scored.slice(0, Math.min(4, scored.length)).map((s) => s.idx);
+      }
+      if (chosen.length > 0) {
+        pinnedVertices.push({
+          fixtureName: strap.fixtureName ?? `${strap.panelName}_hang_hook`,
+          panelName: strap.panelName,
+          localVertexIndices: chosen,
+          reason: 'Strap apex hung on studio display hook',
+        });
+      }
+    }
+  }
+
   const solverIr: SolverIR = {
     schemaVersion: 'lunarstitch.solver-ir/1',
     projectName: ir.project.name,
     arrangementMode,
+    ...(strapPosture ? { strapPosture } : {}),
     totalVertices,
     weldedVertexCount,
     weldedDofOfVertex,
@@ -452,6 +510,7 @@ export function buildSolverIrAndSeamAudit(params: {
     triangles,
     panels: panelSpecs,
     seamZippers,
+    ...(pinnedVertices.length > 0 ? { pinnedVertices } : {}),
     colliders: {
       groundPlaneY: 0,
       mannequins: mannequinNames,

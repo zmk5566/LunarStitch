@@ -11,7 +11,8 @@ export function generateRoundedBoxForm(options: {
   heightMm: number;
   depthMm: number;
   radiusMm?: number;
-  baseY?: number; // bottom Y in meters (default 0.008m inside seam margin)
+  baseY?: number; // bottom Y in meters (default 0.012m inside seam margin)
+  centerZ?: number; // center Z offset in meters (default 0)
 }): CompiledSupportForm {
   const wM = options.widthMm * 0.001;
   const hM = options.heightMm * 0.001;
@@ -19,8 +20,9 @@ export function generateRoundedBoxForm(options: {
   const rM = Math.min((options.radiusMm ?? 6) * 0.001, wM * 0.45, hM * 0.45, dM * 0.45);
   const baseY = options.baseY ?? 0.012;
   const centerY = baseY + hM / 2;
+  const centerZ = options.centerZ ?? 0;
 
-  const mesh = buildBeveledBoxMesh(wM, hM, dM, rM, [0, centerY, 0]);
+  const mesh = buildBeveledBoxMesh(wM, hM, dM, rM, [0, centerY, centerZ]);
   return {
     name: options.name,
     label: options.label ?? `${options.name} (${Math.round(options.widthMm)}×${Math.round(options.heightMm)}×${Math.round(options.depthMm)}mm)`,
@@ -35,12 +37,12 @@ export function generateRoundedBoxForm(options: {
     mesh,
     collider: {
       kind: 'rounded-box-sdf',
-      center: [0, centerY, 0],
+      center: [0, centerY, centerZ],
       halfExtents: [wM / 2, hM / 2, dM / 2],
       radius: rM,
       bounds: {
-        min: { x: -wM / 2, y: baseY, z: -dM / 2 },
-        max: { x: wM / 2, y: baseY + hM, z: dM / 2 },
+        min: { x: -wM / 2, y: baseY, z: centerZ - dM / 2 },
+        max: { x: wM / 2, y: baseY + hM, z: centerZ + dM / 2 },
       },
     },
   };
@@ -58,6 +60,7 @@ export function generateTaperedBoxForm(options: {
   topDepthMm: number;
   radiusMm?: number;
   baseY?: number;
+  centerZ?: number;
 }): CompiledSupportForm {
   const wM = options.widthMm * 0.001;
   const hM = options.heightMm * 0.001;
@@ -66,8 +69,9 @@ export function generateTaperedBoxForm(options: {
   const rM = Math.min((options.radiusMm ?? 6) * 0.001, wM * 0.3, hM * 0.3, topDM * 0.3);
   const baseY = options.baseY ?? 0.006;
   const centerY = baseY + hM / 2;
+  const centerZ = options.centerZ ?? 0;
 
-  const mesh = buildTaperedPrismMesh(wM, hM, botDM, topDM, [0, centerY, 0]);
+  const mesh = buildTaperedPrismMesh(wM, hM, botDM, topDM, [0, centerY, centerZ]);
   const maxD = Math.max(botDM, topDM);
   return {
     name: options.name,
@@ -83,14 +87,14 @@ export function generateTaperedBoxForm(options: {
     mesh,
     collider: {
       kind: 'tapered-box-sdf',
-      center: [0, centerY, 0],
+      center: [0, centerY, centerZ],
       bottomHalfExtents: [wM / 2, botDM / 2],
       topHalfExtents: [wM / 2, topDM / 2],
       height: hM,
       radius: rM,
       bounds: {
-        min: { x: -wM / 2, y: baseY, z: -maxD / 2 },
-        max: { x: wM / 2, y: baseY + hM, z: maxD / 2 },
+        min: { x: -wM / 2, y: baseY, z: centerZ - maxD / 2 },
+        max: { x: wM / 2, y: baseY + hM, z: centerZ + maxD / 2 },
       },
     },
   };
