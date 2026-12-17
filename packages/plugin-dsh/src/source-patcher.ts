@@ -144,6 +144,46 @@ export function formatAdjustedParamValue(entry: EditableParamEntry, delta: numbe
   return entry.unit ? `${next}${entry.unit}` : String(next);
 }
 
+/**
+ * Extracts literal numeric properties (`prop = 148mm;`) inside a specific named block
+ * so the cybernetic optimizer can safely probe coupled panel properties (e.g. `neck_width`, `body_offset`).
+ */
+export function extractNumericBlockProperties(
+  source: string,
+  blockType: string,
+  blockName: string,
+): Record<string, { value: number; unit: string | null; raw: string }> {
+  const headerRegex = new RegExp(`\\b${escapeRegex(blockType)}\\s+${escapeRegex(blockName)}\\s*\\{`);
+  const match = headerRegex.exec(source);
+  if (!match) return {};
+  const openBraceIdx = match.index + match[0].length - 1;
+  let depth = 0;
+  let closeBraceIdx = -1;
+  for (let i = openBraceIdx; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    else if (source[i] === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        closeBraceIdx = i;
+        break;
+      }
+    }
+  }
+  if (closeBraceIdx === -1) return {};
+  const body = source.slice(openBraceIdx + 1, closeBraceIdx);
+  const out: Record<string, { value: number; unit: string | null; raw: string }> = {};
+  const propRe = /(?:^|\n)[ \t]*([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(-?\d+(?:\.\d+)?)\s*(mm|cm|m|in|deg|rad|%)?\s*;/g;
+  let pm: RegExpExecArray | null;
+  while ((pm = propRe.exec(body)) !== null) {
+    out[pm[1]] = {
+      value: Number(pm[2]),
+      unit: pm[3] ?? null,
+      raw: `${pm[2]}${pm[3] ?? ''}`,
+    };
+  }
+  return out;
+}
+
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

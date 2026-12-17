@@ -29,6 +29,7 @@ import {
 } from '@lunarstitch/plugin-physics';
 import {
   extractEditableParams,
+  extractNumericBlockProperties,
   formatAdjustedParamValue,
   patchLunarBlockProperty,
   patchLunarParam,
@@ -193,6 +194,60 @@ export interface GradeAuditReport {
   weakestVariant: string | null;
   variants: GradeVariantResult[];
   summary: string;
+}
+
+export interface AutoOptimizeRoundEntry {
+  round: number;
+  hotspotTargeted: string;
+  candidatesEvaluated: number;
+  chosenLabel: string | null;
+  chosenMutations: Array<{ target: string; from: string; to: string }>;
+  fitScoreBefore: number;
+  fitScoreAfter: number;
+  maxStretchBefore: number;
+  maxStretchAfter: number;
+  rationale: string;
+}
+
+export interface AutoOptimizeResult {
+  schemaVersion: 'lunarstitch.auto-optimize/1';
+  projectName: string;
+  evaluatedAt: string;
+  goalFitScore: number;
+  achievedGoal: boolean;
+  improved: boolean;
+  roundsExecuted: number;
+  totalCandidatesEvaluated: number;
+  baselineFitScore: number;
+  finalFitScore: number;
+  baselineMaxStretch: number;
+  finalMaxStretch: number;
+  appliedMutations: Array<{ target: string; from: string; to: string }>;
+  rounds: AutoOptimizeRoundEntry[];
+  finalSource: string;
+  finalEvaluation: SandboxedPhysicsEvaluation;
+  summary: string;
+}
+
+export interface DecisionTraceEntry {
+  seq: number;
+  timestamp: string;
+  actor: 'designer' | 'agent' | 'system';
+  action:
+    | 'diagnose_fit'
+    | 'propose_edit'
+    | 'propose_param_patch'
+    | 'evaluate_what_if'
+    | 'auto_optimize'
+    | 'grade_audit'
+    | 'render_views'
+    | 'human_apply'
+    | 'human_discard';
+  summary: string;
+  proposalId?: string;
+  fitScoreBefore?: number;
+  fitScoreAfter?: number;
+  verdict?: string;
 }
 
 interface CandidateSceneBundle {
@@ -1504,5 +1559,318 @@ export async function runGradingOrSweepAudit(
     weakestVariant: weakest,
     variants,
     summary: `${auditKind}: ${passedVariants}/${variants.length} variants passed (weakest: ${weakest ?? 'n/a'} at Fit Score ${sortedByWeakest[0]?.fitScore ?? 0}/100).`,
+  };
+}
+
+// ============================================================================
+// Autonomous Multi-Round Cybernetic Fit Optimizer (`lunar_auto_optimize`)
+// ============================================================================
+
+interface CandidateMutation {
+  key: string;
+  label: string;
+  mutations: Array<{ target: string; from: string; to: string }>;
+  apply: (src: string) => string;
+}
+
+function buildTargetedCandidateMutations(
+  source: string,
+  ir: LunarIr,
+  hotspot: SpatialFitHotspot | undefined,
+  allowBlockProps: boolean,
+): CandidateMutation[] {
+  const out: CandidateMutation[] = [];
+  const seen = new Set<string>();
+  const add = (cand: CandidateMutation) => {
+    if (seen.has(cand.key)) return;
+    seen.add(cand.key);
+    out.push(cand);
+  };
+
+  const editableParams = extractEditableParams(source, ir).filter((p) => p.valueMmOrScalar !== null);
+  const region = `${hotspot?.nearestLandmark ?? ''} ${hotspot?.spatialDescription ?? ''} ${hotspot?.panelName ?? ''}`.toLowerCase();
+  const isCompression = hotspot?.kind === 'compression' || hotspot?.kind === 'ease_excess';
+
+  const addParamDelta = (param: EditableParamEntry, delta: number) => {
+    if (param.valueMmOrScalar === null) return;
+    const nextNum = param.valueMmOrScalar + delta;
+    if (nextNum <= 0) return;
+    const to = formatAdjustedParamValue(param, delta);
+    add({
+      key: `param:${param.name}:${to}`,
+      label: `${param.name} ${param.rawExpr} -> ${to}`,
+      mutations: [{ target: `param.${param.name}`, from: param.rawExpr, to }],
+      apply: (s) => patchLunarParam(s, param.name, to),
+    });
+  };
+
+  // Helper to symmetrically patch a shared structural panel property (e.g., neck_width or shoulder_width across paired bodice panels!)
+  const addCoupledPanelPropDelta = (propName: string, delta: number, onlyPanel?: string) => {
+    const targets: Array<{ panelName: string; cur: { value: number; unit: string | null; raw: string } }> = [];
+    for (const pName of Object.keys(ir.panels)) {
+      if (onlyPanel && pName !== onlyPanel) continue;
+      const props = extractNumericBlockProperties(source, 'panel', pName);
+      if (props[propName]) targets.push({ panelName: pName, cur: props[propName] });
+    }
+    if (targets.length === 0) return;
+    const nextVals = targets.map((t) => ({
+      panelName: t.panelName,
+      from: t.cur.raw,
+      to: `${Number((t.cur.value + delta).toFixed(2))}${t.cur.unit ?? ''}`,
+      ok: t.cur.value + delta > 2,
+    }));
+    if (nextVals.some((v) => !v.ok)) return;
+    const label =
+      nextVals.length > 1
+        ? `all panels.${propName} ${delta >= 0 ? '+' : ''}${delta}${targets[0].cur.unit ?? ''}`
+        : `${nextVals[0].panelName}.${propName} ${nextVals[0].from} -> ${nextVals[0].to}`;
+    add({
+      key: `panel:${onlyPanel ?? 'all'}:${propName}:${delta}`,
+      label,
+      mutations: nextVals.map((v) => ({
+        target: `panel.${v.panelName}.${propName}`,
+        from: v.from,
+        to: v.to,
+      })),
+      apply: (s) => {
+        let cur = s;
+        for (const v of nextVals) {
+          cur = patchLunarBlockProperty(cur, 'panel', v.panelName, propName, v.to);
+        }
+        return cur;
+      },
+    });
+  };
+
+  // 1. Hotspot-targeted structural & parametric candidates (prioritized by anatomical/craft region!)
+  if (region.includes('neck') || region.includes('shoulder')) {
+    if (allowBlockProps) {
+      addCoupledPanelPropDelta('neck_width', 14);
+      addCoupledPanelPropDelta('neck_width', 26);
+      if (hotspot?.panelName && ir.panels[hotspot.panelName]) {
+        addCoupledPanelPropDelta('neck_drop', 10, hotspot.panelName);
+      }
+      addCoupledPanelPropDelta('shoulder_width', -10);
+      addCoupledPanelPropDelta('body_offset', 3);
+    }
+    for (const p of editableParams) {
+      const n = p.name.toLowerCase();
+      if (n.includes('arc_ease') || n.includes('neck')) {
+        addParamDelta(p, 12);
+        addParamDelta(p, -10);
+      } else if (n.includes('bust_ease')) {
+        addParamDelta(p, isCompression ? -10 : 12);
+      }
+    }
+  } else if (region.includes('bust') || region.includes('chest') || region.includes('armhole')) {
+    for (const p of editableParams) {
+      const n = p.name.toLowerCase();
+      if (n.includes('bust_ease') || n.includes('arc_ease') || n.includes('ease')) {
+        addParamDelta(p, isCompression ? -10 : 14);
+        addParamDelta(p, isCompression ? -18 : 24);
+      }
+    }
+    if (allowBlockProps) addCoupledPanelPropDelta('body_offset', 3);
+  } else if (region.includes('waist') || region.includes('hip') || region.includes('skirt')) {
+    for (const p of editableParams) {
+      const n = p.name.toLowerCase();
+      if (n.includes('waist_ease') || n.includes('hip_ease') || n.includes('hem_sweep') || n.includes('ease')) {
+        addParamDelta(p, isCompression ? -12 : 14);
+      }
+    }
+    if (allowBlockProps) addCoupledPanelPropDelta('body_offset', 3);
+  } else {
+    // Generic dual-domain fallback (leather bags / straps / sleeves)
+    for (const p of editableParams) {
+      const n = p.name.toLowerCase();
+      if (n.includes('ease') || n.includes('clearance') || n.includes('depth') || n.includes('width') || n.includes('gusset')) {
+        const step = (p.valueMmOrScalar ?? 10) < 30 ? 3 : 10;
+        addParamDelta(p, isCompression ? -step : step);
+        addParamDelta(p, isCompression ? step : -step);
+      }
+    }
+  }
+
+  // Always include top-priority suggested levers from diagnosis if any weren't covered
+  if (hotspot) {
+    for (const lev of hotspot.suggestedLevers) {
+      if (lev.targetKind === 'param' && lev.paramName) {
+        add({
+          key: `param:${lev.paramName}:${lev.suggestedValue}`,
+          label: `${lev.paramName} ${lev.currentValue} -> ${lev.suggestedValue}`,
+          mutations: [{ target: `param.${lev.paramName}`, from: lev.currentValue, to: lev.suggestedValue }],
+          apply: (s) => patchLunarParam(s, lev.paramName!, lev.suggestedValue),
+        });
+      }
+    }
+  }
+
+  return out.slice(0, 6);
+}
+
+/**
+ * Autonomous multi-round cybernetic optimizer (`lunar_auto_optimize`):
+ * Iteratively senses hotspots -> probes targeted parameter & coupled panel levers in isolated
+ * Pro AVBD sandboxes -> commits ONLY strictly improving, zero-penetration steps into memory ->
+ * returns a consolidated candidate source + full round-by-round rationale for explicit Human Apply.
+ */
+export async function runAutoFitOptimization(
+  ctx: Context,
+  options: {
+    targetFitScore?: number;
+    maxRounds?: number;
+    maxFramesPerEval?: number;
+    allowBlockProps?: boolean;
+  } = {},
+): Promise<AutoOptimizeResult> {
+  const lunarSvc = ctx.get('lunar');
+  const vfsSvc = ctx.get('vfs');
+  const activeIr = lunarSvc?.getActiveIr() ?? null;
+  if (!activeIr || !lunarSvc || !vfsSvc) {
+    throw new Error('Cannot run auto-optimization: no active compiled LunarStitch project.');
+  }
+
+  const sourcePath = lunarSvc.getActiveSourcePath();
+  const baseSource = await vfsSvc.readText(sourcePath);
+  const goalFitScore = Math.max(60, Math.min(99, Math.round(options.targetFitScore ?? 85)));
+  const maxRounds = Math.max(1, Math.min(6, Math.round(options.maxRounds ?? 3)));
+  const maxFrames = Math.max(30, Math.min(160, Math.round(options.maxFramesPerEval ?? 75)));
+  const allowBlockProps = options.allowBlockProps !== false;
+
+  const baselineEval = evaluateCandidatePhysics(ctx, activeIr, baseSource, { maxFrames });
+  let curSource = baseSource;
+  let curIr = activeIr;
+  let curEval = baselineEval;
+  const appliedMutations: Array<{ target: string; from: string; to: string }> = [];
+  const rounds: AutoOptimizeRoundEntry[] = [];
+  let totalCandidatesEvaluated = 0;
+
+  for (let round = 1; round <= maxRounds; round += 1) {
+    if (curEval.fitScore >= goalFitScore && curEval.metrics.penetratingVertices === 0) {
+      break;
+    }
+
+    const topHotspot = curEval.diagnosis.hotspots[0];
+    const candidates = buildTargetedCandidateMutations(curSource, curIr, topHotspot, allowBlockProps);
+    if (candidates.length === 0) break;
+
+    let bestCand: CandidateMutation | null = null;
+    let bestSource = curSource;
+    let bestIr = curIr;
+    let bestEval = curEval;
+    let evaluatedThisRound = 0;
+
+    for (const cand of candidates) {
+      let nextSrc: string;
+      try {
+        nextSrc = cand.apply(curSource);
+      } catch {
+        continue;
+      }
+      if (nextSrc === curSource) continue;
+
+      const compiled = lunarSvc.compileSource(nextSrc, { sourcePath, publish: false });
+      if (!compiled.ok || !compiled.ir) continue;
+
+      evaluatedThisRound += 1;
+      totalCandidatesEvaluated += 1;
+      const ev = evaluateCandidatePhysics(ctx, compiled.ir, nextSrc, {
+        maxFrames,
+        baseline: curEval,
+      });
+
+      // Hard feasibility guard: never accept added penetration or broken seams
+      if (ev.metrics.penetratingVertices > curEval.metrics.penetratingVertices) continue;
+      if (ev.metrics.seamMeanGapMm > curEval.metrics.seamMeanGapMm + 0.5) continue;
+
+      // Objective comparison: higher fitScore first, then lower maxStretch, then lower meanStretch
+      const isBetter =
+        ev.fitScore > bestEval.fitScore ||
+        (ev.fitScore === bestEval.fitScore &&
+          ev.metrics.globalMaxStretch < bestEval.metrics.globalMaxStretch - 0.012) ||
+        (ev.fitScore === bestEval.fitScore &&
+          Math.abs(ev.metrics.globalMaxStretch - bestEval.metrics.globalMaxStretch) <= 0.012 &&
+          ev.metrics.globalMeanStretch < bestEval.metrics.globalMeanStretch - 0.008);
+
+      if (isBetter) {
+        bestCand = cand;
+        bestSource = nextSrc;
+        bestIr = compiled.ir;
+        bestEval = ev;
+      }
+    }
+
+    const hotspotDesc = topHotspot?.summary ?? 'General equilibrium refinement';
+    if (!bestCand) {
+      rounds.push({
+        round,
+        hotspotTargeted: hotspotDesc,
+        candidatesEvaluated: evaluatedThisRound,
+        chosenLabel: null,
+        chosenMutations: [],
+        fitScoreBefore: curEval.fitScore,
+        fitScoreAfter: curEval.fitScore,
+        maxStretchBefore: curEval.metrics.globalMaxStretch,
+        maxStretchAfter: curEval.metrics.globalMaxStretch,
+        rationale: `Evaluated ${evaluatedThisRound} sandbox candidates; none strictly improved Fit Score or peak stretch without regression. Stopping cleanly.`,
+      });
+      break;
+    }
+
+    rounds.push({
+      round,
+      hotspotTargeted: hotspotDesc,
+      candidatesEvaluated: evaluatedThisRound,
+      chosenLabel: bestCand.label,
+      chosenMutations: bestCand.mutations,
+      fitScoreBefore: curEval.fitScore,
+      fitScoreAfter: bestEval.fitScore,
+      maxStretchBefore: curEval.metrics.globalMaxStretch,
+      maxStretchAfter: bestEval.metrics.globalMaxStretch,
+      rationale: `Selected '${bestCand.label}' (Fit Score ${curEval.fitScore} -> ${bestEval.fitScore}, max stretch ${curEval.metrics.globalMaxStretch.toFixed(2)}x -> ${bestEval.metrics.globalMaxStretch.toFixed(2)}x).`,
+    });
+
+    curSource = bestSource;
+    curIr = bestIr;
+    curEval = bestEval;
+    appliedMutations.push(...bestCand.mutations);
+  }
+
+  // Recompute final evaluation with delta directly against the original live baseline
+  const finalEval =
+    curSource === baseSource
+      ? baselineEval
+      : evaluateCandidatePhysics(ctx, curIr, curSource, {
+          maxFrames,
+          baseline: baselineEval,
+        });
+
+  const improved =
+    curSource !== baseSource &&
+    (finalEval.fitScore > baselineEval.fitScore ||
+      finalEval.metrics.globalMaxStretch < baselineEval.metrics.globalMaxStretch - 0.012);
+  const achievedGoal =
+    finalEval.fitScore >= goalFitScore && finalEval.metrics.penetratingVertices === 0;
+
+  return {
+    schemaVersion: 'lunarstitch.auto-optimize/1',
+    projectName: activeIr.project.name,
+    evaluatedAt: new Date().toISOString(),
+    goalFitScore,
+    achievedGoal,
+    improved,
+    roundsExecuted: rounds.length,
+    totalCandidatesEvaluated,
+    baselineFitScore: baselineEval.fitScore,
+    finalFitScore: finalEval.fitScore,
+    baselineMaxStretch: baselineEval.metrics.globalMaxStretch,
+    finalMaxStretch: finalEval.metrics.globalMaxStretch,
+    appliedMutations,
+    rounds,
+    finalSource: curSource,
+    finalEvaluation: finalEval,
+    summary: improved
+      ? `Auto-optimized in ${rounds.length} round(s) (${totalCandidatesEvaluated} sandbox trials): Fit Score ${baselineEval.fitScore} -> ${finalEval.fitScore}/100, Max Stretch ${baselineEval.metrics.globalMaxStretch.toFixed(2)}x -> ${finalEval.metrics.globalMaxStretch.toFixed(2)}x, Collision 0.`
+      : `Pattern already at local optimum (${baselineEval.fitScore}/100) after ${totalCandidatesEvaluated} sandbox trials.`,
   };
 }

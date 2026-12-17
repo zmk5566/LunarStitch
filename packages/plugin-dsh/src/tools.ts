@@ -5,8 +5,11 @@ import {
   diagnoseFitAndStrain,
   evaluateCandidatePhysics,
   renderMultiViewSnapshots,
+  runAutoFitOptimization,
   runGradingOrSweepAudit,
+  type AutoOptimizeResult,
   type CyberneticFitDiagnosis,
+  type DecisionTraceEntry,
   type GradeAuditReport,
   type HostVisualCaptureProvider,
   type MultiViewRenderBundle,
@@ -33,6 +36,7 @@ export interface GuardedProposal {
     holesTotal: number;
   };
   physicsEvaluation?: SandboxedPhysicsEvaluation;
+  optimizationRounds?: AutoOptimizeResult['rounds'];
   diff: VfsDiffEntry[];
 }
 
@@ -67,6 +71,8 @@ export interface CyberneticWorkspaceArtifacts {
   lastDiagnosis: CyberneticFitDiagnosis | null;
   lastGradeAudit: GradeAuditReport | null;
   lastRenderBundle: MultiViewRenderBundle | null;
+  lastOptimization: Omit<AutoOptimizeResult, 'finalSource'> | null;
+  decisionTrace: DecisionTraceEntry[];
   renderedViewFiles: Record<string, string>;
 }
 
@@ -93,8 +99,18 @@ export class GuardedProposalManager {
     lastDiagnosis: null,
     lastGradeAudit: null,
     lastRenderBundle: null,
+    lastOptimization: null,
+    decisionTrace: [],
     renderedViewFiles: {},
   };
+
+  private recordDecision(entry: Omit<DecisionTraceEntry, 'seq' | 'timestamp'>): void {
+    this.artifacts.decisionTrace.push({
+      seq: this.artifacts.decisionTrace.length + 1,
+      timestamp: new Date().toISOString(),
+      ...entry,
+    });
+  }
 
   private cyberneticMounted = false;
 
@@ -118,12 +134,26 @@ export class GuardedProposalManager {
         new VirtualComputedMount(() => {
           const files: Record<string, string> = {
             'proposals.json': JSON.stringify(this.list(), null, 2) + '\n',
+            'decision-trace.json':
+              JSON.stringify(
+                {
+                  schemaVersion: 'lunarstitch.decision-trace/1',
+                  totalEvents: this.artifacts.decisionTrace.length,
+                  events: this.artifacts.decisionTrace,
+                },
+                null,
+                2,
+              ) + '\n',
           };
           if (this.artifacts.lastDiagnosis) {
             files['fit-diagnosis.json'] = JSON.stringify(this.artifacts.lastDiagnosis, null, 2) + '\n';
           }
           if (this.artifacts.lastGradeAudit) {
             files['grade-audit.json'] = JSON.stringify(this.artifacts.lastGradeAudit, null, 2) + '\n';
+          }
+          if (this.artifacts.lastOptimization) {
+            files['optimization-log.json'] =
+              JSON.stringify(this.artifacts.lastOptimization, null, 2) + '\n';
           }
           for (const [relPath, content] of Object.entries(this.artifacts.renderedViewFiles)) {
             files[relPath] = content;
@@ -227,6 +257,12 @@ export class GuardedProposalManager {
       this.candidateCompiled.set(id, { ir: compiled.ir, sourceText: nextText });
     }
     this.records.set(id, proposal);
+    this.recordDecision({
+      actor: 'agent',
+      action: 'propose_edit',
+      proposalId: id,
+      summary: `${proposal.summary} (${proposal.status})`,
+    });
 
     if (input.evaluatePhysics && proposal.status === 'pending') {
       await this.evaluatePhysics(id, { maxFrames: input.maxFrames });
@@ -298,7 +334,66 @@ export class GuardedProposalManager {
       baseline,
     });
     record.physicsEvaluation = evaluation;
+    this.recordDecision({
+      actor: 'system',
+      action: 'evaluate_what_if',
+      proposalId: id,
+      fitScoreBefore: baseline?.fitScore,
+      fitScoreAfter: evaluation.fitScore,
+      verdict: evaluation.deltaFromBaseline?.verdict ?? evaluation.verdict,
+      summary: evaluation.deltaFromBaseline?.summary ?? `Fit Score ${evaluation.fitScore}/100`,
+    });
     return evaluation;
+  }
+
+  /**
+   * Autonomous multi-round cybernetic optimizer (`lunar_auto_optimize`):
+   * searches parameter & coupled panel levers in isolated Pro AVBD sandboxes and,
+   * when an improvement is verified, emits ONE clean Guarded Proposal with full
+   * round-by-round rationale & Before -> After evidence for explicit Human Apply.
+   */
+  async autoOptimize(
+    options: {
+      targetFitScore?: number;
+      maxRounds?: number;
+      maxFramesPerEval?: number;
+      allowBlockProps?: boolean;
+      actor?: 'designer' | 'agent';
+    } = {},
+  ): Promise<{
+    optimization: Omit<AutoOptimizeResult, 'finalSource'>;
+    proposal: GuardedProposal | null;
+  }> {
+    this.ensureCyberneticMount();
+    const result = await runAutoFitOptimization(this.ctx, options);
+    const { finalSource, ...summaryReport } = result;
+    this.artifacts.lastOptimization = summaryReport;
+
+    let proposal: GuardedProposal | null = null;
+    if (result.improved) {
+      const mutationList = result.appliedMutations.map((m) => `${m.target}: ${m.from} -> ${m.to}`).join('; ');
+      proposal = await this.propose({
+        summary: `Auto-Refine (${result.baselineFitScore} -> ${result.finalFitScore}/100): ${mutationList}`,
+        content: finalSource,
+        evaluatePhysics: false,
+      });
+      if (proposal.status === 'pending') {
+        proposal.physicsEvaluation = result.finalEvaluation;
+        proposal.optimizationRounds = result.rounds;
+      }
+    }
+
+    this.recordDecision({
+      actor: options.actor ?? 'agent',
+      action: 'auto_optimize',
+      proposalId: proposal?.id,
+      fitScoreBefore: result.baselineFitScore,
+      fitScoreAfter: result.finalFitScore,
+      verdict: result.improved ? 'improved' : 'neutral',
+      summary: result.summary,
+    });
+
+    return { optimization: summaryReport, proposal };
   }
 
   /**
@@ -374,6 +469,13 @@ export class GuardedProposalManager {
       dartGapSummary,
     });
     this.artifacts.lastDiagnosis = diagnosis;
+    this.recordDecision({
+      actor: 'system',
+      action: 'diagnose_fit',
+      fitScoreAfter: diagnosis.fitScore,
+      verdict: diagnosis.verdict,
+      summary: diagnosis.summary,
+    });
     return diagnosis;
   }
 
@@ -426,11 +528,32 @@ export class GuardedProposalManager {
   } = {}): Promise<GradeAuditReport> {
     const report = await runGradingOrSweepAudit(this.ctx, options);
     this.artifacts.lastGradeAudit = report;
+    this.recordDecision({
+      actor: 'system',
+      action: 'grade_audit',
+      verdict: report.allPassed ? 'pass' : 'needs_adjustment',
+      summary: report.summary,
+    });
     return report;
   }
 
   list(): GuardedProposal[] {
     return [...this.records.values()];
+  }
+
+  resetForProjectSwitch(): void {
+    for (const overlay of this.overlays.values()) {
+      overlay.discard();
+    }
+    this.overlays.clear();
+    this.candidateCompiled.clear();
+    this.records.clear();
+    this.baselineCache = null;
+    this.artifacts.lastDiagnosis = null;
+    this.artifacts.lastGradeAudit = null;
+    this.artifacts.lastRenderBundle = null;
+    this.artifacts.lastOptimization = null;
+    this.artifacts.renderedViewFiles = {};
   }
 
   get(id: string): GuardedProposal | undefined {
@@ -451,6 +574,14 @@ export class GuardedProposalManager {
     this.candidateCompiled.delete(id);
     this.baselineCache = null;
     record.status = 'applied';
+    this.recordDecision({
+      actor: 'designer',
+      action: 'human_apply',
+      proposalId: id,
+      fitScoreAfter: record.physicsEvaluation?.fitScore,
+      verdict: 'applied',
+      summary: `Designer approved and applied '${record.summary}'`,
+    });
     // Recompile live project immediately after commit
     await this.lunar.compileFromVfs(record.targetPath);
     return { proposal: record, diff: committed };
@@ -466,6 +597,13 @@ export class GuardedProposalManager {
     }
     this.candidateCompiled.delete(id);
     record.status = 'discarded';
+    this.recordDecision({
+      actor: 'designer',
+      action: 'human_discard',
+      proposalId: id,
+      verdict: 'discarded',
+      summary: `Designer kept original pattern and discarded '${record.summary}'`,
+    });
     return record;
   }
 }
@@ -874,6 +1012,42 @@ export function buildLunarTools(
         return {
           ...report,
           vfsPath: '/cybernetic/grade-audit.json',
+        };
+      },
+    },
+    {
+      name: 'lunar_auto_optimize',
+      description:
+        'Autonomous multi-round cybernetic fit optimizer: iteratively diagnoses hotspots, explores targeted parameters & coupled panel adjustments in isolated Pro AVBD sandboxes, keeps only strictly improving zero-penetration steps, and produces ONE verified Guarded Proposal with round-by-round rationale for explicit human Apply. Persists /cybernetic/optimization-log.json and /cybernetic/decision-trace.json.',
+      parameters: {
+        targetFitScore: {
+          type: 'number',
+          description: 'Target Fit Score (0-100) at which optimization stops early (default 85).',
+        },
+        maxRounds: {
+          type: 'number',
+          description: 'Maximum coordinate-search optimization rounds (1-6, default 3).',
+        },
+        maxFramesPerEval: {
+          type: 'number',
+          description: 'Max Pro AVBD equilibrium frames per sandbox candidate (default 75).',
+        },
+        allowBlockProps: {
+          type: 'boolean',
+          description: 'Allow coupled structural panel properties like neck_width/body_offset in addition to top-level params (default true).',
+        },
+      },
+      async execute(args) {
+        const res = await proposals.autoOptimize({
+          targetFitScore: typeof args.targetFitScore === 'number' ? args.targetFitScore : 85,
+          maxRounds: typeof args.maxRounds === 'number' ? args.maxRounds : 3,
+          maxFramesPerEval: typeof args.maxFramesPerEval === 'number' ? args.maxFramesPerEval : 75,
+          allowBlockProps: args.allowBlockProps !== false,
+          actor: 'agent',
+        });
+        return {
+          ...res,
+          vfsOutputs: ['/cybernetic/optimization-log.json', '/cybernetic/decision-trace.json'],
         };
       },
     },

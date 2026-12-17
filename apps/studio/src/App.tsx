@@ -6,6 +6,7 @@ import {
 } from '@lunarstitch/core';
 import {
   createLunarRuntime,
+  extractEditableParams,
   GuardedProposalManager,
   type CyberneticFitDiagnosis,
   type GradeAuditReport,
@@ -114,6 +115,8 @@ export function App() {
   const [fitDiagnosis, setFitDiagnosis] = useState<CyberneticFitDiagnosis | null>(null);
   const [gradeReport, setGradeReport] = useState<GradeAuditReport | null>(null);
   const [renderedViews, setRenderedViews] = useState<MultiViewRenderBundle | null>(null);
+  const [activeSourceText, setActiveSourceText] = useState(STUDIO_EXAMPLES[0].source);
+  const [sliderDrafts, setSliderDrafts] = useState<Record<string, number>>({});
 
   const runtime = useMemo(
     () =>
@@ -146,7 +149,12 @@ export function App() {
         : '/src/project.lunar';
       setSelectedVfsPath(readablePath);
       setViewerReadOnly(runtime.vfs.isReadOnlyPath(readablePath));
-      setViewerContent(await runtime.vfs.readText(readablePath));
+      const readContent = await runtime.vfs.readText(readablePath);
+      setViewerContent(readContent);
+      if (await runtime.vfs.exists('/src/project.lunar')) {
+        setActiveSourceText(await runtime.vfs.readText('/src/project.lunar'));
+        setSliderDrafts({});
+      }
       setProposals(proposalManager.list());
     },
     [runtime, proposalManager],
@@ -343,6 +351,8 @@ export function App() {
     const example = STUDIO_EXAMPLES.find((e) => e.id === nextId);
     if (!example) return;
     stopAndResetPhysics();
+    proposalManager.resetForProjectSwitch();
+    setProposals([]);
     runtime.mannequin?.clearCustomStlForm();
     setExampleId(nextId);
     setSelectedPanel(null);
@@ -600,6 +610,49 @@ export function App() {
     }
   };
 
+  const handleAutoOptimize = async () => {
+    setProposalError(null);
+    setCyberBusy('Auto-Refining fit in isolated Pro AVBD sandbox…');
+    try {
+      await new Promise((r) => setTimeout(r, 15));
+      const { optimization } = await proposalManager.autoOptimize({
+        targetFitScore: 86,
+        maxRounds: 2,
+        maxFramesPerEval: 68,
+        allowBlockProps: true,
+        actor: 'designer',
+      });
+      setFitDiagnosis(optimization.finalEvaluation.diagnosis);
+      setProposals([...proposalManager.list()]);
+      setVfsFiles(await runtime.vfs.walk('/'));
+    } catch (error) {
+      setProposalError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCyberBusy(null);
+    }
+  };
+
+  const handleTestSliderParam = async (paramName: string, nextValue: string, label: string) => {
+    setProposalError(null);
+    setCyberBusy(`Testing ${label} = ${nextValue} in sandbox…`);
+    try {
+      await new Promise((r) => setTimeout(r, 15));
+      await proposalManager.proposeParamPatch({
+        paramName,
+        value: nextValue,
+        summary: `Adjust ${label} → ${nextValue}`,
+        evaluatePhysics: true,
+        maxFrames: 85,
+      });
+      setProposals([...proposalManager.list()]);
+      setVfsFiles(await runtime.vfs.walk('/'));
+    } catch (error) {
+      setProposalError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCyberBusy(null);
+    }
+  };
+
   const handleRenderMultiViews = async () => {
     setProposalError(null);
     setCyberBusy('Rendering 4-view strain SVGs to /cybernetic/views…');
@@ -769,8 +822,9 @@ export function App() {
             <button
               className={`tab ${sidebarTab === 'overlay' ? 'active' : ''}`}
               onClick={() => setSidebarTab('overlay')}
+              title="Zero-code Design Assist, Auto-Refine Fit & Guarded Sandbox"
             >
-              Overlay
+              Assist
             </button>
           </div>
 
@@ -1215,30 +1269,63 @@ export function App() {
               </>
             )}
 
-            {sidebarTab === 'overlay' && (
+            {sidebarTab === 'overlay' && (() => {
+              const numericParams = extractEditableParams(activeSourceText, ir).filter(
+                (p) => p.valueMmOrScalar !== null && p.name !== 'panel_gap',
+              );
+              const friendlyLabel = (name: string) =>
+                name
+                  .split('_')
+                  .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+                  .join(' ');
+              const decisionCount = proposalManager.artifacts.decisionTrace.length;
+
+              return (
               <>
-                <div className="section-label">Cybernetic Feedback Loop (DSH Tools)</div>
+                <div className="section-label">Design Assist · Cybernetic Sandbox</div>
+                <p style={{ color: 'var(--muted)', fontSize: 11.5, marginTop: 0, marginBottom: 8 }}>
+                  Explore fit &amp; proportion refinements safely in an isolated physics sandbox.
+                  Your live pattern never changes until you click <strong>Apply to Pattern</strong>.
+                </p>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
                   <button
                     className="primary"
+                    style={{ flex: '1 1 100%' }}
+                    disabled={Boolean(cyberBusy)}
+                    onClick={() => void handleAutoOptimize()}
+                  >
+                    ✨ Auto-Refine Fit in Sandbox
+                  </button>
+                  <button
+                    style={{ flex: 1 }}
                     disabled={Boolean(cyberBusy)}
                     onClick={() => void handleDiagnoseFit()}
                   >
                     Diagnose Fit
                   </button>
-                  <button disabled={Boolean(cyberBusy)} onClick={() => void handleRunGradeAudit()}>
+                  <button
+                    style={{ flex: 1 }}
+                    disabled={Boolean(cyberBusy)}
+                    onClick={() => void handleRunGradeAudit()}
+                  >
                     {mannequin ? 'Grade S/M/L' : 'Param Sweep'}
                   </button>
                   <button
+                    style={{ flex: 1 }}
                     disabled={Boolean(cyberBusy)}
                     onClick={() => void handleRenderMultiViews()}
                   >
-                    4-View SVGs
+                    4-View Map
                   </button>
                 </div>
                 {cyberBusy && (
                   <p style={{ color: 'var(--accent)', fontFamily: 'var(--mono)', fontSize: 11, marginTop: 0 }}>
                     ⟳ {cyberBusy}
+                  </p>
+                )}
+                {proposalError && (
+                  <p className="diag-err" style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>
+                    {proposalError}
                   </p>
                 )}
 
@@ -1277,10 +1364,73 @@ export function App() {
                         style={{ width: '100%', marginTop: 4, fontSize: 11 }}
                         onClick={() => void handleTestLeverInSandbox(lever)}
                       >
-                        Test Fix in Sandbox: {lever.paramName ?? lever.propertyName} →{' '}
+                        Test Fix in Sandbox: {friendlyLabel(lever.paramName ?? lever.propertyName ?? '')} →{' '}
                         {lever.suggestedValue}
                       </button>
                     ))}
+                  </div>
+                )}
+
+                {numericParams.length > 0 && (
+                  <div className="plugin-card" style={{ marginBottom: 8 }}>
+                    <div className="plugin-card-head">
+                      <strong>Quick Pattern Adjustments</strong>
+                      <span className="vfs-meta">Zero-Code</span>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 7, marginTop: 4 }}>
+                      {numericParams.slice(0, 4).map((p) => {
+                        const baseVal = p.valueMmOrScalar ?? 0;
+                        const curVal = sliderDrafts[p.name] ?? baseVal;
+                        const step = baseVal < 25 ? 2 : baseVal < 120 ? 4 : 10;
+                        const minV = Math.max(1, Math.round(baseVal * 0.65));
+                        const maxV = Math.round(baseVal * 1.45 + step * 2);
+                        const unit = p.unit ?? '';
+                        const dirty = Math.abs(curVal - baseVal) > 1e-4;
+                        return (
+                          <div key={p.name} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }}>
+                              <span>{friendlyLabel(p.name)}</span>
+                              <span style={{ fontFamily: 'var(--mono)', color: dirty ? 'var(--accent)' : 'var(--muted)' }}>
+                                {curVal}
+                                {unit}
+                              </span>
+                            </div>
+                            <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                              <input
+                                type="range"
+                                min={minV}
+                                max={maxV}
+                                step={step}
+                                value={curVal}
+                                onChange={(e) =>
+                                  setSliderDrafts((prev) => ({
+                                    ...prev,
+                                    [p.name]: Number(e.target.value),
+                                  }))
+                                }
+                                style={{ flex: 1 }}
+                              />
+                              {dirty && (
+                                <button
+                                  className="primary"
+                                  disabled={Boolean(cyberBusy)}
+                                  style={{ padding: '2px 7px', fontSize: 10.5 }}
+                                  onClick={() =>
+                                    void handleTestSliderParam(
+                                      p.name,
+                                      `${curVal}${unit}`,
+                                      friendlyLabel(p.name),
+                                    )
+                                  }
+                                >
+                                  Test
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
@@ -1311,134 +1461,226 @@ export function App() {
                 {renderedViews && (
                   <div className="plugin-card" style={{ marginBottom: 8 }}>
                     <div className="plugin-card-head">
-                      <strong>Multi-View Snapshots ({renderedViews.mode})</strong>
-                      <span className="vfs-meta">{renderedViews.renderer}</span>
+                      <strong>4-View Strain Gallery</strong>
+                      <span className="vfs-meta">{renderedViews.mode}</span>
                     </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 1fr',
+                        gap: 6,
+                        marginTop: 6,
+                      }}
+                    >
                       {renderedViews.views.map((v) => (
                         <button
                           key={v.vfsPath}
-                          style={{ padding: '2px 7px', fontSize: 10.5, fontFamily: 'var(--mono)' }}
+                          style={{
+                            padding: 3,
+                            background: '#11141a',
+                            border: '1px solid var(--border)',
+                            borderRadius: 6,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            gap: 3,
+                          }}
+                          title={`Open ${v.vfsPath}`}
                           onClick={() => void handleSelectVfsFile(v.vfsPath)}
                         >
-                          {v.view}
+                          {v.format === 'svg' && (
+                            <img
+                              src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(v.content)}`}
+                              alt={`${v.view} strain preview`}
+                              style={{ width: '100%', height: 92, objectFit: 'contain', borderRadius: 4 }}
+                            />
+                          )}
+                          <span style={{ fontSize: 10, fontFamily: 'var(--mono)', color: 'var(--muted)' }}>
+                            {v.view.toUpperCase()}
+                          </span>
                         </button>
                       ))}
                     </div>
                   </div>
                 )}
 
-                <div className="section-label">VFS CoW Overlay (Guarded Agent Flow)</div>
-                <p style={{ color: 'var(--muted)', fontSize: 11.5, marginTop: 0 }}>
-                  Mutates an isolated VFS overlay branch, runs optional sandboxed What-If Pro AVBD
-                  physics vs baseline, and requires explicit human Apply.
-                </p>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <input
-                    value={searchText}
-                    onChange={(e) => setSearchText(e.target.value)}
-                    placeholder="Exact search string in /src/project.lunar"
-                  />
-                  <input
-                    value={replaceText}
-                    onChange={(e) => setReplaceText(e.target.value)}
-                    placeholder="Replacement text"
-                  />
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      className="primary"
-                      style={{ flex: 1 }}
-                      disabled={Boolean(cyberBusy)}
-                      onClick={() => void handleProposeOverlayEdit(true)}
-                    >
-                      Propose + What-If Physics
-                    </button>
-                    <button
-                      disabled={Boolean(cyberBusy)}
-                      onClick={() => void handleProposeOverlayEdit(false)}
-                    >
-                      Compile Only
-                    </button>
-                  </div>
+                <div className="section-label">
+                  Sandbox Proposals ({proposals.length})
                 </div>
-                {proposalError && (
-                  <p className="diag-err" style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>
-                    {proposalError}
+                {proposals.length === 0 && (
+                  <p style={{ color: 'var(--muted)', fontSize: 11.5, marginTop: 0 }}>
+                    Click <strong>✨ Auto-Refine Fit</strong> or drag any pattern slider above to
+                    preview physics-verified improvements here.
                   </p>
                 )}
-
-                <div className="section-label">Proposals ({proposals.length})</div>
                 {proposals
                   .slice()
                   .reverse()
-                  .map((p) => (
-                    <div key={p.id} className="plugin-card">
-                      <div className="plugin-card-head">
-                        <strong style={{ fontFamily: 'var(--mono)' }}>{p.id}</strong>
-                        <span className="status-pill">{p.status}</span>
-                      </div>
-                      <p>
-                        {p.summary} ·{' '}
-                        {p.compile.ok
-                          ? `OK (${(p.compile.cutAreaMm2 / 1e6).toFixed(3)} m²)`
-                          : 'Compile failed'}
-                      </p>
-                      {p.physicsEvaluation && (
-                        <div
-                          style={{
-                            fontSize: 11,
-                            fontFamily: 'var(--mono)',
-                            padding: '5px 7px',
-                            borderRadius: 6,
-                            marginBottom: 6,
-                            background: 'rgba(15, 23, 42, 0.7)',
-                            border: `1px solid ${
-                              p.physicsEvaluation.deltaFromBaseline?.verdict === 'improved'
-                                ? '#22c55e'
-                                : p.physicsEvaluation.deltaFromBaseline?.verdict === 'regressed'
-                                  ? '#ef4444'
-                                  : '#475569'
-                            }`,
-                          }}
-                        >
-                          <div>
-                            <strong>What-If Pro:</strong>{' '}
-                            {p.physicsEvaluation.deltaFromBaseline?.summary ??
-                              `Fit Score ${p.physicsEvaluation.fitScore}/100`}
+                  .map((p) => {
+                    const verdict = p.physicsEvaluation?.deltaFromBaseline?.verdict;
+                    return (
+                      <div key={p.id} className="plugin-card">
+                        <div className="plugin-card-head">
+                          <strong style={{ fontFamily: 'var(--mono)' }}>{p.id}</strong>
+                          <span
+                            className={`status-pill ${
+                              p.status === 'applied' || verdict === 'improved'
+                                ? 'ok'
+                                : verdict === 'regressed'
+                                  ? 'err'
+                                  : ''
+                            }`}
+                          >
+                            {p.status === 'pending' && verdict
+                              ? verdict === 'improved'
+                                ? 'Improved ✓'
+                                : verdict === 'regressed'
+                                  ? 'Regressed ✗'
+                                  : 'Neutral'
+                              : p.status}
+                          </span>
+                        </div>
+                        <p style={{ marginBottom: 6 }}>
+                          {p.summary} ·{' '}
+                          {p.compile.ok
+                            ? `Area ${(p.compile.cutAreaMm2 / 1e6).toFixed(3)} m²`
+                            : 'Compile failed'}
+                        </p>
+                        {p.physicsEvaluation && (
+                          <div
+                            style={{
+                              fontSize: 11,
+                              fontFamily: 'var(--mono)',
+                              padding: '6px 8px',
+                              borderRadius: 6,
+                              marginBottom: 6,
+                              background: 'rgba(15, 23, 42, 0.72)',
+                              border: `1px solid ${
+                                verdict === 'improved'
+                                  ? '#22c55e'
+                                  : verdict === 'regressed'
+                                    ? '#ef4444'
+                                    : '#475569'
+                              }`,
+                            }}
+                          >
+                            <div>
+                              <strong>What-If Physics:</strong>{' '}
+                              {p.physicsEvaluation.deltaFromBaseline?.summary ??
+                                `Fit Score ${p.physicsEvaluation.fitScore}/100`}
+                            </div>
                           </div>
-                        </div>
-                      )}
-                      {p.diff[0]?.unifiedDiff && (
-                        <div className="diff-block">{p.diff[0].unifiedDiff}</div>
-                      )}
-                      {p.status === 'pending' && (
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                          {!p.physicsEvaluation && (
+                        )}
+                        {p.optimizationRounds && p.optimizationRounds.length > 0 && (
+                          <details style={{ marginBottom: 6, fontSize: 11 }}>
+                            <summary style={{ cursor: 'pointer', color: 'var(--accent)' }}>
+                              Optimization Rationale ({p.optimizationRounds.length} rounds)
+                            </summary>
+                            <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                              {p.optimizationRounds.map((r) => (
+                                <div key={r.round} style={{ fontFamily: 'var(--mono)', color: 'var(--muted)' }}>
+                                  R{r.round}: {r.rationale}
+                                </div>
+                              ))}
+                            </div>
+                          </details>
+                        )}
+                        {p.diff[0]?.unifiedDiff && (
+                          <details style={{ marginBottom: 6, fontSize: 11 }}>
+                            <summary style={{ cursor: 'pointer', color: 'var(--muted)' }}>
+                              Inspect Pattern Diff
+                            </summary>
+                            <div className="diff-block" style={{ marginTop: 4 }}>
+                              {p.diff[0].unifiedDiff}
+                            </div>
+                          </details>
+                        )}
+                        {p.status === 'pending' && (
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            {!p.physicsEvaluation && (
+                              <button
+                                disabled={Boolean(cyberBusy)}
+                                onClick={() => void handleEvaluateProposal(p.id)}
+                              >
+                                What-If Physics
+                              </button>
+                            )}
                             <button
-                              disabled={Boolean(cyberBusy)}
-                              onClick={() => void handleEvaluateProposal(p.id)}
+                              className="primary"
+                              style={{ flex: 1 }}
+                              onClick={() => void handleApplyProposal(p.id)}
                             >
-                              What-If Physics
+                              Apply to Pattern
                             </button>
-                          )}
-                          <button
-                            className="primary"
-                            onClick={() => void handleApplyProposal(p.id)}
-                          >
-                            Human Apply
-                          </button>
-                          <button
-                            className="danger"
-                            onClick={() => handleDiscardProposal(p.id)}
-                          >
-                            Discard
-                          </button>
-                        </div>
-                      )}
+                            <button
+                              className="danger"
+                              onClick={() => handleDiscardProposal(p.id)}
+                            >
+                              Keep Original
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginTop: 10,
+                    paddingTop: 8,
+                    borderTop: '1px solid var(--border)',
+                    fontSize: 11,
+                    color: 'var(--muted)',
+                  }}
+                >
+                  <span>Reflective Decision Log ({decisionCount})</span>
+                  <button
+                    style={{ padding: '2px 7px', fontSize: 10.5 }}
+                    onClick={() => void handleSelectVfsFile('/cybernetic/decision-trace.json')}
+                  >
+                    Export Trace JSON
+                  </button>
+                </div>
+
+                <details style={{ marginTop: 8 }}>
+                  <summary style={{ cursor: 'pointer', fontSize: 11, color: 'var(--muted)' }}>
+                    Advanced: Raw Source Patch (VFS CoW Overlay)
+                  </summary>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                    <input
+                      value={searchText}
+                      onChange={(e) => setSearchText(e.target.value)}
+                      placeholder="Exact search string in /src/project.lunar"
+                    />
+                    <input
+                      value={replaceText}
+                      onChange={(e) => setReplaceText(e.target.value)}
+                      placeholder="Replacement text"
+                    />
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        className="primary"
+                        style={{ flex: 1 }}
+                        disabled={Boolean(cyberBusy)}
+                        onClick={() => void handleProposeOverlayEdit(true)}
+                      >
+                        Propose + What-If
+                      </button>
+                      <button
+                        disabled={Boolean(cyberBusy)}
+                        onClick={() => void handleProposeOverlayEdit(false)}
+                      >
+                        Compile Only
+                      </button>
                     </div>
-                  ))}
+                  </div>
+                </details>
               </>
-            )}
+              );
+            })()}
           </div>
         </aside>
 

@@ -24,9 +24,11 @@ import {
   applySeamCreaseNormals,
   compileCraftVisuals,
   createArchedStitchGeometry,
+  createCraftRivetGeometry,
   createLeatherEdgeRimGeometry,
   createPrickingPunchGeometry,
   createSeamBridgeGeometry,
+  createTwistedThreadTextures,
   updateCraftInstancedMeshes,
   updateLeatherEdgeRimGeometry,
   updateSeamBridgeGeometry,
@@ -303,6 +305,11 @@ export function Viewport3D({
   const craftDataRef = useRef<CompiledCraftVisuals | null>(null);
   const stitchMeshRef = useRef<THREE.InstancedMesh | null>(null);
   const punchMeshRef = useRef<THREE.InstancedMesh | null>(null);
+  const hardwareMeshRef = useRef<THREE.InstancedMesh | null>(null);
+  const threadTexRef = useRef<{
+    normalMap: THREE.CanvasTexture;
+    roughnessMap: THREE.CanvasTexture;
+  } | null>(null);
   const leatherBackShellMapRef = useRef<Map<string, { mesh: THREE.Mesh; thicknessM: number }>>(new Map());
   const leatherRimMapRef = useRef<Map<string, { mesh: THREE.Mesh; spec: LeatherEdgeRimSpec }>>(new Map());
   const seamBridgeListRef = useRef<Array<{ mesh: THREE.Mesh; spec: SeamBridgeSpec }>>([]);
@@ -449,6 +456,7 @@ export function Viewport3D({
       Math.min(8, renderer.capabilities.getMaxAnisotropy()),
     );
     textureLibRef.current = textureLib;
+    threadTexRef.current = createTwistedThreadTextures();
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -660,6 +668,11 @@ export function Viewport3D({
       });
       void textureLib.dispose();
       textureLibRef.current = null;
+      if (threadTexRef.current) {
+        threadTexRef.current.normalMap.dispose();
+        threadTexRef.current.roughnessMap.dispose();
+        threadTexRef.current = null;
+      }
       renderer.dispose();
       container.removeChild(renderer.domElement);
     };
@@ -717,6 +730,7 @@ export function Viewport3D({
     seamBridgeListRef.current = [];
     stitchMeshRef.current = null;
     punchMeshRef.current = null;
+    hardwareMeshRef.current = null;
     craftDataRef.current = null;
 
     // 1. Render parametric mannequin (dressmaker form + stand + tailoring tapes + landmarks)
@@ -1042,20 +1056,34 @@ export function Viewport3D({
       panelMeshDataMapRef.current.set(pm.panelName, pm);
     }
 
-    // Layer 1: Single-draw-call 3D InstancedMesh stitches (waxed saddle / denim topstitch / tailored plain & darts)
-    //          + French pricking-iron punch slits bound strictly to live mesh barycentric coordinates!
-    if (craft && craft.totalStitchInstances > 0) {
-      const stitchGeo = createArchedStitchGeometry();
-      const stitchMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.56,
-        metalness: 0.05,
-      });
-      const stitchInst = new THREE.InstancedMesh(stitchGeo, stitchMat, craft.totalStitchInstances);
-      stitchInst.frustumCulled = false;
-      stitchInst.renderOrder = 10;
-      group.add(stitchInst);
-      stitchMeshRef.current = stitchInst;
+    // Layer 1 + Layer 4: Single-draw-call 3D InstancedMesh twisted stitches (waxed saddle + backtacks /
+    //   denim twin topstitch + bar-tacks / tailored plain, darts & hem topstitch) + French pricking punches
+    //   + antique brass/copper craft rivets bound strictly to live mesh barycentric coordinates!
+    if (craft && (craft.totalStitchInstances > 0 || craft.totalHardwareInstances > 0)) {
+      let stitchInst: THREE.InstancedMesh | null = null;
+      if (craft.totalStitchInstances > 0) {
+        const stitchGeo = createArchedStitchGeometry();
+        const threadTex = threadTexRef.current;
+        const stitchMat = new THREE.MeshPhysicalMaterial({
+          color: 0xffffff,
+          roughness: 0.62,
+          metalness: 0.04,
+          clearcoat: 0.24,
+          clearcoatRoughness: 0.35,
+          ...(threadTex
+            ? {
+                normalMap: threadTex.normalMap,
+                normalScale: new THREE.Vector2(0.85, 0.85),
+                roughnessMap: threadTex.roughnessMap,
+              }
+            : {}),
+        });
+        stitchInst = new THREE.InstancedMesh(stitchGeo, stitchMat, craft.totalStitchInstances);
+        stitchInst.frustumCulled = false;
+        stitchInst.renderOrder = 10;
+        group.add(stitchInst);
+        stitchMeshRef.current = stitchInst;
+      }
 
       let punchInst: THREE.InstancedMesh | null = null;
       if (craft.totalPunchInstances > 0) {
@@ -1072,6 +1100,21 @@ export function Viewport3D({
         punchMeshRef.current = punchInst;
       }
 
+      let hardwareInst: THREE.InstancedMesh | null = null;
+      if (craft.totalHardwareInstances > 0) {
+        const rivetGeo = createCraftRivetGeometry();
+        const rivetMat = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          metalness: 0.84,
+          roughness: 0.28,
+        });
+        hardwareInst = new THREE.InstancedMesh(rivetGeo, rivetMat, craft.totalHardwareInstances);
+        hardwareInst.frustumCulled = false;
+        hardwareInst.renderOrder = 11;
+        group.add(hardwareInst);
+        hardwareMeshRef.current = hardwareInst;
+      }
+
       const manCenterZ = mannequin
         ? (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5
         : null;
@@ -1079,6 +1122,7 @@ export function Viewport3D({
         craft,
         stitchInst,
         punchInst,
+        hardwareInst,
         panelMeshDataMapRef.current,
         baseNormalsByPanel,
         manCenterZ,
@@ -1262,6 +1306,7 @@ export function Viewport3D({
         craft,
         stitchMeshRef.current,
         punchMeshRef.current,
+        hardwareMeshRef.current,
         panelMeshDataMapRef.current,
         baseNormalsByPanel,
         manCenterZ,

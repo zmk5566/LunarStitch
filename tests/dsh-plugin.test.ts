@@ -38,6 +38,7 @@ test('plugin-dsh loads directly into a Cordis/DSH host and registers VFS-backed 
   const toolsService = host.get('tools') as MockDshToolsService;
   const toolNames = toolsService.registered.map((t) => t.name).sort();
   assert.deepEqual(toolNames, [
+    'lunar_auto_optimize',
     'lunar_diagnose_fit',
     'lunar_evaluate_proposal',
     'lunar_grade_audit',
@@ -217,6 +218,21 @@ test('Cybernetic DSH loop: diagnose fit -> semantic param patch with What-If phy
   }
   const gradeFile = await runTool('lunar_vfs_read', { path: '/cybernetic/grade-audit.json' });
   assert.match(gradeFile.content, /female-l/);
+
+  // 5b. Autonomous Multi-Round Cybernetic Optimizer (`lunar_auto_optimize`) + DIS Decision Trace
+  const optRes = await runTool('lunar_auto_optimize', {
+    targetFitScore: 84,
+    maxRounds: 2,
+    maxFramesPerEval: 65,
+  });
+  assert.equal(optRes.optimization.schemaVersion, 'lunarstitch.auto-optimize/1');
+  assert.equal(optRes.optimization.improved, true);
+  assert.ok(optRes.optimization.finalFitScore > optRes.optimization.baselineFitScore + 5);
+  assert.ok(optRes.proposal && optRes.proposal.status === 'pending');
+  assert.equal(optRes.proposal.physicsEvaluation.metrics.penetratingVertices, 0);
+  const traceFile = await runTool('lunar_vfs_read', { path: '/cybernetic/decision-trace.json' });
+  assert.match(traceFile.content, /lunarstitch\.decision-trace\/1/);
+  assert.match(traceFile.content, /auto_optimize/);
 
   // 6. Leather parametric sweep via lunar_grade_audit (dual-domain proof!)
   const sleeveSource = await readFile(

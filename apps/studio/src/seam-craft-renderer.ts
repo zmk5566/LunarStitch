@@ -31,7 +31,7 @@ export interface BoundStitchInstance {
   /** Slant angle (radians) in tangent plane (e.g. +14 deg European slanted saddle stitch). */
   slantRad: number;
   colorHex: number;
-  kind: 'saddle' | 'topstitch' | 'plain' | 'dart';
+  kind: 'saddle' | 'topstitch' | 'plain' | 'dart' | 'hem' | 'backtack' | 'bartack';
 }
 
 export interface BoundPunchInstance {
@@ -43,11 +43,27 @@ export interface BoundPunchInstance {
   bothFaces: boolean;
 }
 
+export interface BoundHardwareInstance {
+  panelName: string;
+  point: BoundSurfacePoint;
+  tangentPt: BoundSurfacePoint;
+  radiusM: number;
+  heightM: number;
+  normalOffsetM: number;
+  bothFaces: boolean;
+  colorHex: number;
+  kind: 'rivet' | 'stud';
+}
+
 export interface PanelSeamCreaseProfile {
-  /** Per-vertex smooth proximity weight in [0, 1] (1 right at seam/dart edge, 0 beyond 14mm). */
+  /** Per-vertex smooth proximity weight in [0, 1] (1 right at seam/dart/crease edge). */
   weights: Float32Array;
   /** Per-vertex micro-AO multiplier in [0.78, 1.0] (RGB vertex color factor). */
   aoColors: Float32Array;
+  /** Per-vertex cumulative arc length (mm) along nearest craft line for L3 puckering/dimpling. */
+  arcLengthMm: Float32Array;
+  /** Per-vertex feature kind: 0 = stitched seam/dart, 1 = leather edge crease groove, 2 = apparel hem fold. */
+  featureKind: Uint8Array;
   /** Per-vertex 2D unit direction (dx, dy) toward nearest seam/dart edge, mapped onto 3D tangent frame. */
   dir2dX: Float32Array;
   dir2dY: Float32Array;
@@ -59,6 +75,10 @@ export interface PanelSeamCreaseProfile {
   refWeight1: Float32Array;
   refWeight2: Float32Array;
   creaseStrength: number;
+  isLeather: boolean;
+  isDenim: boolean;
+  puckerPitchMm: number;
+  puckerAmplitude: number;
 }
 
 export interface LeatherEdgeRimSpec {
@@ -82,9 +102,11 @@ export interface SeamBridgeSpec {
 export interface CompiledCraftVisuals {
   stitches: BoundStitchInstance[];
   punches: BoundPunchInstance[];
+  hardware: BoundHardwareInstance[];
   /** Total GPU instances needed for stitches (counting bothFaces as 2). */
   totalStitchInstances: number;
   totalPunchInstances: number;
+  totalHardwareInstances: number;
   creasesByPanel: Map<string, PanelSeamCreaseProfile>;
   leatherRims: LeatherEdgeRimSpec[];
   seamBridges: SeamBridgeSpec[];
@@ -293,7 +315,7 @@ function pointToSegment2D(
   ay: number,
   bx: number,
   by: number,
-): { distSq: number; cx: number; cy: number } {
+): { distSq: number; cx: number; cy: number; t: number; segLen: number } {
   const abx = bx - ax;
   const aby = by - ay;
   const lenSq = abx * abx + aby * aby;
@@ -302,22 +324,101 @@ function pointToSegment2D(
   else if (t > 1) t = 1;
   const cx = ax + abx * t;
   const cy = ay + aby * t;
-  return { distSq: (px - cx) * (px - cx) + (py - cy) * (py - cy), cx, cy };
+  return {
+    distSq: (px - cx) * (px - cx) + (py - cy) * (py - cy),
+    cx,
+    cy,
+    t,
+    segLen: Math.sqrt(lenSq),
+  };
+}
+
+interface TaggedCraftLine {
+  pts: Point2D[];
+  /** 0 = stitched seam/dart, 1 = leather hot edge-crease groove, 2 = apparel hem turn-up fold. */
+  kind: 0 | 1 | 2;
+  influenceMm: number;
+  aoStrength: number;
 }
 
 /**
- * Computes per-vertex seam/dart proximity, micro-AO vertex colors, and 2D-to-3D crease
- * normal tilt weights so seams & pressed darts exhibit crisp CLO3D-grade groove shading.
+ * Extracts open (unstitched) perimeter chains of an apparel panel (e.g. bottom hem, waistband,
+ * neckline, armhole) so L3 can render subtle pressed hem turn-up folds & finished hem topstitching.
+ */
+function extractOpenApparelBoundaryChains(
+  panel: CompiledPanel,
+  stitchedLines: Point2D[][],
+): Point2D[][] {
+  const poly = panel.sewOutline ?? panel.outline;
+  if (poly.length < 4) return [];
+
+  const isNearStitched = (mx: number, my: number): boolean => {
+    for (const line of stitchedLines) {
+      for (let i = 0; i + 1 < line.length; i += 1) {
+        const res = pointToSegment2D(mx, my, line[i].x, line[i].y, line[i + 1].x, line[i + 1].y);
+        if (res.distSq < 25) return true; // within 5mm of a sewn seam path
+      }
+    }
+    return false;
+  };
+
+  const chains: Point2D[][] = [];
+  let cur: Point2D[] = [];
+  for (let i = 0; i < poly.length; i += 1) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+    if (segLen < 1e-3) continue;
+    const mx = 0.5 * (a.x + b.x);
+    const my = 0.5 * (a.y + b.y);
+    if (!isNearStitched(mx, my)) {
+      if (cur.length === 0) cur.push(a);
+      cur.push(b);
+    } else if (cur.length >= 2) {
+      chains.push(cur);
+      cur = [];
+    } else {
+      cur = [];
+    }
+  }
+  if (cur.length >= 2) chains.push(cur);
+
+  // Merge wrap-around chain if first & last chains meet at vertex 0
+  if (chains.length >= 2) {
+    const first = chains[0];
+    const last = chains[chains.length - 1];
+    const endLast = last[last.length - 1];
+    if (Math.hypot(endLast.x - first[0].x, endLast.y - first[0].y) < 0.5) {
+      chains[0] = [...last.slice(0, -1), ...first];
+      chains.pop();
+    }
+  }
+
+  return chains.filter((c) => {
+    let len = 0;
+    for (let i = 1; i < c.length; i += 1) len += Math.hypot(c[i].x - c[i - 1].x, c[i].y - c[i - 1].y);
+    return len >= 40;
+  });
+}
+
+/**
+ * Computes per-vertex L2+L3 seam/dart/crease/hem proximity, micro-AO vertex colors,
+ * cumulative arc lengths for seam puckering & stitch-tension dimpling, and 2D->3D tangent basis.
  */
 function buildPanelCreaseProfile(
   pm: PanelMesh3D,
+  panel: CompiledPanel,
   seamPolylinesMm: Point2D[][],
+  openBoundaryChainsMm: Point2D[][],
   isLeather: boolean,
+  isDenim: boolean,
 ): PanelSeamCreaseProfile {
   const vCount = pm.positions.length / 3;
   const coords = pm.panelCoordsMm;
   const weights = new Float32Array(vCount);
   const aoColors = new Float32Array(vCount * 3);
+  const arcLengthMm = new Float32Array(vCount);
+  const featureKind = new Uint8Array(vCount);
   const dir2dX = new Float32Array(vCount);
   const dir2dY = new Float32Array(vCount);
   const refTriV0 = new Int32Array(vCount).fill(-1);
@@ -326,47 +427,86 @@ function buildPanelCreaseProfile(
   const refWeight1 = new Float32Array(vCount);
   const refWeight2 = new Float32Array(vCount);
 
-  // Collect all seam polylines + dart slit leg polylines in 2D mm
-  const allLines: Point2D[][] = [...seamPolylinesMm];
+  const seamInfluence = isLeather ? 9 : 12;
+  const seamAo = isLeather ? 0.13 : 0.09;
+  const allLines: TaggedCraftLine[] = [];
+
+  for (const pts of seamPolylinesMm) {
+    allLines.push({ pts, kind: 0, influenceMm: seamInfluence, aoStrength: seamAo });
+  }
   if (pm.dartSlits) {
     for (const slit of pm.dartSlits) {
       const makeLeg = (verts: number[]) =>
         [slit.apexVertex, ...verts]
           .filter((v) => v * 2 + 1 < coords.length)
           .map((v) => ({ x: coords[v * 2], y: coords[v * 2 + 1] }));
-      allLines.push(makeLeg(slit.leftLegVertices));
-      allLines.push(makeLeg(slit.rightLegVertices));
+      allLines.push({ pts: makeLeg(slit.leftLegVertices), kind: 0, influenceMm: 11, aoStrength: 0.09 });
+      allLines.push({ pts: makeLeg(slit.rightLegVertices), kind: 0, influenceMm: 11, aoStrength: 0.09 });
     }
   }
 
-  const influenceMm = isLeather ? 10 : 12;
-  const influenceSq = influenceMm * influenceMm;
-  const aoStrength = isLeather ? 0.14 : 0.09;
-  const creaseStrength = isLeather ? 0.22 : 0.18;
+  // L3 Leather Hand-Creased Edge Groove (French fileteuse line inset 2.3mm around entire cut perimeter!)
+  if (isLeather && panel.outline.length >= 3) {
+    const closedOutline = [...panel.outline, panel.outline[0]];
+    const edgeCrease = offsetPolylineInward(closedOutline, panel, 2.3);
+    allLines.push({ pts: edgeCrease, kind: 1, influenceMm: 3.4, aoStrength: 0.16 });
+  }
+
+  // L3 Apparel Pressed Hem / Opening Turn-Up Fold Line (inset 11mm along unstitched edges)
+  if (!isLeather && openBoundaryChainsMm.length > 0) {
+    for (const chain of openBoundaryChainsMm) {
+      const hemFold = offsetPolylineInward(chain, panel, 11.0);
+      allLines.push({ pts: hemFold, kind: 2, influenceMm: 7.5, aoStrength: 0.065 });
+    }
+  }
+
+  const creaseStrength = isLeather ? 0.23 : 0.18;
+  const puckerPitchMm = isLeather ? 3.85 : isDenim ? 24 : 17;
+  const puckerAmplitude = isLeather ? 0.095 : isDenim ? 0.055 : 0.088;
 
   for (let v = 0; v < vCount; v += 1) {
     const px = coords[v * 2] ?? 0;
     const py = coords[v * 2 + 1] ?? 0;
-    let bestDistSq = influenceSq;
+    let bestWeight = 0;
+    let bestAoDrop = 0;
     let nearX = px;
     let nearY = py;
+    let bestArcS = 0;
+    let bestKind: 0 | 1 | 2 = 0;
 
     for (const line of allLines) {
-      for (let i = 0; i + 1 < line.length; i += 1) {
-        const res = pointToSegment2D(px, py, line[i].x, line[i].y, line[i + 1].x, line[i + 1].y);
-        if (res.distSq < bestDistSq) {
-          bestDistSq = res.distSq;
-          nearX = res.cx;
-          nearY = res.cy;
+      const infSq = line.influenceMm * line.influenceMm;
+      let cumS = 0;
+      for (let i = 0; i + 1 < line.pts.length; i += 1) {
+        const res = pointToSegment2D(
+          px,
+          py,
+          line.pts[i].x,
+          line.pts[i].y,
+          line.pts[i + 1].x,
+          line.pts[i + 1].y,
+        );
+        if (res.distSq < infSq) {
+          const d = Math.sqrt(res.distSq);
+          const t = 1 - d / line.influenceMm;
+          const w = t * t;
+          if (w > bestWeight) {
+            bestWeight = w;
+            bestAoDrop = line.aoStrength * w;
+            nearX = res.cx;
+            nearY = res.cy;
+            bestArcS = cumS + res.t * res.segLen;
+            bestKind = line.kind;
+          }
         }
+        cumS += res.segLen;
       }
     }
 
-    if (bestDistSq < influenceSq) {
-      const d = Math.sqrt(bestDistSq);
-      const t = 1 - d / influenceMm;
-      const w = t * t;
-      weights[v] = w;
+    if (bestWeight > 1e-4) {
+      weights[v] = bestWeight;
+      arcLengthMm[v] = bestArcS;
+      featureKind[v] = bestKind;
       const dx = nearX - px;
       const dy = nearY - py;
       const dLen = Math.hypot(dx, dy);
@@ -374,11 +514,11 @@ function buildPanelCreaseProfile(
         dir2dX[v] = dx / dLen;
         dir2dY[v] = dy / dLen;
       }
-      // Micro-AO valley darkening right inside the seam/dart groove
-      const ao = 1 - aoStrength * w;
+      // Subtle warm burnished AO darkening in crease / groove / hem valley
+      const ao = 1 - bestAoDrop;
       aoColors[v * 3] = ao;
-      aoColors[v * 3 + 1] = ao * 0.992;
-      aoColors[v * 3 + 2] = ao * 0.985;
+      aoColors[v * 3 + 1] = ao * (bestKind === 1 ? 0.965 : 0.992);
+      aoColors[v * 3 + 2] = ao * (bestKind === 1 ? 0.935 : 0.985);
     } else {
       aoColors[v * 3] = 1;
       aoColors[v * 3 + 1] = 1;
@@ -407,7 +547,6 @@ function buildPanelCreaseProfile(
       let dx = dir2dX[v];
       let dy = dir2dY[v];
       if (dx === 0 && dy === 0) {
-        // Vertex sits directly on seam edge -> point away from triangle centroid (toward edge exterior)
         const cx = (x0 + coords[i1 * 2] + coords[i2 * 2]) / 3;
         const cy = (y0 + coords[i1 * 2 + 1] + coords[i2 * 2 + 1]) / 3;
         const ox = coords[v * 2] - cx;
@@ -427,6 +566,8 @@ function buildPanelCreaseProfile(
   return {
     weights,
     aoColors,
+    arcLengthMm,
+    featureKind,
     dir2dX,
     dir2dY,
     refTriV0,
@@ -435,6 +576,10 @@ function buildPanelCreaseProfile(
     refWeight1,
     refWeight2,
     creaseStrength,
+    isLeather,
+    isDenim,
+    puckerPitchMm,
+    puckerAmplitude,
   };
 }
 
@@ -478,6 +623,7 @@ export function compileCraftVisuals(
 ): CompiledCraftVisuals {
   const stitches: BoundStitchInstance[] = [];
   const punches: BoundPunchInstance[] = [];
+  const hardware: BoundHardwareInstance[] = [];
   const creasesByPanel = new Map<string, PanelSeamCreaseProfile>();
   const leatherRims: LeatherEdgeRimSpec[] = [];
   const seamBridges: SeamBridgeSpec[] = [];
@@ -486,8 +632,10 @@ export function compileCraftVisuals(
     return {
       stitches,
       punches,
+      hardware,
       totalStitchInstances: 0,
       totalPunchInstances: 0,
+      totalHardwareInstances: 0,
       creasesByPanel,
       leatherRims,
       seamBridges,
@@ -497,6 +645,17 @@ export function compileCraftVisuals(
   const meshByPanel = new Map(panelMeshes.map((m) => [m.panelName, m]));
   const seamLinesByPanel = new Map<string, Point2D[][]>();
   for (const pm of panelMeshes) seamLinesByPanel.set(pm.panelName, []);
+  const hardwareDedup = new Set<string>();
+  const pushUniqueHardware = (
+    panelName: string,
+    pt2d: Point2D,
+    item: BoundHardwareInstance,
+  ) => {
+    const key = `${panelName}:${Math.round(pt2d.x / 10)}:${Math.round(pt2d.y / 10)}`;
+    if (hardwareDedup.has(key)) return;
+    hardwareDedup.add(key);
+    hardware.push(item);
+  };
 
   // 1. Compile all IR seams into barycentric-bound 3D stitches (and pricking punches for leather)
   for (const seam of Object.values(ir.seams)) {
@@ -577,6 +736,111 @@ export function compileCraftVisuals(
             colorHex: threadHex,
             kind: isLeather ? 'saddle' : isDenim || seam.type === 'french' ? 'topstitch' : 'plain',
           });
+
+          // L4 Authentic Leather Saddle-Stitch Backtack Reinforcement (first 2 & last 2 stitches double-locked!)
+          if (
+            isLeather &&
+            boundPts.length >= 6 &&
+            (k <= 1 || k >= boundPts.length - 3)
+          ) {
+            stitches.push({
+              panelName: panel.name,
+              start: a,
+              end: b,
+              radiusM: radiusM * 1.18,
+              normalOffsetM: normalOffsetM + radiusM * 0.24,
+              bothFaces: true,
+              slantRad: slantRad * 0.7,
+              colorHex: threadHex,
+              kind: 'backtack',
+            });
+          }
+        }
+
+        // L4 Craft Hardware & Stress-Point Reinforcements (driven strictly by material family + seam ends)
+        if (rowOffMm === rowOffsetsMm[0] && samples.length >= 4) {
+          const isLapSeam = seam.construction === 'lap';
+          // Structural brass dome rivets on leather lap tabs (e.g. tote handle anchors) & open-mouth ends
+          if (isLeather && isLapSeam) {
+            const midIdx = Math.floor(samples.length / 2);
+            const bp = boundPts[midIdx];
+            const tp = boundPts[Math.min(boundPts.length - 1, midIdx + 1)];
+            if (bp && tp) {
+              pushUniqueHardware(panel.name, samples[midIdx], {
+                panelName: panel.name,
+                point: bp,
+                tangentPt: tp,
+                radiusM: 0.0042,
+                heightM: 0.0022,
+                normalOffsetM: halfThickM + 0.00015,
+                bothFaces: true,
+                colorHex: 0xc89a52, // brushed antique brass
+                kind: 'rivet',
+              });
+            }
+          }
+
+          // Iconic antique-copper denim rivets + dense golden bar-tack reinforcement at upper stress corners!
+          if (isDenim && path === pathA) {
+            // Pick upper endpoint (highest Y in 2D pattern coords -> waistband side-seam stress corner!)
+            const startY = samples[0].y;
+            const endY = samples[samples.length - 1].y;
+            const topIsStart = startY >= endY;
+            const topSampleIdx = topIsStart ? 1 : samples.length - 2;
+            const topNextIdx = topIsStart ? 2 : samples.length - 3;
+            const insetTop = offsetPolylineInward(
+              [samples[topSampleIdx], samples[topNextIdx]],
+              panel,
+              5.5,
+            );
+            const rPt = bindPoint2DToMesh(pm, insetTop[0].x, insetTop[0].y);
+            const rTan = bindPoint2DToMesh(pm, insetTop[1].x, insetTop[1].y);
+            if (rPt && rTan) {
+              pushUniqueHardware(panel.name, insetTop[0], {
+                panelName: panel.name,
+                point: rPt,
+                tangentPt: rTan,
+                radiusM: 0.0046,
+                heightM: 0.0024,
+                normalOffsetM: 0.00045,
+                bothFaces: false,
+                colorHex: 0xb86f42, // antique copper denim rivet
+                kind: 'rivet',
+              });
+            }
+
+            // Dense golden bar-tack (5 tight reinforcing stitches just below the upper seam corner)
+            const btBase = samples[topIsStart ? 0 : samples.length - 1];
+            const btDirPt = samples[topIsStart ? 1 : samples.length - 2];
+            const tdx = btDirPt.x - btBase.x;
+            const tdy = btDirPt.y - btBase.y;
+            const tLen = Math.hypot(tdx, tdy) || 1;
+            const ux = tdx / tLen;
+            const uy = tdy / tLen;
+            // Perpendicular across seam
+            const px = -uy;
+            const py = ux;
+            for (let b = 0; b < 5; b += 1) {
+              const along = 2.0 + b * 1.1;
+              const cx = btBase.x + ux * along;
+              const cy = btBase.y + uy * along;
+              const bStart = bindPoint2DToMesh(pm, cx - px * 2.0, cy - py * 2.0);
+              const bEnd = bindPoint2DToMesh(pm, cx + px * 2.0, cy + py * 2.0);
+              if (bStart && bEnd) {
+                stitches.push({
+                  panelName: panel.name,
+                  start: bStart,
+                  end: bEnd,
+                  radiusM: radiusM * 1.12,
+                  normalOffsetM: normalOffsetM + 0.00018,
+                  bothFaces: false,
+                  slantRad: 0,
+                  colorHex: threadHex,
+                  kind: 'bartack',
+                });
+              }
+            }
+          }
         }
 
         // Leather French pricking-iron punch holes at each stitch puncture
@@ -694,17 +958,61 @@ export function compileCraftVisuals(
     }
   }
 
-  // 3. Build Layer 2 seam crease normal + micro-AO profiles & burnished leather edge rims
+  // 3. Build Layer 2+3 seam crease / puckering / leather edge-groove / apparel hem folds & rims
   for (const pm of panelMeshes) {
     const panel = ir.panels[pm.panelName];
     if (!panel) continue;
     const mat = ir.materials[panel.material];
     const appearance = resolvePanelAppearance(ir, panel.name);
     const isLeather = (mat?.profileRef ?? '').startsWith('leather.') || (mat?.thickness ?? 0) >= 1.1;
+    const isDenim =
+      !isLeather &&
+      ((mat?.profileRef ?? '').includes('denim') ||
+        (mat?.name ?? '').toLowerCase().includes('denim'));
 
     const lines = seamLinesByPanel.get(pm.panelName) ?? [];
-    if (lines.length > 0 || (pm.dartSlits && pm.dartSlits.length > 0)) {
-      creasesByPanel.set(pm.panelName, buildPanelCreaseProfile(pm, lines, isLeather));
+    const openChains = !isLeather ? extractOpenApparelBoundaryChains(panel, lines) : [];
+
+    // L3 Finished Apparel Hem & Opening Topstitching (inset 9.5mm along open hem/waist/neck chains)
+    if (!isLeather && openChains.length > 0) {
+      const hemThreadHex = isDenim
+        ? 0xd9963c
+        : pickCraftThreadColorHex(
+            { name: 'hem', type: 'plain', pathA: '', pathB: '', construction: 'seam', craftDomain: 'apparel', plan: {} } as CompiledSeam,
+            appearance.baseColorFactor,
+            false,
+            false,
+          );
+      const hemRadiusM = isDenim ? 0.00052 : 0.00036;
+      for (const chain of openChains) {
+        const insetHem = offsetPolylineInward(chain, panel, 9.5);
+        const samples = resamplePolylineMm(insetHem, isDenim ? 4.0 : 3.6, 5.0);
+        if (samples.length < 3) continue;
+        const boundPts = samples.map((pt) => bindPoint2DToMesh(pm, pt.x, pt.y));
+        for (let k = 0; k < boundPts.length - 1; k += 1) {
+          const a = boundPts[k];
+          const b = boundPts[k + 1];
+          if (!a || !b) continue;
+          stitches.push({
+            panelName: panel.name,
+            start: a,
+            end: b,
+            radiusM: hemRadiusM,
+            normalOffsetM: 0.00032,
+            bothFaces: false,
+            slantRad: 0,
+            colorHex: hemThreadHex,
+            kind: 'hem',
+          });
+        }
+      }
+    }
+
+    if (lines.length > 0 || openChains.length > 0 || isLeather || (pm.dartSlits && pm.dartSlits.length > 0)) {
+      creasesByPanel.set(
+        pm.panelName,
+        buildPanelCreaseProfile(pm, panel, lines, openChains, isLeather, isDenim),
+      );
     }
 
     if (isLeather && pm.indices.length > 0) {
@@ -722,12 +1030,16 @@ export function compileCraftVisuals(
   for (const s of stitches) totalStitchInstances += s.bothFaces ? 2 : 1;
   let totalPunchInstances = 0;
   for (const p of punches) totalPunchInstances += p.bothFaces ? 2 : 1;
+  let totalHardwareInstances = 0;
+  for (const h of hardware) totalHardwareInstances += h.bothFaces ? 2 : 1;
 
   return {
     stitches,
     punches,
+    hardware,
     totalStitchInstances,
     totalPunchInstances,
+    totalHardwareInstances,
     creasesByPanel,
     leatherRims,
     seamBridges,
@@ -937,8 +1249,8 @@ export function updateSeamBridgeGeometry(
 }
 
 /**
- * Applies Layer 2 seam/dart crease normal perturbation directly onto `normals` in-place
- * (zero heap allocations, runs at 60fps alongside live AVBD simulation).
+ * Applies Layer 2+3 seam/dart crease, leather hand-creased edge groove, apparel hem turn-up fold,
+ * AND periodic seam puckering / stitch-tension dimpling directly onto `normals` in-place at 60fps.
  */
 export function applySeamCreaseNormals(
   positions: number[] | Float32Array,
@@ -947,7 +1259,11 @@ export function applySeamCreaseNormals(
 ): void {
   if (!profile) return;
   const vCount = profile.weights.length;
-  const strength = profile.creaseStrength;
+  const baseStrength = profile.creaseStrength;
+  const twoPiOverPitch = (Math.PI * 2) / Math.max(1, profile.puckerPitchMm);
+  const puckerAmp = profile.puckerAmplitude;
+  const isLeather = profile.isLeather;
+
   for (let v = 0; v < vCount; v += 1) {
     const w = profile.weights[v];
     if (w <= 1e-4) continue;
@@ -958,7 +1274,7 @@ export function applySeamCreaseNormals(
     const rw1 = profile.refWeight1[v];
     const rw2 = profile.refWeight2[v];
 
-    // Map 2D crease direction into current deformed 3D triangle tangent vector
+    // Map 2D perpendicular crease direction into current deformed 3D triangle tangent vector
     const e1x = positions[i1 * 3] - positions[i0 * 3];
     const e1y = positions[i1 * 3 + 1] - positions[i0 * 3 + 1];
     const e1z = positions[i1 * 3 + 2] - positions[i0 * 3 + 2];
@@ -976,10 +1292,38 @@ export function applySeamCreaseNormals(
     tz /= tLen;
 
     const v3 = v * 3;
-    const tilt = strength * w;
-    const nx = normals[v3] + tx * tilt;
-    const ny = normals[v3 + 1] + ty * tilt;
-    const nz = normals[v3 + 2] + tz * tilt;
+    const onx = normals[v3];
+    const ony = normals[v3 + 1];
+    const onz = normals[v3 + 2];
+    const kind = profile.featureKind[v];
+    const kindScale = kind === 1 ? 1.25 : kind === 2 ? 0.68 : 1.0;
+
+    let tilt = baseStrength * kindScale * w;
+    let alongTilt = 0;
+
+    // L3 Seam Puckering (apparel waves along seam tangent) vs Leather Stitch-Tension Dimpling
+    if (kind === 0) {
+      const phase = profile.arcLengthMm[v] * twoPiOverPitch;
+      if (isLeather) {
+        tilt += puckerAmp * (0.5 + 0.5 * Math.cos(phase)) * w;
+      } else {
+        alongTilt = puckerAmp * Math.sin(phase) * w * (1 - 0.35 * w);
+      }
+    }
+
+    // Along-seam tangent = normalize(normal x perpDir)
+    let nx = onx + tx * tilt;
+    let ny = ony + ty * tilt;
+    let nz = onz + tz * tilt;
+    if (alongTilt !== 0) {
+      const ax = ony * tz - onz * ty;
+      const ay = onz * tx - onx * tz;
+      const az = onx * ty - ony * tx;
+      nx += ax * alongTilt;
+      ny += ay * alongTilt;
+      nz += az * alongTilt;
+    }
+
     const nLen = Math.hypot(nx, ny, nz) || 1;
     normals[v3] = nx / nLen;
     normals[v3 + 1] = ny / nLen;
@@ -989,39 +1333,40 @@ export function applySeamCreaseNormals(
 
 /**
  * Builds a custom arched 3D thread stitch capsule spanning Z in [-0.5, +0.5],
- * arching smoothly above +Y at midpoint and dipping into the needle holes at both ends.
- * Normalized to length = 1 along Z and radius = 1 in XY.
+ * arching smoothly above +Y at midpoint and dipping into the needle holes at both ends,
+ * with cylindrical (u, v) UVs for L4 3-ply twisted/waxed thread micro-shading!
  */
 export function createArchedStitchGeometry(): THREE.BufferGeometry {
-  const segsAlong = 5;
-  const radialSegs = 6;
+  const segsAlong = 6;
+  const radialSegs = 8;
   const positions: number[] = [];
   const normals: number[] = [];
+  const uvs: number[] = [];
   const indices: number[] = [];
 
   for (let i = 0; i <= segsAlong; i += 1) {
     const t = i / segsAlong; // 0..1
     const z = t - 0.5;
-    // Smooth parabolic arch: dips -0.45 into puncture holes at ends, crowns +0.65 above fabric at midpoint
     const archY = Math.sin(t * Math.PI) * 1.1 - 0.45;
-    // Slight pinch at entry/exit needle holes
     const rScale = 0.68 + 0.32 * Math.sin(t * Math.PI);
-    for (let j = 0; j < radialSegs; j += 1) {
-      const ang = (j / radialSegs) * Math.PI * 2;
+    for (let j = 0; j <= radialSegs; j += 1) {
+      const u = j / radialSegs;
+      const ang = u * Math.PI * 2;
       const cx = Math.cos(ang);
       const cy = Math.sin(ang);
       positions.push(cx * rScale, archY + cy * rScale, z);
       normals.push(cx, cy, 0);
+      uvs.push(u, t);
     }
   }
 
+  const stride = radialSegs + 1;
   for (let i = 0; i < segsAlong; i += 1) {
     for (let j = 0; j < radialSegs; j += 1) {
-      const jNext = (j + 1) % radialSegs;
-      const a = i * radialSegs + j;
-      const b = i * radialSegs + jNext;
-      const c = (i + 1) * radialSegs + j;
-      const d = (i + 1) * radialSegs + jNext;
+      const a = i * stride + j;
+      const b = a + 1;
+      const c = (i + 1) * stride + j;
+      const d = c + 1;
       indices.push(a, b, d, a, d, c);
     }
   }
@@ -1029,7 +1374,95 @@ export function createArchedStitchGeometry(): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * L4 Procedural 3-ply twisted/waxed thread normal & roughness maps for macro stitch realism.
+ */
+export function createTwistedThreadTextures(): {
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} | null {
+  if (typeof document === 'undefined') return null;
+  const size = 128;
+  const nCanvas = document.createElement('canvas');
+  nCanvas.width = size;
+  nCanvas.height = size;
+  const nCtx = nCanvas.getContext('2d');
+  const rCanvas = document.createElement('canvas');
+  rCanvas.width = size;
+  rCanvas.height = size;
+  const rCtx = rCanvas.getContext('2d');
+  if (!nCtx || !rCtx) return null;
+
+  const nImg = nCtx.createImageData(size, size);
+  const rImg = rCtx.createImageData(size, size);
+  const twoPi = Math.PI * 2;
+
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      // 3-ply helical twist + fine filament micro-striations
+      const phase = twoPi * (3 * u + 4.5 * v);
+      const micro = twoPi * (15 * u + 22.5 * v);
+      const dHdu = 3 * Math.cos(phase) * 0.42 + 0.08 * Math.cos(micro);
+      const dHdv = 4.5 * Math.cos(phase) * 0.42 + 0.12 * Math.cos(micro);
+      const nx = -dHdu;
+      const ny = -dHdv;
+      const nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      const idx = (y * size + x) * 4;
+      nImg.data[idx] = Math.round(((nx / len) * 0.5 + 0.5) * 255);
+      nImg.data[idx + 1] = Math.round(((ny / len) * 0.5 + 0.5) * 255);
+      nImg.data[idx + 2] = Math.round(((nz / len) * 0.5 + 0.5) * 255);
+      nImg.data[idx + 3] = 255;
+
+      // Grooves between plies are matte/darker; ply crowns catch waxy sheen
+      const crown = 0.5 + 0.5 * Math.sin(phase);
+      const roughByte = Math.round((0.76 - 0.34 * crown) * 255);
+      rImg.data[idx] = roughByte;
+      rImg.data[idx + 1] = roughByte;
+      rImg.data[idx + 2] = roughByte;
+      rImg.data[idx + 3] = 255;
+    }
+  }
+  nCtx.putImageData(nImg, 0, 0);
+  rCtx.putImageData(rImg, 0, 0);
+
+  const normalMap = new THREE.CanvasTexture(nCanvas);
+  normalMap.wrapS = THREE.RepeatWrapping;
+  normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.needsUpdate = true;
+
+  const roughnessMap = new THREE.CanvasTexture(rCanvas);
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.needsUpdate = true;
+
+  return { normalMap, roughnessMap };
+}
+
+/**
+ * L4 Authentic 2-part craft rivet geometry (flat outer burr washer + bevelled dome cap + center dimple).
+ * Normalized to outer radius = 1 in XZ and height = 1 along +Y.
+ */
+export function createCraftRivetGeometry(): THREE.BufferGeometry {
+  const profile = [
+    new THREE.Vector2(0.0, 0.72),
+    new THREE.Vector2(0.14, 0.68),
+    new THREE.Vector2(0.28, 0.88),
+    new THREE.Vector2(0.56, 0.82),
+    new THREE.Vector2(0.64, 0.36),
+    new THREE.Vector2(0.96, 0.24),
+    new THREE.Vector2(1.0, 0.08),
+    new THREE.Vector2(0.96, 0.0),
+  ];
+  const geo = new THREE.LatheGeometry(profile, 18);
   geo.computeVertexNormals();
   return geo;
 }
@@ -1194,6 +1627,7 @@ export function updateCraftInstancedMeshes(
   craft: CompiledCraftVisuals,
   stitchInstMesh: THREE.InstancedMesh | null,
   punchInstMesh: THREE.InstancedMesh | null,
+  hardwareInstMesh: THREE.InstancedMesh | null,
   panelMeshesByName: Map<string, PanelMesh3D>,
   normalsByPanel: Map<string, Float32Array>,
   mannequinCenterZ: number | null,
@@ -1353,5 +1787,65 @@ export function updateCraftInstancedMeshes(
       if (p.bothFaces) writePunch(-1);
     }
     punchInstMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  if (hardwareInstMesh && craft.totalHardwareInstances > 0) {
+    let idx = 0;
+    const _n0 = new THREE.Vector3();
+    const _n1 = new THREE.Vector3();
+
+    for (let hIdx = 0; hIdx < craft.hardware.length; hIdx += 1) {
+      const hw = craft.hardware[hIdx];
+      const pm = panelMeshesByName.get(hw.panelName);
+      const norms = normalsByPanel.get(hw.panelName);
+      if (!pm || !norms) continue;
+
+      evalBoundPoint(hw.point, pm.positions, norms, _p0, _n0);
+      evalBoundPoint(hw.tangentPt, pm.positions, norms, _p1, _n1);
+      if (!hw.bothFaces && mannequinCenterZ !== null) {
+        if (_n0.x * _p0.x + _n0.z * (_p0.z - mannequinCenterZ) < 0) _n0.negate();
+      }
+      _dir.copy(_p1).sub(_p0);
+      if (_dir.lengthSq() < 1e-10) _dir.set(1, 0, 0);
+      else _dir.normalize();
+      _dir.addScaledVector(_n0, -_dir.dot(_n0)).normalize();
+      _side.crossVectors(_n0, _dir).normalize();
+
+      const writeHardware = (faceSign: number) => {
+        const fnX = _n0.x * faceSign;
+        const fnY = _n0.y * faceSign;
+        const fnZ = _n0.z * faceSign;
+        _basis.set(
+          _side.x * faceSign, fnX, _dir.x, 0,
+          _side.y * faceSign, fnY, _dir.y, 0,
+          _side.z * faceSign, fnZ, _dir.z, 0,
+          0, 0, 0, 1,
+        );
+        _quat.setFromRotationMatrix(_basis);
+        _scale.set(hw.radiusM, hw.heightM, hw.radiusM);
+        _mat.compose(
+          _mid.set(
+            _p0.x + fnX * hw.normalOffsetM,
+            _p0.y + fnY * hw.normalOffsetM,
+            _p0.z + fnZ * hw.normalOffsetM,
+          ),
+          _quat,
+          _scale,
+        );
+        hardwareInstMesh.setMatrixAt(idx, _mat);
+        if (writeColors) {
+          _color.setHex(hw.colorHex);
+          hardwareInstMesh.setColorAt(idx, _color);
+        }
+        idx += 1;
+      };
+
+      writeHardware(1);
+      if (hw.bothFaces) writeHardware(-1);
+    }
+    hardwareInstMesh.instanceMatrix.needsUpdate = true;
+    if (writeColors && hardwareInstMesh.instanceColor) {
+      hardwareInstMesh.instanceColor.needsUpdate = true;
+    }
   }
 }
