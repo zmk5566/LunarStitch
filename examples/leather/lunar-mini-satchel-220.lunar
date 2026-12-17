@@ -1,0 +1,358 @@
+lunarstitch 0.1;
+
+// A compact crossbody satchel with an independently cut flap facing. The named
+// product dimensions are the finished exterior envelope; cut sizes explicitly
+// add the turned-seam margin.
+project "Lunar Mini Satchel 220" {
+  units mm;
+
+  // Interactive simulation quality is independent of the authoritative CUT,
+  // STITCH, and PUNCH geometry exported for fabrication.
+  simulation interactive {
+    physics_spacing = 40mm;
+    execution = worker;
+    render_subdivisions = 2;
+  }
+
+  param finished_width = 220mm;
+  param finished_height = 150mm;
+  param finished_depth = 40mm;
+  param seam_allowance = 6mm;
+  param face_cut_width = finished_width + 2 * seam_allowance;
+  // The top stays open, so the face needs one bottom allowance rather than two.
+  param face_cut_height = finished_height + seam_allowance;
+  param gusset_cut_width = finished_depth + 2 * seam_allowance;
+  param cut_corner_radius = 18mm;
+  param seam_corner_radius = cut_corner_radius - seam_allowance;
+  param seam_box_width = face_cut_width - 2 * seam_allowance;
+  param seam_box_height = face_cut_height - 2 * seam_allowance;
+  // inset_open_perimeter currently emits twelve chords per quarter arc.
+  param arc_pair_chord_factor = 3.139350203;
+  param body_seam_length = 2 * (seam_box_height - seam_corner_radius) + seam_box_width - 2 * seam_corner_radius + arc_pair_chord_factor * seam_corner_radius;
+  param gusset_end_allowance = 6mm;
+  param gusset_cut_length = body_seam_length + 2 * gusset_end_allowance;
+
+  // The independent flap has a subtle 4 mm overhang on each finished side.
+  // Its double-row lap hinge is explicit; a future fold resource can replace
+  // this with an integrated back/top/flap panel.
+  param flap_width = finished_width + 8mm;
+  // The finished flap still drops to about 10 mm above the body bottom. An
+  // explicit 8 mm top-turn allowance supplies the extra material needed to
+  // travel outside the thick 40 mm body instead of stretching a 40 mm strip
+  // across a 44.4 mm midsurface route. Only the two physical tip corners use
+  // the larger arc; because flap material y increases away from the hinge,
+  // that is top_radius in the fabrication coordinate system.
+  param flap_top_turn_allowance = 8mm;
+  param flap_height = 218mm;
+  param flap_hinge_corner_radius = 14mm;
+  param flap_tip_corner_radius = 32mm;
+  param flap_hinge_lower_y = 6mm;
+  param flap_hinge_upper_y = 18mm;
+  param back_hinge_lower_y = face_cut_height - 24mm;
+  param back_hinge_upper_y = face_cut_height - 12mm;
+  param flap_back_fold_y = flap_hinge_upper_y + finished_height - (back_hinge_upper_y - seam_allowance);
+  param flap_front_fold_y = flap_back_fold_y + finished_depth + flap_top_turn_allowance;
+  param flap_facing_stitch_inset = 4mm;
+  // The independent facing stops short of the sharp top turn. Starting it at
+  // the crease would make two finite-thickness layers occupy the same wedge.
+  param flap_facing_fold_setback = flap_facing_stitch_inset;
+  param flap_facing_height = flap_height - flap_front_fold_y - flap_facing_fold_setback;
+  param closure_drop = 55mm;
+  param front_closure_y = face_cut_height - closure_drop;
+  // Keep the outer mark registered to the same front-body point when the
+  // top-turn allowance moves the front fold in material space.
+  param flap_closure_y = flap_front_fold_y + finished_height - (front_closure_y - seam_allowance);
+  param closure_half_spacing = 55mm;
+  param closure_mark_length = 36mm;
+
+  param strap_length = 1100mm;
+  param strap_width = 25mm;
+  param strap_stitch_margin = 4mm;
+  param strap_outer_row = 6mm;
+  param strap_inner_row = 26mm;
+  // The upper-back attachment is 6 mm higher than the side attachment, so
+  // the geometric apex sits 3 mm beyond the material midpoint.
+  param strap_support_station = strap_length / 2 + seam_allowance / 2;
+  // Keep the complete direct-sewn strap patch below the rear flap cut edge,
+  // rather than measuring only from the hinge stitch row. The flap's rear
+  // cut edge maps onto the back at
+  // (back_hinge_upper_y - flap_hinge_upper_y). An explicit 8 mm material-space
+  // gap keeps the 20 mm dogleg cage from starting inside the flap corner.
+  param strap_flap_edge_clearance = 8mm;
+  param flap_rear_cut_edge_on_back_y = back_hinge_upper_y - flap_hinge_upper_y;
+  param anchor_upper_station = face_cut_height - flap_rear_cut_edge_on_back_y + strap_flap_edge_clearance;
+  // Preserve the authored 20 mm row spacing and downward terminal tail.
+  param anchor_lower_station = anchor_upper_station + strap_inner_row - strap_outer_row;
+  param anchor_stitch_span = strap_width - 2 * strap_stitch_margin;
+
+  param panel_gap = 20mm;
+  param cutting_gap = 4mm;
+
+  part body_shell {
+    label = "Turned U-gusset body shell";
+    role = structure;
+  }
+
+  part flap_closure {
+    label = "Outer flap, independent facing, and closure reference";
+    role = closure;
+  }
+
+  part shoulder_system {
+    label = "Asymmetric shoulder load path";
+    role = load_path;
+  }
+
+  // The body has no full lining, foam, or interlining. The flap facing is a
+  // separate cut panel using this same default leather and remains individually
+  // material-overridable. The 6 mm curved body allowances still need skiving.
+  material body_leather {
+    profile = medium;
+    thickness = 1.3mm;
+    areal_density = 1.12kg/m2;
+    working_strain_x = 1.5%;
+    working_strain_y = 2.0%;
+    shear = 8%;
+    bend = 0.55;
+    friction = 0.56;
+    temper = medium;
+    base_color = "#55382D";
+    roughness = 84%;
+    clearcoat = 3%;
+    surface = "polyhaven.brown-leather@1";
+    texture_scale = 320mm;
+    normal_strength = 84%;
+  }
+
+  material strap_leather {
+    profile = medium;
+    thickness = 1.8mm;
+    areal_density = 1.48kg/m2;
+    working_strain_x = 1.5%;
+    working_strain_y = 2.0%;
+    shear = 6%;
+    bend = 0.68;
+    friction = 0.58;
+    temper = medium;
+    base_color = "#38251F";
+    roughness = 87%;
+    clearcoat = 2%;
+    surface = "polyhaven.brown-leather@1";
+    texture_scale = 320mm;
+    normal_strength = 82%;
+  }
+
+  thread waxed_poly_06 {
+    diameter = 0.6mm;
+    tail_each = 70mm;
+  }
+
+  hole round_150 {
+    shape = round;
+    width = 1.5mm;
+    height = 1.5mm;
+    angle = 0deg;
+    operation = punch;
+    teeth = 5;
+  }
+
+  panel front {
+    shape = rounded_rect;
+    material = body_leather;
+    part = body_shell;
+    layer = exterior_face;
+    width = face_cut_width;
+    height = face_cut_height;
+    radius = cut_corner_radius;
+    origin_x = 0mm;
+    origin_y = 0mm;
+  }
+
+  panel back {
+    shape = rounded_rect;
+    material = body_leather;
+    part = body_shell;
+    layer = exterior_face;
+    width = face_cut_width;
+    height = face_cut_height;
+    radius = cut_corner_radius;
+    origin_x = face_cut_width + panel_gap;
+    origin_y = 0mm;
+  }
+
+  // One strip forms the left side, bottom, and right side. Its two straight
+  // stitch rails are paired to the rounded open perimeters of front and back.
+  panel u_gusset {
+    shape = rounded_rect;
+    material = body_leather;
+    part = body_shell;
+    layer = side_bottom_gusset;
+    width = gusset_cut_length;
+    height = gusset_cut_width;
+    radius = 6mm;
+    origin_x = 2 * (face_cut_width + panel_gap);
+    origin_y = 0mm;
+  }
+
+  panel flap {
+    shape = rounded_rect;
+    material = body_leather;
+    part = flap_closure;
+    layer = exterior_flap;
+    width = flap_width;
+    height = flap_height;
+    radius = flap_hinge_corner_radius;
+    top_radius = flap_tip_corner_radius;
+    origin_x = 0mm;
+    origin_y = face_cut_height + panel_gap;
+  }
+
+  // This square-at-the-fold facing covers only the front-dropping portion of
+  // the closed flap. It is a real sixth cut panel, not render-only thickness.
+  panel flap_facing {
+    shape = rounded_rect;
+    material = body_leather;
+    part = flap_closure;
+    layer = interior_flap;
+    width = flap_width;
+    height = flap_facing_height;
+    radius = 0mm;
+    top_radius = flap_tip_corner_radius;
+    origin_x = flap_width + panel_gap;
+    origin_y = face_cut_height + panel_gap;
+  }
+
+  panel strap {
+    shape = rounded_rect;
+    material = strap_leather;
+    part = shoulder_system;
+    layer = load_path;
+    width = strap_length;
+    height = strap_width;
+    radius = 8mm;
+    origin_x = 0mm;
+    origin_y = face_cut_height + panel_gap + flap_height + panel_gap;
+  }
+
+  layout body_cut {
+    material = body_leather;
+    gap = cutting_gap;
+    rotation = fixed;
+  }
+
+  layout strap_cut {
+    material = strap_leather;
+    gap = cutting_gap;
+    rotation = fixed;
+  }
+
+  // The two body seams are sewn exterior-to-exterior, then the shell is turned
+  // through its full 220 x 40 mm top opening. Both allowances stay inside and
+  // are laid toward the continuous gusset (path B).
+  path front_open_perimeter {
+    kind = inset_open_perimeter;
+    panel = front;
+    inset = seam_allowance;
+  }
+
+  path back_open_perimeter {
+    kind = inset_open_perimeter;
+    panel = back;
+    inset = seam_allowance;
+  }
+
+  path gusset_front_rail {
+    kind = line;
+    panel = u_gusset;
+    start_x = gusset_end_allowance;
+    start_y = seam_allowance + finished_depth;
+    end_x = gusset_end_allowance + body_seam_length;
+    end_y = seam_allowance + finished_depth;
+  }
+
+  path gusset_back_rail {
+    kind = line;
+    panel = u_gusset;
+    start_x = gusset_end_allowance;
+    start_y = seam_allowance;
+    end_x = gusset_end_allowance + body_seam_length;
+    end_y = seam_allowance;
+  }
+
+  // A double-row hinge reduces peel at the independent flap attachment.
+  path flap_hinge_lower { kind = line; panel = flap; start_x = 20mm; start_y = flap_hinge_lower_y; end_x = flap_width - 20mm; end_y = flap_hinge_lower_y; }
+  path flap_hinge_upper { kind = line; panel = flap; start_x = 20mm; start_y = flap_hinge_upper_y; end_x = flap_width - 20mm; end_y = flap_hinge_upper_y; }
+  path back_hinge_lower { kind = line; panel = back; start_x = 22mm; start_y = back_hinge_lower_y; end_x = face_cut_width - 22mm; end_y = back_hinge_lower_y; }
+  path back_hinge_upper { kind = line; panel = back; start_x = 22mm; start_y = back_hinge_upper_y; end_x = face_cut_width - 22mm; end_y = back_hinge_upper_y; }
+
+  // A U-shaped edge row follows both enlarged tip arcs; a separate row closes
+  // the facing at the front fold. `open_side = min_y` keeps the U open toward
+  // the fold instead of toward the rounded tip.
+  path flap_facing_outer_perimeter {
+    kind = inset_open_perimeter;
+    panel = flap;
+    inset = flap_facing_stitch_inset;
+    region_min_y = flap_front_fold_y + flap_facing_fold_setback;
+    open_side = min_y;
+  }
+  path flap_facing_inner_perimeter {
+    kind = inset_open_perimeter;
+    panel = flap_facing;
+    inset = flap_facing_stitch_inset;
+    open_side = min_y;
+  }
+  path flap_facing_outer_fold { kind = line; panel = flap; start_x = flap_facing_stitch_inset; start_y = flap_front_fold_y + flap_facing_fold_setback + flap_facing_stitch_inset; end_x = flap_width - flap_facing_stitch_inset; end_y = flap_front_fold_y + flap_facing_fold_setback + flap_facing_stitch_inset; }
+  path flap_facing_inner_fold { kind = line; panel = flap_facing; start_x = flap_facing_stitch_inset; start_y = flap_facing_stitch_inset; end_x = flap_width - flap_facing_stitch_inset; end_y = flap_facing_stitch_inset; }
+
+  // The strap is deliberately diagonal: one end lands on the right-side end
+  // of the U-gusset; the other lands on the upper-left back below the flap.
+  // Two transverse rows at each end resist rotation better than one row.
+  path strap_side_outer { kind = line; panel = strap; start_x = strap_outer_row; start_y = strap_stitch_margin; end_x = strap_outer_row; end_y = strap_width - strap_stitch_margin; }
+  path strap_side_inner { kind = line; panel = strap; start_x = strap_inner_row; start_y = strap_stitch_margin; end_x = strap_inner_row; end_y = strap_width - strap_stitch_margin; }
+  path gusset_anchor_upper { kind = line; panel = u_gusset; start_x = gusset_end_allowance + body_seam_length - anchor_upper_station; start_y = (gusset_cut_width - anchor_stitch_span) / 2; end_x = gusset_end_allowance + body_seam_length - anchor_upper_station; end_y = (gusset_cut_width + anchor_stitch_span) / 2; }
+  path gusset_anchor_lower { kind = line; panel = u_gusset; start_x = gusset_end_allowance + body_seam_length - anchor_lower_station; start_y = (gusset_cut_width - anchor_stitch_span) / 2; end_x = gusset_end_allowance + body_seam_length - anchor_lower_station; end_y = (gusset_cut_width + anchor_stitch_span) / 2; }
+
+  path strap_back_inner { kind = line; panel = strap; start_x = strap_length - strap_inner_row; start_y = strap_stitch_margin; end_x = strap_length - strap_inner_row; end_y = strap_width - strap_stitch_margin; }
+  path strap_back_outer { kind = line; panel = strap; start_x = strap_length - strap_outer_row; start_y = strap_stitch_margin; end_x = strap_length - strap_outer_row; end_y = strap_width - strap_stitch_margin; }
+  path back_anchor_lower { kind = line; panel = back; start_x = 20mm; start_y = face_cut_height - anchor_lower_station; end_x = 20mm + anchor_stitch_span; end_y = face_cut_height - anchor_lower_station; }
+  path back_anchor_upper { kind = line; panel = back; start_x = 20mm; start_y = face_cut_height - anchor_upper_station; end_x = 20mm + anchor_stitch_span; end_y = face_cut_height - anchor_upper_station; }
+
+  // Two closure registration zones better resist the twist introduced by the
+  // asymmetric strap. They are not yet represented as physical fasteners.
+  path front_closure_left { kind = line; panel = front; start_x = face_cut_width / 2 - closure_half_spacing - closure_mark_length / 2; start_y = front_closure_y; end_x = face_cut_width / 2 - closure_half_spacing + closure_mark_length / 2; end_y = front_closure_y; }
+  path front_closure_right { kind = line; panel = front; start_x = face_cut_width / 2 + closure_half_spacing - closure_mark_length / 2; start_y = front_closure_y; end_x = face_cut_width / 2 + closure_half_spacing + closure_mark_length / 2; end_y = front_closure_y; }
+  path flap_closure_left { kind = line; panel = flap; start_x = flap_width / 2 - closure_half_spacing - closure_mark_length / 2; start_y = flap_closure_y; end_x = flap_width / 2 - closure_half_spacing + closure_mark_length / 2; end_y = flap_closure_y; }
+  path flap_closure_right { kind = line; panel = flap; start_x = flap_width / 2 + closure_half_spacing - closure_mark_length / 2; start_y = flap_closure_y; end_x = flap_width / 2 + closure_half_spacing + closure_mark_length / 2; end_y = flap_closure_y; }
+
+  seam front_to_gusset { type = saddle; construction = turned_inside; seam_allowance = seam_allowance; join_face_a = exterior; join_face_b = exterior; allowance_side = interior; allowance_lay = together; allowance_lay_toward = path_b; finish = turn_right_side_out; path_a = front_open_perimeter; path_b = gusset_front_rail; thread = waxed_poly_06; hole = round_150; pitch = 4mm; pitch_mode = exact; end_margin = 4mm; pitch_tolerance = 12%; }
+  seam back_to_gusset { type = saddle; construction = turned_inside; seam_allowance = seam_allowance; join_face_a = exterior; join_face_b = exterior; allowance_side = interior; allowance_lay = together; allowance_lay_toward = path_b; finish = turn_right_side_out; path_a = back_open_perimeter; path_b = gusset_back_rail; thread = waxed_poly_06; hole = round_150; pitch = 4mm; pitch_mode = exact; end_margin = 4mm; pitch_tolerance = 12%; }
+
+  seam flap_to_back_lower { type = saddle; construction = lap; path_a = flap_hinge_lower; path_b = back_hinge_lower; thread = waxed_poly_06; hole = round_150; pitch = 4mm; pitch_mode = exact; end_margin = 3mm; pitch_tolerance = 12%; }
+  seam flap_to_back_upper { type = saddle; construction = lap; path_a = flap_hinge_upper; path_b = back_hinge_upper; thread = waxed_poly_06; hole = round_150; pitch = 4mm; pitch_mode = exact; end_margin = 3mm; pitch_tolerance = 12%; }
+  seam strap_to_side_outer { type = saddle; construction = lap; path_a = strap_side_outer; path_b = gusset_anchor_lower; thread = waxed_poly_06; hole = round_150; pitch = 4mm; pitch_mode = exact; end_margin = 2mm; pitch_tolerance = 15%; }
+  seam strap_to_side_inner { type = saddle; construction = lap; path_a = strap_side_inner; path_b = gusset_anchor_upper; thread = waxed_poly_06; hole = round_150; pitch = 4mm; pitch_mode = exact; end_margin = 2mm; pitch_tolerance = 15%; }
+  seam strap_to_back_inner { type = saddle; construction = lap; path_a = strap_back_inner; path_b = back_anchor_upper; thread = waxed_poly_06; hole = round_150; pitch = 4mm; pitch_mode = exact; end_margin = 2mm; pitch_tolerance = 15%; }
+  seam strap_to_back_outer { type = saddle; construction = lap; path_a = strap_back_outer; path_b = back_anchor_lower; thread = waxed_poly_06; hole = round_150; pitch = 4mm; pitch_mode = exact; end_margin = 2mm; pitch_tolerance = 15%; }
+
+  seam flap_facing_edge { type = saddle; construction = lap; path_a = flap_facing_outer_perimeter; path_b = flap_facing_inner_perimeter; thread = waxed_poly_06; hole = round_150; pitch = 4mm; pitch_mode = exact; end_margin = 4mm; pitch_tolerance = 5%; }
+  seam flap_facing_fold { type = saddle; construction = lap; path_a = flap_facing_outer_fold; path_b = flap_facing_inner_fold; thread = waxed_poly_06; hole = round_150; pitch = 4mm; pitch_mode = exact; end_margin = 4mm; pitch_tolerance = 5%; }
+
+  // The initial interactive pose hangs the strap midpoint over a horizontal
+  // rod. The hook locks only horizontal drift at this material station;
+  // cylinder contact owns the vertical reaction instead of a hidden 3D Pin.
+  anchor strap_support {
+    panel = strap;
+    x = strap_support_station;
+    y = strap_width / 2;
+  }
+
+  fixture upper_hanging_support {
+    kind = material_hook;
+    anchor = strap_support;
+    target = support_rod;
+    compliance = 0;
+    enabled = true;
+    terminal = true;
+    label = "Material hook at mini-satchel strap apex";
+  }
+}

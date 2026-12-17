@@ -1,0 +1,390 @@
+lunarstitch 0.1;
+
+// Compact original messenger sized around a current 13-inch MacBook Air.
+// The reference informs the industrial flap/strap language, not its branding
+// or proprietary pattern. This first increment is a manufacturing descriptor;
+// the browser's hard-coded tote topology does not simulate it yet.
+project "Lunar Courier 13" {
+  units mm;
+
+  // Apple envelope used on 2026-07-20: 304.1 x 215 x 11.3 mm.
+  param device_width = 304.1mm;
+  param device_height = 215mm;
+  param device_depth = 11.3mm;
+  param laptop_width_ease = 13.9mm;
+  param laptop_height_ease = 15mm;
+  param laptop_depth_ease = 8.7mm;
+  param laptop_bay_width = device_width + laptop_width_ease;
+  param laptop_bay_height = device_height + laptop_height_ease;
+  param laptop_bay_depth = device_depth + laptop_depth_ease;
+
+  param bag_width = 350mm;
+  param bag_height = 275mm;
+  param bottom_depth = 75mm;
+  param top_depth = 55mm;
+  param flap_width = 360mm;
+  param flap_height = 195mm;
+  param strap_length = 1200mm;
+  param strap_width = 38mm;
+
+  param stitch_inset = 6mm;
+  // The closed flap first crosses the 55 mm bag opening, then drops 75 mm
+  // down the front. Keep that surface route explicit so the two registration
+  // marks align after folding rather than only in their unrelated 2D panels.
+  param closure_drop = 75mm;
+  param front_closure_station = bag_height - closure_drop;
+  param flap_closure_station = stitch_inset + top_depth + closure_drop;
+  param edge_guard = 10mm;
+  param pocket_allowance = 6mm;
+  param pocket_cut_radius = 10mm;
+  param pocket_seam_radius = pocket_cut_radius - pocket_allowance;
+  // inset_open_perimeter uses 12 chords per quarter arc in compiler 0.2.
+  param arc_pair_chord_factor = 3.139350203;
+  param pocket_nominal_u_length = 2 * laptop_bay_height + laptop_bay_width;
+  param pocket_seam_length = 2 * (laptop_bay_height - pocket_seam_radius) + laptop_bay_width - 2 * pocket_seam_radius + arc_pair_chord_factor * pocket_seam_radius;
+  param gusset_end_allowance = 6mm;
+  param pad_edge_clearance = 4mm;
+  param module_mount_length = 300mm;
+  param module_mount_margin = (laptop_bay_width + 2 * pocket_allowance - module_mount_length) / 2;
+  param pocket_gusset_length = pocket_seam_length + 2 * gusset_end_allowance;
+  param pocket_gusset_width = laptop_bay_depth + 2 * pocket_allowance;
+  param panel_gap = 20mm;
+  param cutting_gap = 4mm;
+
+  part body_shell {
+    label = "Body shell";
+    role = structure;
+  }
+
+  part flap_closure {
+    label = "Flap and closure";
+    role = closure;
+  }
+
+  part laptop_sleeve {
+    label = "MacBook Air 13 compartment";
+    role = protection;
+  }
+
+  part shoulder_system {
+    label = "Shoulder load path";
+    role = load_path;
+  }
+
+  material body_leather {
+    profile = soft;
+    thickness = 1.3mm;
+    areal_density = 1.15kg/m2;
+    working_strain_x = 1.5%;
+    working_strain_y = 2.0%;
+    friction = 0.56;
+    temper = soft;
+    base_color = "#40312B";
+    roughness = 82%;
+    clearcoat = 3%;
+    surface = "polyhaven.brown-leather@1";
+    texture_scale = 360mm;
+    normal_strength = 82%;
+  }
+
+  material strap_leather {
+    profile = medium;
+    thickness = 1.6mm;
+    areal_density = 1.4kg/m2;
+    working_strain_x = 1.5%;
+    working_strain_y = 2.0%;
+    friction = 0.58;
+    temper = medium;
+    base_color = "#2E221E";
+    roughness = 86%;
+    clearcoat = 2%;
+    surface = "polyhaven.brown-leather@1";
+    texture_scale = 360mm;
+    normal_strength = 80%;
+  }
+
+  // V1 has leather-family profiles only. These are explicit preview
+  // surrogates until textile/foam families and laminate bonds exist.
+  material lining_fabric {
+    profile = soft;
+    thickness = 0.8mm;
+    areal_density = 0.45kg/m2;
+    working_strain_x = 3%;
+    working_strain_y = 4%;
+    friction = 0.45;
+    temper = soft;
+    base_color = "#24282B";
+    roughness = 92%;
+  }
+
+  material eva_foam {
+    profile = soft;
+    thickness = 3mm;
+    areal_density = 0.18kg/m2;
+    working_strain_x = 10%;
+    working_strain_y = 10%;
+    friction = 0.65;
+    temper = soft;
+    base_color = "#151719";
+    roughness = 100%;
+  }
+
+  thread waxed_poly_08 {
+    diameter = 0.8mm;
+    tail_each = 90mm;
+  }
+
+  hole french_400 {
+    shape = slot;
+    width = 0.9mm;
+    height = 2mm;
+    angle = 45deg;
+    operation = punch;
+    teeth = 6;
+  }
+
+  panel front {
+    shape = rounded_rect;
+    material = body_leather;
+    part = body_shell;
+    layer = exterior;
+    width = bag_width;
+    height = bag_height;
+    radius = pocket_cut_radius;
+    origin_x = 0mm;
+    origin_y = 0mm;
+  }
+
+  panel back {
+    shape = rounded_rect;
+    material = body_leather;
+    part = body_shell;
+    layer = exterior;
+    width = bag_width;
+    height = bag_height;
+    radius = pocket_cut_radius;
+    origin_x = bag_width + panel_gap;
+    origin_y = 0mm;
+  }
+
+  panel bottom {
+    shape = rounded_rect;
+    material = body_leather;
+    part = body_shell;
+    layer = exterior;
+    width = bag_width;
+    height = bottom_depth;
+    radius = 6mm;
+    origin_x = 2 * (bag_width + panel_gap);
+    origin_y = 0mm;
+  }
+
+  panel left_side {
+    shape = trapezoid;
+    material = body_leather;
+    part = body_shell;
+    layer = exterior;
+    width = bottom_depth;
+    top_width = top_depth;
+    height = bag_height;
+    origin_x = 3 * (bag_width + panel_gap);
+    origin_y = 0mm;
+  }
+
+  panel right_side {
+    shape = trapezoid;
+    material = body_leather;
+    part = body_shell;
+    layer = exterior;
+    width = bottom_depth;
+    top_width = top_depth;
+    height = bag_height;
+    origin_x = 3 * (bag_width + panel_gap) + bottom_depth + panel_gap;
+    origin_y = 0mm;
+  }
+
+  panel flap {
+    shape = rounded_rect;
+    material = body_leather;
+    part = flap_closure;
+    layer = exterior;
+    width = flap_width;
+    height = flap_height;
+    radius = 16mm;
+    origin_x = 0mm;
+    origin_y = bag_height + panel_gap;
+  }
+
+  panel laptop_pocket {
+    shape = rounded_rect;
+    material = lining_fabric;
+    part = laptop_sleeve;
+    layer = pocket_face;
+    width = laptop_bay_width + 2 * pocket_allowance;
+    height = laptop_bay_height + 2 * pocket_allowance;
+    radius = 10mm;
+    origin_x = flap_width + panel_gap;
+    origin_y = bag_height + panel_gap;
+  }
+
+  // A separate backing keeps the pocket's U-seam out of the load-bearing
+  // body leather. Only the mount line below pierces the outer back panel.
+  panel laptop_backing {
+    shape = rounded_rect;
+    material = lining_fabric;
+    part = laptop_sleeve;
+    layer = pocket_backing;
+    width = laptop_bay_width + 2 * pocket_allowance;
+    height = laptop_bay_height + 2 * pocket_allowance;
+    radius = 10mm;
+    origin_x = flap_width + panel_gap + laptop_bay_width + 2 * pocket_allowance + panel_gap;
+    origin_y = bag_height + panel_gap;
+  }
+
+  // This pad is fabrication provenance only until bond/layer_stack exists.
+  panel laptop_pad {
+    shape = rounded_rect;
+    material = eva_foam;
+    part = laptop_sleeve;
+    layer = padding;
+    width = laptop_bay_width - 2 * pad_edge_clearance;
+    height = laptop_bay_height - 2 * pad_edge_clearance;
+    radius = 8mm;
+    origin_x = flap_width + panel_gap + 2 * (laptop_bay_width + 2 * pocket_allowance + panel_gap);
+    origin_y = bag_height + panel_gap;
+  }
+
+  // Ease this continuous strip around the two rounded bottom corners to form
+  // the left, bottom, and right sides of the 20 mm-deep pocket. V1 has no
+  // notch/fold resource, so those assembly stations remain documented, not cut.
+  panel laptop_gusset {
+    shape = rounded_rect;
+    material = lining_fabric;
+    part = laptop_sleeve;
+    layer = pocket_gusset;
+    width = pocket_gusset_length;
+    height = pocket_gusset_width;
+    radius = 6mm;
+    origin_x = 0mm;
+    origin_y = bag_height + panel_gap + laptop_bay_height + 2 * pocket_allowance + panel_gap;
+  }
+
+  panel strap {
+    shape = rounded_rect;
+    material = strap_leather;
+    part = shoulder_system;
+    layer = load_path;
+    width = strap_length;
+    height = strap_width;
+    radius = 8mm;
+    origin_x = 0mm;
+    origin_y = bag_height + panel_gap + laptop_bay_height + 2 * pocket_allowance + 2 * panel_gap + pocket_gusset_width;
+  }
+
+  layout body_cut {
+    material = body_leather;
+    gap = cutting_gap;
+    rotation = fixed;
+  }
+
+  layout strap_cut {
+    material = strap_leather;
+    gap = cutting_gap;
+    rotation = fixed;
+  }
+
+  layout lining_cut {
+    material = lining_fabric;
+    gap = cutting_gap;
+    rotation = fixed;
+  }
+
+  layout foam_cut {
+    material = eva_foam;
+    gap = cutting_gap;
+    rotation = fixed;
+  }
+
+  path front_bottom { kind = line; panel = front; start_x = edge_guard; start_y = stitch_inset; end_x = bag_width - edge_guard; end_y = stitch_inset; }
+  path bottom_front { kind = line; panel = bottom; start_x = edge_guard; start_y = bottom_depth - stitch_inset; end_x = bag_width - edge_guard; end_y = bottom_depth - stitch_inset; }
+  path back_bottom { kind = line; panel = back; start_x = edge_guard; start_y = stitch_inset; end_x = bag_width - edge_guard; end_y = stitch_inset; }
+  path bottom_back { kind = line; panel = bottom; start_x = edge_guard; start_y = stitch_inset; end_x = bag_width - edge_guard; end_y = stitch_inset; }
+
+  path front_left { kind = line; panel = front; start_x = stitch_inset; start_y = edge_guard; end_x = stitch_inset; end_y = bag_height - edge_guard; }
+  path left_front { kind = line; panel = left_side; start_x = bottom_depth - stitch_inset; start_y = edge_guard; end_x = (bottom_depth + top_depth) / 2 - stitch_inset; end_y = bag_height - edge_guard; }
+  path front_right { kind = line; panel = front; start_x = bag_width - stitch_inset; start_y = edge_guard; end_x = bag_width - stitch_inset; end_y = bag_height - edge_guard; }
+  path right_front { kind = line; panel = right_side; start_x = bottom_depth - stitch_inset; start_y = edge_guard; end_x = (bottom_depth + top_depth) / 2 - stitch_inset; end_y = bag_height - edge_guard; }
+  path back_left { kind = line; panel = back; start_x = stitch_inset; start_y = edge_guard; end_x = stitch_inset; end_y = bag_height - edge_guard; }
+  path left_back { kind = line; panel = left_side; start_x = stitch_inset; start_y = edge_guard; end_x = (bottom_depth - top_depth) / 2 + stitch_inset; end_y = bag_height - edge_guard; }
+  path back_right { kind = line; panel = back; start_x = bag_width - stitch_inset; start_y = edge_guard; end_x = bag_width - stitch_inset; end_y = bag_height - edge_guard; }
+  path right_back { kind = line; panel = right_side; start_x = stitch_inset; start_y = edge_guard; end_x = (bottom_depth - top_depth) / 2 + stitch_inset; end_y = bag_height - edge_guard; }
+
+  path left_bottom { kind = line; panel = left_side; start_x = stitch_inset; start_y = stitch_inset; end_x = bottom_depth - stitch_inset; end_y = stitch_inset; }
+  path bottom_left { kind = line; panel = bottom; start_x = stitch_inset; start_y = stitch_inset; end_x = stitch_inset; end_y = bottom_depth - stitch_inset; }
+  path right_bottom { kind = line; panel = right_side; start_x = stitch_inset; start_y = stitch_inset; end_x = bottom_depth - stitch_inset; end_y = stitch_inset; }
+  path bottom_right { kind = line; panel = bottom; start_x = bag_width - stitch_inset; start_y = stitch_inset; end_x = bag_width - stitch_inset; end_y = bottom_depth - stitch_inset; }
+
+  path strap_left { kind = line; panel = strap; start_x = stitch_inset; start_y = 4mm; end_x = stitch_inset; end_y = strap_width - 4mm; }
+  path left_strap { kind = line; panel = left_side; start_x = bottom_depth / 2 - 15mm; start_y = bag_height - 25mm; end_x = bottom_depth / 2 + 15mm; end_y = bag_height - 25mm; }
+  path strap_right { kind = line; panel = strap; start_x = strap_length - stitch_inset; start_y = 4mm; end_x = strap_length - stitch_inset; end_y = strap_width - 4mm; }
+  path right_strap { kind = line; panel = right_side; start_x = bottom_depth / 2 - 15mm; start_y = bag_height - 25mm; end_x = bottom_depth / 2 + 15mm; end_y = bag_height - 25mm; }
+
+  path flap_hinge { kind = line; panel = flap; start_x = 25mm; start_y = stitch_inset; end_x = flap_width - 25mm; end_y = stitch_inset; }
+  path back_hinge { kind = line; panel = back; start_x = 20mm; start_y = bag_height - stitch_inset; end_x = bag_width - 20mm; end_y = bag_height - stitch_inset; }
+
+  // The completed laptop module hangs from this one lap seam. Its bottom rests
+  // inside the bag instead of adding a second long perforation beside each
+  // load-bearing body seam.
+  path back_module_mount { kind = line; panel = back; start_x = (bag_width - module_mount_length) / 2; start_y = bag_height - 25mm; end_x = (bag_width + module_mount_length) / 2; end_y = bag_height - 25mm; }
+  path backing_module_mount { kind = line; panel = laptop_backing; start_x = module_mount_margin; start_y = laptop_bay_height + pocket_allowance; end_x = laptop_bay_width + 2 * pocket_allowance - module_mount_margin; end_y = laptop_bay_height + pocket_allowance; }
+
+  // Each side of the pocket is one continuous saddle-stitch route. The two
+  // straight gusset rails retain 6 mm of free strip at both open ends.
+  path backing_pocket_perimeter { kind = inset_open_perimeter; panel = laptop_backing; inset = pocket_allowance; }
+  path gusset_backing_rail { kind = line; panel = laptop_gusset; start_x = gusset_end_allowance; start_y = pocket_allowance; end_x = gusset_end_allowance + pocket_seam_length; end_y = pocket_allowance; }
+  path pocket_perimeter { kind = inset_open_perimeter; panel = laptop_pocket; inset = pocket_allowance; }
+  path gusset_pocket_rail { kind = line; panel = laptop_gusset; start_x = gusset_end_allowance; start_y = pocket_allowance + laptop_bay_depth; end_x = gusset_end_allowance + pocket_seam_length; end_y = pocket_allowance + laptop_bay_depth; }
+
+  // Registration centerlines only; hook-and-loop is a future fastener resource.
+  path front_loop_left { kind = line; panel = front; start_x = 25mm; start_y = front_closure_station; end_x = 135mm; end_y = front_closure_station; }
+  path front_loop_right { kind = line; panel = front; start_x = bag_width - 135mm; start_y = front_closure_station; end_x = bag_width - 25mm; end_y = front_closure_station; }
+  path flap_hook_left { kind = line; panel = flap; start_x = 30mm; start_y = flap_closure_station; end_x = 140mm; end_y = flap_closure_station; }
+  path flap_hook_right { kind = line; panel = flap; start_x = 220mm; start_y = flap_closure_station; end_x = 330mm; end_y = flap_closure_station; }
+
+  // Sew the shell grain/exterior faces together at the 6 mm lines, then turn
+  // the body right-side-out. Both allowances remain together inside the bag;
+  // exterior rendering therefore hides these stitches unless interior/X-ray
+  // inspection is requested.
+  seam front_to_bottom { type = saddle; construction = turned_inside; seam_allowance = stitch_inset; join_face_a = exterior; join_face_b = exterior; allowance_side = interior; allowance_lay = together; allowance_lay_toward = path_b; finish = turn_right_side_out; path_a = front_bottom; path_b = bottom_front; thread = waxed_poly_08; hole = french_400; pitch = 4mm; end_margin = 3mm; pitch_tolerance = 12%; }
+  seam back_to_bottom { type = saddle; construction = turned_inside; seam_allowance = stitch_inset; join_face_a = exterior; join_face_b = exterior; allowance_side = interior; allowance_lay = together; allowance_lay_toward = path_b; finish = turn_right_side_out; path_a = back_bottom; path_b = bottom_back; thread = waxed_poly_08; hole = french_400; pitch = 4mm; end_margin = 3mm; pitch_tolerance = 12%; }
+  seam front_to_left { type = saddle; construction = turned_inside; seam_allowance = stitch_inset; join_face_a = exterior; join_face_b = exterior; allowance_side = interior; allowance_lay = together; allowance_lay_toward = path_b; finish = turn_right_side_out; path_a = front_left; path_b = left_front; thread = waxed_poly_08; hole = french_400; pitch = 4mm; end_margin = 3mm; pitch_tolerance = 12%; }
+  seam front_to_right { type = saddle; construction = turned_inside; seam_allowance = stitch_inset; join_face_a = exterior; join_face_b = exterior; allowance_side = interior; allowance_lay = together; allowance_lay_toward = path_b; finish = turn_right_side_out; path_a = front_right; path_b = right_front; thread = waxed_poly_08; hole = french_400; pitch = 4mm; end_margin = 3mm; pitch_tolerance = 12%; }
+  seam back_to_left { type = saddle; construction = turned_inside; seam_allowance = stitch_inset; join_face_a = exterior; join_face_b = exterior; allowance_side = interior; allowance_lay = together; allowance_lay_toward = path_b; finish = turn_right_side_out; path_a = back_left; path_b = left_back; thread = waxed_poly_08; hole = french_400; pitch = 4mm; end_margin = 3mm; pitch_tolerance = 12%; }
+  seam back_to_right { type = saddle; construction = turned_inside; seam_allowance = stitch_inset; join_face_a = exterior; join_face_b = exterior; allowance_side = interior; allowance_lay = together; allowance_lay_toward = path_b; finish = turn_right_side_out; path_a = back_right; path_b = right_back; thread = waxed_poly_08; hole = french_400; pitch = 4mm; end_margin = 3mm; pitch_tolerance = 12%; }
+  seam left_to_bottom { type = saddle; construction = turned_inside; seam_allowance = stitch_inset; join_face_a = exterior; join_face_b = exterior; allowance_side = interior; allowance_lay = together; allowance_lay_toward = path_b; finish = turn_right_side_out; path_a = left_bottom; path_b = bottom_left; thread = waxed_poly_08; hole = french_400; pitch = 4mm; end_margin = 3mm; pitch_tolerance = 12%; }
+  seam right_to_bottom { type = saddle; construction = turned_inside; seam_allowance = stitch_inset; join_face_a = exterior; join_face_b = exterior; allowance_side = interior; allowance_lay = together; allowance_lay_toward = path_b; finish = turn_right_side_out; path_a = right_bottom; path_b = bottom_right; thread = waxed_poly_08; hole = french_400; pitch = 4mm; end_margin = 3mm; pitch_tolerance = 12%; }
+  seam strap_to_left { type = saddle; construction = lap; path_a = strap_left; path_b = left_strap; thread = waxed_poly_08; hole = french_400; pitch = 4mm; end_margin = 2mm; pitch_tolerance = 15%; }
+  seam strap_to_right { type = saddle; construction = lap; path_a = strap_right; path_b = right_strap; thread = waxed_poly_08; hole = french_400; pitch = 4mm; end_margin = 2mm; pitch_tolerance = 15%; }
+  seam flap_to_back { type = saddle; construction = lap; path_a = flap_hinge; path_b = back_hinge; thread = waxed_poly_08; hole = french_400; pitch = 4mm; end_margin = 3mm; pitch_tolerance = 12%; }
+
+  seam laptop_module_to_back { type = saddle; construction = lap; path_a = backing_module_mount; path_b = back_module_mount; thread = waxed_poly_08; hole = french_400; pitch = 4mm; end_margin = 3mm; pitch_tolerance = 12%; }
+
+  seam gusset_to_backing { type = saddle; construction = corner; path_a = gusset_backing_rail; path_b = backing_pocket_perimeter; thread = waxed_poly_08; hole = french_400; pitch = 4mm; end_margin = 4mm; pitch_tolerance = 12%; }
+  seam gusset_to_pocket { type = saddle; construction = corner; path_a = gusset_pocket_rail; path_b = pocket_perimeter; thread = waxed_poly_08; hole = french_400; pitch = 4mm; end_margin = 4mm; pitch_tolerance = 12%; }
+
+  anchor strap_midpoint {
+    panel = strap;
+    x = strap_length / 2;
+    y = strap_width / 2;
+  }
+
+  fixture shoulder_support {
+    kind = material_hook;
+    anchor = strap_midpoint;
+    target = support_rod;
+    compliance = 0;
+    enabled = false;
+    terminal = true;
+    label = "Optional shoulder-strap support";
+  }
+}

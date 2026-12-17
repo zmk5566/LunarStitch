@@ -1,0 +1,878 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  resolvePanelAppearance,
+  type CompileResult,
+  type LunarCapabilitiesSnapshot,
+} from '@lunarstitch/core';
+import {
+  createLunarRuntime,
+  GuardedProposalManager,
+  type GuardedProposal,
+  type LunarPluginFlags,
+} from '@lunarstitch/plugin-dsh';
+import type { VfsStat } from '@lunarstitch/vfs';
+import { STUDIO_EXAMPLES } from './examples.ts';
+import { PatternView2D } from './PatternView2D.tsx';
+import { linearRgbToHex, patchLunarBlockProperty } from './source-patcher.ts';
+import type { LinkedSurfacePoint } from './surface-correspondence.ts';
+import { Viewport3D } from './Viewport3D.tsx';
+
+type SidebarTab = 'vfs' | 'materials' | 'plugins' | 'overlay';
+
+const PLUGIN_CATALOG: Array<{
+  id: keyof LunarPluginFlags;
+  title: string;
+  desc: string;
+}> = [
+  {
+    id: 'leather',
+    title: '@lunarstitch/plugin-leather',
+    desc: 'Leather profiles (soft/medium/firm), Poly Haven surfaces, hole tools, saddle seams, PUNCH layer.',
+  },
+  {
+    id: 'apparel',
+    title: '@lunarstitch/plugin-apparel',
+    desc: 'Curved garment slopers (bodice/skirt/sleeve), darts, notches, grainlines, seam allowance, woven/knit fabrics.',
+  },
+  {
+    id: 'mannequin',
+    title: '@lunarstitch/plugin-mannequin',
+    desc: 'Parametric dressform mesh, ASTM size presets, anatomical landmarks, 3D wrap placement, strain/fit audits, /scene mount.',
+  },
+  {
+    id: 'fabrication',
+    title: '@lunarstitch/plugin-fabrication',
+    desc: 'Layered SVG, R12 DXF, BOM, and per-material job bundle mounted at /out.',
+  },
+  {
+    id: 'physics',
+    title: '@lunarstitch/plugin-physics (TODO)',
+    desc: 'Clean Phase 2 SolverService contract stub (zero legacy per-bag XPBD hacks).',
+  },
+];
+
+export function App() {
+  const [exampleId, setExampleId] = useState(STUDIO_EXAMPLES[0].id);
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('vfs');
+  const [selectedVfsPath, setSelectedVfsPath] = useState('/src/project.lunar');
+  const [selectedPanel, setSelectedPanel] = useState<string | null>(null);
+  const [hoveredSurface, setHoveredSurface] = useState<LinkedSurfacePoint | null>(null);
+  const [hoveredSidebarPanel, setHoveredSidebarPanel] = useState<string | null>(null);
+
+  const [vfsFiles, setVfsFiles] = useState<VfsStat[]>([]);
+  const [viewerContent, setViewerContent] = useState('');
+  const [viewerReadOnly, setViewerReadOnly] = useState(false);
+  const [compileResult, setCompileResult] = useState<CompileResult | null>(null);
+  const [svgText, setSvgText] = useState('');
+  const [capabilities, setCapabilities] = useState<LunarCapabilitiesSnapshot | null>(null);
+  const [pluginState, setPluginState] = useState<Record<keyof LunarPluginFlags, boolean>>({
+    leather: true,
+    apparel: true,
+    mannequin: true,
+    fabrication: true,
+    physics: true,
+  });
+
+  // Guarded Overlay Proposal demo state
+  const [proposals, setProposals] = useState<GuardedProposal[]>([]);
+  const [searchText, setSearchText] = useState('param bust_ease = 48mm;');
+  const [replaceText, setReplaceText] = useState('param bust_ease = 68mm;');
+  const [proposalError, setProposalError] = useState<string | null>(null);
+
+  const runtime = useMemo(
+    () =>
+      createLunarRuntime({
+        initialFiles: { '/src/project.lunar': STUDIO_EXAMPLES[0].source },
+        autoCompile: false,
+      }),
+    [],
+  );
+  const proposalManager = useMemo(() => new GuardedProposalManager(runtime.ctx), [runtime]);
+
+  const refreshAll = useCallback(
+    async (pathToInspect?: string) => {
+      await runtime.ready;
+      const targetPath = pathToInspect ?? selectedVfsPath;
+      const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
+      setCompileResult(compiled);
+      setCapabilities(runtime.lunar.listCapabilities());
+      setVfsFiles(await runtime.vfs.walk('/'));
+
+      if (await runtime.vfs.exists('/out/project.svg')) {
+        setSvgText(await runtime.vfs.readText('/out/project.svg'));
+      } else {
+        setSvgText('');
+      }
+
+      const readablePath = (await runtime.vfs.exists(targetPath))
+        ? targetPath
+        : '/src/project.lunar';
+      setSelectedVfsPath(readablePath);
+      setViewerReadOnly(runtime.vfs.isReadOnlyPath(readablePath));
+      setViewerContent(await runtime.vfs.readText(readablePath));
+      setProposals(proposalManager.list());
+    },
+    [runtime, proposalManager, selectedVfsPath],
+  );
+
+  useEffect(() => {
+    void refreshAll('/src/project.lunar');
+  }, [refreshAll]);
+
+  const handleExampleChange = async (nextId: string) => {
+    const example = STUDIO_EXAMPLES.find((e) => e.id === nextId);
+    if (!example) return;
+    setExampleId(nextId);
+    setSelectedPanel(null);
+    setHoveredSurface(null);
+    setHoveredSidebarPanel(null);
+    await runtime.vfs.writeText('/src/project.lunar', example.source);
+    const firstParam = example.source.split('\n').find((line) => line.trim().startsWith('param '));
+    if (firstParam) {
+      setSearchText(firstParam.trim());
+      setReplaceText(firstParam.trim());
+    }
+    await refreshAll('/src/project.lunar');
+  };
+
+  const handleEditorChange = async (nextSource: string) => {
+    setViewerContent(nextSource);
+    await runtime.vfs.writeText('/src/project.lunar', nextSource);
+    const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
+    setCompileResult(compiled);
+    setVfsFiles(await runtime.vfs.walk('/'));
+    if (await runtime.vfs.exists('/out/project.svg')) {
+      setSvgText(await runtime.vfs.readText('/out/project.svg'));
+    }
+  };
+
+  const handlePatchLunarProperties = useCallback(
+    async (
+      blockType: 'material' | 'panel',
+      blockName: string,
+      patches: Array<{ prop: string; value: string | null }>,
+    ) => {
+      await runtime.ready;
+      let nextSource = await runtime.vfs.readText('/src/project.lunar');
+      for (const patch of patches) {
+        nextSource = patchLunarBlockProperty(
+          nextSource,
+          blockType,
+          blockName,
+          patch.prop,
+          patch.value,
+        );
+      }
+      await runtime.vfs.writeText('/src/project.lunar', nextSource);
+      const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
+      setCompileResult(compiled);
+      setVfsFiles(await runtime.vfs.walk('/'));
+      if (await runtime.vfs.exists('/out/project.svg')) {
+        setSvgText(await runtime.vfs.readText('/out/project.svg'));
+      }
+      if (await runtime.vfs.exists(selectedVfsPath)) {
+        setViewerContent(await runtime.vfs.readText(selectedVfsPath));
+      }
+    },
+    [runtime, selectedVfsPath],
+  );
+
+  const handleSelectVfsFile = async (path: string) => {
+    setSelectedVfsPath(path);
+    setViewerReadOnly(runtime.vfs.isReadOnlyPath(path));
+    setViewerContent(await runtime.vfs.readText(path));
+  };
+
+  const handleTogglePlugin = async (id: keyof LunarPluginFlags) => {
+    const nextEnabled = !pluginState[id];
+    await runtime.togglePlugin(id, nextEnabled);
+    setPluginState((prev) => ({ ...prev, [id]: nextEnabled }));
+    await refreshAll();
+  };
+
+  const handleDownloadVfsFile = async (vfsPath: string, filename: string) => {
+    if (!(await runtime.vfs.exists(vfsPath))) return;
+    const text = await runtime.vfs.readText(vfsPath);
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleProposeOverlayEdit = async () => {
+    setProposalError(null);
+    try {
+      await proposalManager.propose({
+        path: '/src/project.lunar',
+        summary: `Replace '${searchText}'`,
+        search: searchText,
+        replace: replaceText,
+      });
+      setProposals([...proposalManager.list()]);
+    } catch (error) {
+      setProposalError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleApplyProposal = async (id: string) => {
+    setProposalError(null);
+    try {
+      await proposalManager.apply(id);
+      await refreshAll('/src/project.lunar');
+    } catch (error) {
+      setProposalError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleDiscardProposal = (id: string) => {
+    proposalManager.discard(id);
+    setProposals([...proposalManager.list()]);
+  };
+
+  const ir = compileResult?.ok ? compileResult.ir : null;
+  const mannequin = runtime.mannequin?.getPrimaryMannequin() ?? null;
+  const panelMeshes = runtime.mannequin?.getPanelMeshes() ?? [];
+  const collisionAudit = runtime.mannequin?.getCollisionAudit() ?? null;
+  const strainFields = runtime.mannequin?.getStrainFields() ?? {};
+  const strainAudit = runtime.mannequin?.getStrainAudit() ?? null;
+  const fitAudit = runtime.mannequin?.getFitAudit() ?? null;
+  const activeVfs = runtime.ctx.get('vfs');
+
+  const panelNames = ir ? Object.keys(ir.panels) : [];
+  const materialNames = ir ? Object.keys(ir.materials) : [];
+  const hoveredPanel = hoveredSurface?.panelName ?? hoveredSidebarPanel;
+  const hoveredMaterialName =
+    hoveredSurface?.materialName ??
+    (hoveredSidebarPanel && ir?.panels[hoveredSidebarPanel]?.material) ??
+    null;
+  const activePanelName =
+    selectedPanel && ir?.panels[selectedPanel] ? selectedPanel : (panelNames[0] ?? null);
+  const activePanelAppearance =
+    ir && activePanelName ? resolvePanelAppearance(ir, activePanelName) : null;
+  const activePanelStrain = activePanelName ? strainFields[activePanelName] : undefined;
+
+  return (
+    <div className="studio-shell">
+      <header className="studio-header">
+        <div className="brand">
+          <span>LunarStitch</span>
+          <span className="brand-badge">v2 · Cordis + VFS + DSH</span>
+        </div>
+
+        <div className="header-controls">
+          <select
+            aria-label="Select example project"
+            value={exampleId}
+            onChange={(e) => void handleExampleChange(e.target.value)}
+          >
+            <optgroup label="Apparel + Mannequin">
+              {STUDIO_EXAMPLES.filter((e) => e.domain === 'apparel').map((ex) => (
+                <option key={ex.id} value={ex.id}>
+                  {ex.label}
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="Leathercraft (plugin-leather)">
+              {STUDIO_EXAMPLES.filter((e) => e.domain === 'leather').map((ex) => (
+                <option key={ex.id} value={ex.id}>
+                  {ex.label}
+                </option>
+              ))}
+            </optgroup>
+          </select>
+
+          <span className={`status-pill ${compileResult?.ok ? 'ok' : 'err'}`}>
+            {compileResult?.ok && ir
+              ? `OK · ${panelNames.length} panels · ${Object.keys(ir.seams).length} seams · ${(ir.bom.cutAreaMm2 / 1e6).toFixed(3)} m²`
+              : 'Compile Error'}
+          </span>
+
+          <button onClick={() => void handleDownloadVfsFile('/out/project.svg', `${exampleId}.svg`)}>
+            Export SVG
+          </button>
+          <button onClick={() => void handleDownloadVfsFile('/out/project.dxf', `${exampleId}.dxf`)}>
+            Export DXF
+          </button>
+        </div>
+      </header>
+
+      <div className="studio-body">
+        <aside className="sidebar">
+          <div className="tabs">
+            <button
+              className={`tab ${sidebarTab === 'vfs' ? 'active' : ''}`}
+              onClick={() => setSidebarTab('vfs')}
+            >
+              VFS ({vfsFiles.length})
+            </button>
+            <button
+              className={`tab ${sidebarTab === 'materials' ? 'active' : ''}`}
+              onClick={() => setSidebarTab('materials')}
+            >
+              Materials
+            </button>
+            <button
+              className={`tab ${sidebarTab === 'plugins' ? 'active' : ''}`}
+              onClick={() => setSidebarTab('plugins')}
+            >
+              Plugins
+            </button>
+            <button
+              className={`tab ${sidebarTab === 'overlay' ? 'active' : ''}`}
+              onClick={() => setSidebarTab('overlay')}
+            >
+              Overlay
+            </button>
+          </div>
+
+          <div className="panel-scroll">
+            {sidebarTab === 'vfs' && (
+              <>
+                <div className="section-label">
+                  Active Mounts ({activeVfs?.revision ?? 'booting'})
+                </div>
+                {(activeVfs?.listMounts() ?? []).map((m) => (
+                  <div key={m.prefix} className="vfs-item" style={{ cursor: 'default' }}>
+                    <span>{m.prefix}</span>
+                    <span className="vfs-meta">
+                      {m.kind} {m.readonly ? 'RO' : 'RW'}
+                    </span>
+                  </div>
+                ))}
+
+                <div className="section-label">Mounted Files</div>
+                {vfsFiles.map((file) => (
+                  <div
+                    key={file.path}
+                    className={`vfs-item ${selectedVfsPath === file.path ? 'selected' : ''}`}
+                    onClick={() => void handleSelectVfsFile(file.path)}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{file.path}</span>
+                    <span className="vfs-meta">
+                      {file.size > 1024 ? `${(file.size / 1024).toFixed(1)}k` : `${file.size}B`}
+                    </span>
+                  </div>
+                ))}
+              </>
+            )}
+
+            {sidebarTab === 'materials' && ir && (
+              <>
+                <div className="section-label">Cut Panels ↔ 3D Material Map</div>
+                <div className="panel-chip-list">
+                  {panelNames.map((pName) => {
+                    const desc = resolvePanelAppearance(ir, pName);
+                    const hex = linearRgbToHex(desc.baseColorFactor);
+                    const isActive = activePanelName === pName;
+                    const isHovered = hoveredPanel === pName;
+                    return (
+                      <button
+                        key={pName}
+                        className={`panel-map-chip ${isActive ? 'selected' : ''} ${isHovered ? 'hovered' : ''}`}
+                        onClick={() => setSelectedPanel(pName)}
+                        onMouseEnter={() => setHoveredSidebarPanel(pName)}
+                        onMouseLeave={() => setHoveredSidebarPanel(null)}
+                        title={`${pName} → ${desc.material} (${desc.surface?.ref ?? 'scalar-only@1'})`}
+                      >
+                        <span className="swatch-dot" style={{ background: hex }} />
+                        <span className="panel-map-name">{pName}</span>
+                        <span className="panel-map-mat">{desc.material}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {activePanelAppearance && (
+                  <div className="plugin-card" style={{ marginTop: 8 }}>
+                    <div className="plugin-card-head">
+                      <strong style={{ fontFamily: 'var(--mono)', fontSize: 11.5 }}>
+                        Panel: {activePanelAppearance.panel}
+                      </strong>
+                      <span className="status-pill">{activePanelAppearance.family}</span>
+                    </div>
+
+                    <div className="control-row" style={{ marginTop: 8 }}>
+                      <label htmlFor="panel-mat-select">Assigned Material</label>
+                      <select
+                        id="panel-mat-select"
+                        value={activePanelAppearance.material}
+                        onChange={(e) =>
+                          void handlePatchLunarProperties('panel', activePanelAppearance.panel, [
+                            { prop: 'material', value: e.target.value },
+                          ])
+                        }
+                      >
+                        {materialNames.map((mName) => (
+                          <option key={mName} value={mName}>
+                            {mName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="kv-grid">
+                      <span>Part / Layer</span>
+                      <span>
+                        {activePanelAppearance.part} · {activePanelAppearance.layer}
+                      </span>
+                      <span>Profile</span>
+                      <span>{activePanelAppearance.profileRef}</span>
+                      <span>Surface</span>
+                      <span>{activePanelAppearance.surface?.ref ?? 'scalar-only@1'}</span>
+                      <span>Snapshot</span>
+                      <span title={activePanelAppearance.snapshotHash}>
+                        {activePanelAppearance.snapshotHash.slice(0, 12)}
+                      </span>
+                      <span>Thickness / GSM</span>
+                      <span>
+                        {activePanelAppearance.thicknessMm.toFixed(2)}mm
+                        {activePanelAppearance.arealDensityKgM2 !== null
+                          ? ` · ${Math.round(activePanelAppearance.arealDensityKgM2 * 1000)} gsm`
+                          : ''}
+                      </span>
+                      {activePanelStrain && (
+                        <>
+                          <span>Pre-Wrap Strain</span>
+                          <span>
+                            max {activePanelStrain.maxPrincipalStretch.toFixed(2)}× · 3D/2D{' '}
+                            {activePanelStrain.areaRatio3dTo2d.toFixed(2)}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="section-label">Materials ({materialNames.length})</div>
+                {materialNames.map((mName) => {
+                  const mat = ir.materials[mName];
+                  const hex = linearRgbToHex(mat.appearance.baseColorFactor);
+                  const grainDeg = Math.round((mat.fabrication.grainAngleRad * 180) / Math.PI);
+                  const roughPct = Math.round(mat.appearance.roughnessFactor * 100);
+                  const clearcoatPct = Math.round(
+                    (mat.appearance.clearcoat?.clearcoatFactor ?? 0) * 100,
+                  );
+                  const currentSurfaceRef = mat.appearance.surface?.ref ?? 'scalar-only@1';
+                  const normalPct = Math.round(
+                    (mat.appearance.surface?.normalStrength ?? 0) * 100,
+                  );
+                  const tileScaleMm = Math.round(
+                    mat.appearance.surface?.textureScaleMm ??
+                      mat.appearance.surface?.physicalTileMm?.width ??
+                      200,
+                  );
+
+                  return (
+                    <div
+                      key={mName}
+                      className={`plugin-card material-card ${hoveredMaterialName === mName ? 'hovered' : ''}`}
+                    >
+                      <div className="plugin-card-head">
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <span className="swatch-dot" style={{ background: hex }} />
+                          <strong style={{ fontFamily: 'var(--mono)', fontSize: 12 }}>
+                            {mName}
+                          </strong>
+                        </span>
+                        <span className="vfs-meta">{mat.profileRef}</span>
+                      </div>
+
+                      <div className="control-row">
+                        <label>Base Color</label>
+                        <div className="color-input-wrap">
+                          <input
+                            type="color"
+                            aria-label={`${mName} base color`}
+                            value={hex}
+                            onChange={(e) =>
+                              void handlePatchLunarProperties('material', mName, [
+                                { prop: 'base_color', value: `"${e.target.value.toUpperCase()}"` },
+                              ])
+                            }
+                          />
+                          <span className="mono-val">{hex}</span>
+                        </div>
+                      </div>
+
+                      <div className="control-row">
+                        <label>Surface Map</label>
+                        <select
+                          aria-label={`${mName} surface map`}
+                          value={currentSurfaceRef}
+                          onChange={(e) =>
+                            void handlePatchLunarProperties('material', mName, [
+                              { prop: 'surface', value: `"${e.target.value}"` },
+                              { prop: 'texture_scale', value: null },
+                            ])
+                          }
+                        >
+                          {(capabilities?.surfaces ?? []).map((s) => (
+                            <option key={s.ref} value={s.ref}>
+                              {s.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="control-stack">
+                        <div className="control-row">
+                          <label>Grain Angle</label>
+                          <span className="mono-val">{grainDeg}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={180}
+                          step={5}
+                          aria-label={`${mName} grain angle`}
+                          value={((grainDeg % 180) + 180) % 180}
+                          onChange={(e) =>
+                            void handlePatchLunarProperties('material', mName, [
+                              { prop: 'grain_angle', value: `${e.target.value}deg` },
+                            ])
+                          }
+                        />
+                        <div className="quick-angle-row">
+                          {[
+                            { label: '0° Warp', deg: 0 },
+                            { label: '45° Bias', deg: 45 },
+                            { label: '90° Weft', deg: 90 },
+                          ].map((preset) => (
+                            <button
+                              key={preset.deg}
+                              className={grainDeg === preset.deg ? 'active' : ''}
+                              onClick={() =>
+                                void handlePatchLunarProperties('material', mName, [
+                                  { prop: 'grain_angle', value: `${preset.deg}deg` },
+                                ])
+                              }
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="control-stack">
+                        <div className="control-row">
+                          <label>Roughness</label>
+                          <span className="mono-val">{roughPct}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={10}
+                          max={100}
+                          step={1}
+                          aria-label={`${mName} roughness`}
+                          value={roughPct}
+                          onChange={(e) =>
+                            void handlePatchLunarProperties('material', mName, [
+                              { prop: 'roughness', value: `${e.target.value}%` },
+                            ])
+                          }
+                        />
+                      </div>
+
+                      {mat.appearance.surface && (
+                        <>
+                          <div className="control-stack">
+                            <div className="control-row">
+                              <label>Normal Strength</label>
+                              <span className="mono-val">{normalPct}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              step={5}
+                              aria-label={`${mName} normal strength`}
+                              value={normalPct}
+                              onChange={(e) =>
+                                void handlePatchLunarProperties('material', mName, [
+                                  { prop: 'normal_strength', value: `${e.target.value}%` },
+                                ])
+                              }
+                            />
+                          </div>
+
+                          <div className="control-row">
+                            <label>Tile Scale (mm)</label>
+                            <input
+                              type="number"
+                              min={6}
+                              max={800}
+                              step={2}
+                              style={{ width: 82 }}
+                              aria-label={`${mName} texture scale`}
+                              value={tileScaleMm}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                if (Number.isFinite(val) && val >= 4) {
+                                  void handlePatchLunarProperties('material', mName, [
+                                    { prop: 'texture_scale', value: `${Math.round(val)}mm` },
+                                  ]);
+                                }
+                              }}
+                            />
+                          </div>
+                        </>
+                      )}
+
+                      <div className="control-stack">
+                        <div className="control-row">
+                          <label>Clearcoat</label>
+                          <span className="mono-val">{clearcoatPct}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={60}
+                          step={1}
+                          aria-label={`${mName} clearcoat`}
+                          value={clearcoatPct}
+                          onChange={(e) =>
+                            void handlePatchLunarProperties('material', mName, [
+                              { prop: 'clearcoat', value: `${e.target.value}%` },
+                            ])
+                          }
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {fitAudit && fitAudit.measurements.length > 0 && (
+                  <div className="plugin-card">
+                    <div className="plugin-card-head">
+                      <strong>2D Fit &amp; Ease Audit</strong>
+                      <button
+                        style={{ padding: '2px 6px', fontSize: 10.5 }}
+                        onClick={() => void handleSelectVfsFile('/scene/fit-audit.json')}
+                      >
+                        JSON
+                      </button>
+                    </div>
+                    <div className="fit-table">
+                      {fitAudit.measurements.map((m) => (
+                        <div key={m.zone} className="fit-row">
+                          <span className="fit-zone">{m.zone}</span>
+                          <span className="mono-val">
+                            {m.garmentNetMm.toFixed(0)} / {m.mannequinMm.toFixed(0)}mm
+                            {m.dartIntakeMm > 0 ? ` (-${m.dartIntakeMm.toFixed(0)} dart)` : ''}
+                          </span>
+                          <span
+                            className={`status-pill ${
+                              m.status === 'negative-ease-tight' ? 'err' : 'ok'
+                            }`}
+                          >
+                            {m.easeMm >= 0 ? `+${m.easeMm.toFixed(0)}` : m.easeMm.toFixed(0)}mm
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {strainAudit && (
+                  <div className="plugin-card">
+                    <div className="plugin-card-head">
+                      <strong>Pre-Wrap Strain Audit</strong>
+                      <button
+                        style={{ padding: '2px 6px', fontSize: 10.5 }}
+                        onClick={() => void handleSelectVfsFile('/scene/strain-audit.json')}
+                      >
+                        JSON
+                      </button>
+                    </div>
+                    <div className="kv-grid">
+                      <span>Max Principal σ₁</span>
+                      <span>{strainAudit.globalMaxStretch.toFixed(2)}×</span>
+                      <span>Mean Principal σ₁</span>
+                      <span>{strainAudit.globalMeanStretch.toFixed(2)}×</span>
+                      <span>Area &gt;15% Strain</span>
+                      <span>{Math.round(strainAudit.globalFractionOver15Pct * 100)}%</span>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {sidebarTab === 'plugins' && (
+              <>
+                <div className="section-label">Cordis Hot-Pluggable Extensions</div>
+                {PLUGIN_CATALOG.map((item) => (
+                  <div key={item.id} className="plugin-card">
+                    <div className="plugin-card-head">
+                      <strong style={{ fontFamily: 'var(--mono)', fontSize: 11.5 }}>
+                        {item.title}
+                      </strong>
+                      <button
+                        className={pluginState[item.id] ? 'primary' : ''}
+                        style={{ padding: '2px 8px', fontSize: 11 }}
+                        onClick={() => void handleTogglePlugin(item.id)}
+                      >
+                        {pluginState[item.id] ? 'Active' : 'Off'}
+                      </button>
+                    </div>
+                    <p>{item.desc}</p>
+                  </div>
+                ))}
+
+                {capabilities && (
+                  <div className="plugin-card">
+                    <strong>Live Service Capabilities</strong>
+                    <div className="kv-grid">
+                      <span>Shapes</span>
+                      <span>{capabilities.shapes.length}</span>
+                      <span>Materials</span>
+                      <span>{capabilities.materialProfiles.length}</span>
+                      <span>PBR Surfaces</span>
+                      <span>{capabilities.surfaces.length}</span>
+                      <span>Seam Planners</span>
+                      <span>{capabilities.seamTypes.length}</span>
+                      <span>Custom Blocks</span>
+                      <span>{capabilities.customBlocks.map((b) => b.type).join(', ') || 'none'}</span>
+                      <span>Export Layers</span>
+                      <span>
+                        {capabilities.exportContributors.map((e) => e.id).join(', ') || 'none'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {sidebarTab === 'overlay' && (
+              <>
+                <div className="section-label">VFS CoW Overlay (Guarded Agent Flow)</div>
+                <p style={{ color: 'var(--muted)', fontSize: 11.5, marginTop: 0 }}>
+                  Simulates <code>lunar_propose_edit</code>: mutates an isolated VFS overlay branch,
+                  compiles without touching live <code>/src</code>, and requires explicit human Apply.
+                </p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <input
+                    value={searchText}
+                    onChange={(e) => setSearchText(e.target.value)}
+                    placeholder="Exact search string in /src/project.lunar"
+                  />
+                  <input
+                    value={replaceText}
+                    onChange={(e) => setReplaceText(e.target.value)}
+                    placeholder="Replacement text"
+                  />
+                  <button className="primary" onClick={() => void handleProposeOverlayEdit()}>
+                    Propose Overlay Edit
+                  </button>
+                </div>
+                {proposalError && (
+                  <p className="diag-err" style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>
+                    {proposalError}
+                  </p>
+                )}
+
+                <div className="section-label">Proposals ({proposals.length})</div>
+                {proposals
+                  .slice()
+                  .reverse()
+                  .map((p) => (
+                    <div key={p.id} className="plugin-card">
+                      <div className="plugin-card-head">
+                        <strong style={{ fontFamily: 'var(--mono)' }}>{p.id}</strong>
+                        <span className="status-pill">{p.status}</span>
+                      </div>
+                      <p>
+                        {p.summary} ·{' '}
+                        {p.compile.ok
+                          ? `OK (${(p.compile.cutAreaMm2 / 1e6).toFixed(3)} m²)`
+                          : 'Compile failed'}
+                      </p>
+                      {p.diff[0]?.unifiedDiff && (
+                        <div className="diff-block">{p.diff[0].unifiedDiff}</div>
+                      )}
+                      {p.status === 'pending' && (
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <button
+                            className="primary"
+                            onClick={() => void handleApplyProposal(p.id)}
+                          >
+                            Human Apply
+                          </button>
+                          <button
+                            className="danger"
+                            onClick={() => handleDiscardProposal(p.id)}
+                          >
+                            Discard
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+              </>
+            )}
+          </div>
+        </aside>
+
+        <main className="center-stage">
+          <Viewport3D
+            ir={ir}
+            mannequin={mannequin}
+            panelMeshes={panelMeshes}
+            collisionAudit={collisionAudit}
+            strainFields={strainFields}
+            strainAudit={strainAudit}
+            selectedPanel={selectedPanel}
+            hoveredPanel={hoveredPanel}
+            hoveredSurface={hoveredSurface}
+            onSelectPanel={setSelectedPanel}
+            onHoverSurface={setHoveredSurface}
+          />
+          <PatternView2D
+            svgText={svgText}
+            ir={ir}
+            panelMeshes={panelMeshes}
+            strainFields={strainFields}
+            selectedPanel={selectedPanel}
+            hoveredPanel={hoveredPanel}
+            hoveredSurface={hoveredSurface}
+            onSelectPanel={setSelectedPanel}
+            onHoverSurface={setHoveredSurface}
+          />
+        </main>
+
+        <section className="inspector">
+          <div
+            className="tabs"
+            style={{ justifyContent: 'space-between', alignItems: 'center', padding: '7px 12px' }}
+          >
+            <span style={{ fontFamily: 'var(--mono)', fontSize: 11.5 }}>{selectedVfsPath}</span>
+            <span className="status-pill">{viewerReadOnly ? 'Virtual · Read-Only' : 'Editable'}</span>
+          </div>
+
+          {!viewerReadOnly && selectedVfsPath === '/src/project.lunar' ? (
+            <textarea
+              className="code-editor"
+              spellCheck={false}
+              value={viewerContent}
+              onChange={(e) => void handleEditorChange(e.target.value)}
+            />
+          ) : (
+            <pre className="readonly-pre">{viewerContent}</pre>
+          )}
+
+          {compileResult && compileResult.diagnostics.length > 0 && (
+            <div className="diag-box">
+              {compileResult.diagnostics.map((d, idx) => (
+                <div key={idx} className={d.severity === 'error' ? 'diag-err' : 'diag-warn'}>
+                  [{d.severity.toUpperCase()}] {d.message}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

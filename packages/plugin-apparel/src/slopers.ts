@@ -1,0 +1,344 @@
+import {
+  dedupeAdjacent,
+  nonNegativeLengthMm,
+  offsetPolygon,
+  positiveLengthMm,
+  sampleCubicBezier,
+  type Point2D,
+  type ResolvedPropertyValue,
+  type ShapeCompileResult,
+} from '@lunarstitch/core';
+
+function optLength(
+  props: Record<string, ResolvedPropertyValue>,
+  key: string,
+  fallback: number,
+  panelName: string,
+): number {
+  return props[key] !== undefined ? positiveLengthMm(props[key], `${panelName}.${key}`) : fallback;
+}
+
+function optSeamAllowance(
+  props: Record<string, ResolvedPropertyValue>,
+  panelName: string,
+  fallback = 12,
+): number {
+  return props.seam_allowance !== undefined
+    ? nonNegativeLengthMm(props.seam_allowance, `${panelName}.seam_allowance`)
+    : fallback;
+}
+
+/**
+ * Generates a full symmetric front or back bodice block with smooth cubic
+ * Bézier neckline, sloping shoulders, curved armholes, and waist shaping.
+ * Returns both the inner sew contour (`sewOutline`) and outer cut contour
+ * (`outline`, offset outward by `seamAllowanceMm`).
+ */
+export function buildBodiceBlock(
+  kind: 'front' | 'back',
+  panelName: string,
+  props: Record<string, ResolvedPropertyValue>,
+  x: number,
+  y: number,
+): ShapeCompileResult {
+  const width = positiveLengthMm(props.width, `${panelName}.width`); // chest width across panel
+  const height = positiveLengthMm(props.height, `${panelName}.height`); // waist to high-point shoulder
+  const waistWidth = optLength(props, 'waist_width', width * 0.84, panelName);
+  const shoulderWidth = optLength(props, 'shoulder_width', width * 0.88, panelName);
+  const neckWidth = optLength(props, 'neck_width', width * 0.34, panelName);
+  const neckDrop = optLength(
+    props,
+    'neck_drop',
+    kind === 'front' ? height * 0.19 : height * 0.06,
+    panelName,
+  );
+  const shoulderDrop = optLength(props, 'shoulder_drop', height * 0.085, panelName);
+  const armholeDepth = optLength(props, 'armhole_depth', height * 0.47, panelName);
+  const seamAllowanceMm = optSeamAllowance(props, panelName, 12);
+
+  const cx = x + width / 2;
+  const halfW = width / 2;
+  const halfWaist = waistWidth / 2;
+  const halfShoulder = shoulderWidth / 2;
+  const halfNeck = neckWidth / 2;
+
+  const yWaist = y;
+  const yArmhole = y + height - armholeDepth;
+  const yShoulderTip = y + height - shoulderDrop;
+  const yHps = y + height; // High Point Shoulder
+  const yNeckCenter = yHps - neckDrop;
+
+  // Build CCW sew contour starting from bottom-left waist corner
+  const pWaistL: Point2D = { x: cx - halfWaist, y: yWaist };
+  const pWaistR: Point2D = { x: cx + halfWaist, y: yWaist };
+  const pUnderarmR: Point2D = { x: cx + halfW, y: yArmhole };
+  const pShoulderR: Point2D = { x: cx + halfShoulder, y: yShoulderTip };
+  const pNeckR: Point2D = { x: cx + halfNeck, y: yHps };
+  const pNeckL: Point2D = { x: cx - halfNeck, y: yHps };
+  const pShoulderL: Point2D = { x: cx - halfShoulder, y: yShoulderTip };
+  const pUnderarmL: Point2D = { x: cx - halfW, y: yArmhole };
+
+  const hemEdge: Point2D[] = [pWaistL, pWaistR];
+  const sideRight = sampleCubicBezier(
+    {
+      p0: pWaistR,
+      c1: { x: cx + halfWaist + (halfW - halfWaist) * 0.4, y: yWaist + (yArmhole - yWaist) * 0.38 },
+      c2: { x: cx + halfW, y: yWaist + (yArmhole - yWaist) * 0.72 },
+      p3: pUnderarmR,
+    },
+    10,
+  );
+  const armholeInset = kind === 'front' ? halfW * 0.22 : halfW * 0.14;
+  const armholeRight = sampleCubicBezier(
+    {
+      p0: pUnderarmR,
+      c1: { x: cx + halfW - armholeInset * 0.9, y: yArmhole + (yShoulderTip - yArmhole) * 0.28 },
+      c2: { x: cx + halfShoulder - armholeInset * 0.45, y: yArmhole + (yShoulderTip - yArmhole) * 0.65 },
+      p3: pShoulderR,
+    },
+    14,
+  );
+  const shoulderRight: Point2D[] = [pShoulderR, pNeckR];
+  const neckline = sampleCubicBezier(
+    {
+      p0: pNeckR,
+      c1: { x: cx + halfNeck * 0.55, y: yNeckCenter },
+      c2: { x: cx - halfNeck * 0.55, y: yNeckCenter },
+      p3: pNeckL,
+    },
+    14,
+  );
+  const shoulderLeft: Point2D[] = [pNeckL, pShoulderL];
+  const armholeLeft = sampleCubicBezier(
+    {
+      p0: pShoulderL,
+      c1: { x: cx - halfShoulder + armholeInset * 0.45, y: yArmhole + (yShoulderTip - yArmhole) * 0.65 },
+      c2: { x: cx - halfW + armholeInset * 0.9, y: yArmhole + (yShoulderTip - yArmhole) * 0.28 },
+      p3: pUnderarmL,
+    },
+    14,
+  );
+  const sideLeft = sampleCubicBezier(
+    {
+      p0: pUnderarmL,
+      c1: { x: cx - halfW, y: yWaist + (yArmhole - yWaist) * 0.72 },
+      c2: { x: cx - halfWaist - (halfW - halfWaist) * 0.4, y: yWaist + (yArmhole - yWaist) * 0.38 },
+      p3: pWaistL,
+    },
+    10,
+  );
+
+  const sewOutline = dedupeAdjacent([
+    ...hemEdge,
+    ...sideRight.slice(1),
+    ...armholeRight.slice(1),
+    ...shoulderRight.slice(1),
+    ...neckline.slice(1),
+    ...shoulderLeft.slice(1),
+    ...armholeLeft.slice(1),
+    ...sideLeft.slice(1, -1),
+  ]);
+  const outline = seamAllowanceMm > 0 ? offsetPolygon(sewOutline, seamAllowanceMm) : sewOutline;
+
+  return {
+    width,
+    height,
+    outline,
+    sewOutline,
+    seamAllowanceMm,
+    namedEdges: {
+      waist: hemEdge,
+      hem: hemEdge,
+      side_right: sideRight,
+      armhole_right: armholeRight,
+      shoulder_right: shoulderRight,
+      neckline,
+      shoulder_left: shoulderLeft,
+      armhole_left: armholeLeft,
+      side_left: sideLeft,
+    },
+    metadata: {
+      sloper: `bodice_${kind}`,
+      waistWidth,
+      shoulderWidth,
+      neckWidth,
+      neckDrop,
+      armholeDepth,
+    },
+  };
+}
+
+/**
+ * Generates an A-line / straight / flared skirt panel with curved waist & swept hem.
+ */
+export function buildSkirtPanel(
+  panelName: string,
+  props: Record<string, ResolvedPropertyValue>,
+  x: number,
+  y: number,
+): ShapeCompileResult {
+  const hemWidth = positiveLengthMm(props.width, `${panelName}.width`);
+  const height = positiveLengthMm(props.height, `${panelName}.height`);
+  const waistWidth = optLength(props, 'waist_width', hemWidth * 0.62, panelName);
+  const hipWidth = optLength(props, 'hip_width', Math.max(waistWidth * 1.24, hemWidth * 0.82), panelName);
+  const hipDrop = optLength(props, 'hip_drop', Math.min(height * 0.35, 195), panelName);
+  const waistDrop = props.waist_curve !== undefined ? nonNegativeLengthMm(props.waist_curve, `${panelName}.waist_curve`) : 12;
+  const hemLift = props.hem_curve !== undefined ? nonNegativeLengthMm(props.hem_curve, `${panelName}.hem_curve`) : 14;
+  const seamAllowanceMm = optSeamAllowance(props, panelName, 12);
+
+  const cx = x + hemWidth / 2;
+  const halfHem = hemWidth / 2;
+  const halfHip = hipWidth / 2;
+  const halfWaist = waistWidth / 2;
+
+  const yHemCenter = y;
+  const yHemSide = y + hemLift;
+  const yWaistSide = y + height;
+  const yWaistCenter = y + height - waistDrop;
+  const yHip = y + height - hipDrop;
+
+  const pHemL: Point2D = { x: cx - halfHem, y: yHemSide };
+  const pHemR: Point2D = { x: cx + halfHem, y: yHemSide };
+  const pWaistR: Point2D = { x: cx + halfWaist, y: yWaistSide };
+  const pWaistL: Point2D = { x: cx - halfWaist, y: yWaistSide };
+
+  const hem = sampleCubicBezier(
+    {
+      p0: pHemL,
+      c1: { x: cx - halfHem * 0.45, y: yHemCenter },
+      c2: { x: cx + halfHem * 0.45, y: yHemCenter },
+      p3: pHemR,
+    },
+    14,
+  );
+  const sideRight = sampleCubicBezier(
+    {
+      p0: pHemR,
+      c1: { x: cx + halfHip + (halfHem - halfHip) * 0.35, y: yHemSide + (yHip - yHemSide) * 0.5 },
+      c2: { x: cx + halfHip, y: yHip + (yWaistSide - yHip) * 0.3 },
+      p3: pWaistR,
+    },
+    14,
+  );
+  const waist = sampleCubicBezier(
+    {
+      p0: pWaistR,
+      c1: { x: cx + halfWaist * 0.45, y: yWaistCenter },
+      c2: { x: cx - halfWaist * 0.45, y: yWaistCenter },
+      p3: pWaistL,
+    },
+    14,
+  );
+  const sideLeft = sampleCubicBezier(
+    {
+      p0: pWaistL,
+      c1: { x: cx - halfHip, y: yHip + (yWaistSide - yHip) * 0.3 },
+      c2: { x: cx - halfHip - (halfHem - halfHip) * 0.35, y: yHemSide + (yHip - yHemSide) * 0.5 },
+      p3: pHemL,
+    },
+    14,
+  );
+
+  const sewOutline = dedupeAdjacent([
+    ...hem,
+    ...sideRight.slice(1),
+    ...waist.slice(1),
+    ...sideLeft.slice(1, -1),
+  ]);
+  const outline = seamAllowanceMm > 0 ? offsetPolygon(sewOutline, seamAllowanceMm) : sewOutline;
+
+  return {
+    width: hemWidth,
+    height,
+    outline,
+    sewOutline,
+    seamAllowanceMm,
+    namedEdges: {
+      hem,
+      side_right: sideRight,
+      waist,
+      side_left: sideLeft,
+    },
+    metadata: {
+      sloper: 'skirt_panel',
+      waistWidth,
+      hipWidth,
+      hemWidth,
+      hipDrop,
+    },
+  };
+}
+
+/**
+ * Generates a set-in sleeve block with bell-curve sleeve cap & tapered cuff.
+ */
+export function buildSleevePanel(
+  panelName: string,
+  props: Record<string, ResolvedPropertyValue>,
+  x: number,
+  y: number,
+): ShapeCompileResult {
+  const bicepWidth = positiveLengthMm(props.width, `${panelName}.width`);
+  const height = positiveLengthMm(props.height, `${panelName}.height`);
+  const cuffWidth = optLength(props, 'cuff_width', bicepWidth * 0.68, panelName);
+  const capHeight = optLength(props, 'cap_height', Math.min(height * 0.36, 145), panelName);
+  const seamAllowanceMm = optSeamAllowance(props, panelName, 12);
+
+  const cx = x + bicepWidth / 2;
+  const halfBicep = bicepWidth / 2;
+  const halfCuff = cuffWidth / 2;
+  const yBicep = y + height - capHeight;
+  const yCrown = y + height;
+
+  const pCuffL: Point2D = { x: cx - halfCuff, y };
+  const pCuffR: Point2D = { x: cx + halfCuff, y };
+  const pBicepR: Point2D = { x: cx + halfBicep, y: yBicep };
+  const pCrown: Point2D = { x: cx, y: yCrown };
+  const pBicepL: Point2D = { x: cx - halfBicep, y: yBicep };
+
+  const cuff: Point2D[] = [pCuffL, pCuffR];
+  const underarmRight: Point2D[] = [pCuffR, pBicepR];
+  const capRight = sampleCubicBezier(
+    {
+      p0: pBicepR,
+      c1: { x: cx + halfBicep * 0.62, y: yBicep + capHeight * 0.15 },
+      c2: { x: cx + halfBicep * 0.42, y: yCrown },
+      p3: pCrown,
+    },
+    12,
+  );
+  const capLeft = sampleCubicBezier(
+    {
+      p0: pCrown,
+      c1: { x: cx - halfBicep * 0.42, y: yCrown },
+      c2: { x: cx - halfBicep * 0.62, y: yBicep + capHeight * 0.15 },
+      p3: pBicepL,
+    },
+    12,
+  );
+  const underarmLeft: Point2D[] = [pBicepL, pCuffL];
+  const sleeveCap = dedupeAdjacent([...capRight, ...capLeft.slice(1)]);
+
+  const sewOutline = dedupeAdjacent([
+    ...cuff,
+    ...underarmRight.slice(1),
+    ...sleeveCap.slice(1),
+    ...underarmLeft.slice(1, -1),
+  ]);
+  const outline = seamAllowanceMm > 0 ? offsetPolygon(sewOutline, seamAllowanceMm) : sewOutline;
+
+  return {
+    width: bicepWidth,
+    height,
+    outline,
+    sewOutline,
+    seamAllowanceMm,
+    namedEdges: {
+      cuff,
+      underarm_right: underarmRight,
+      sleeve_cap: sleeveCap,
+      underarm_left: underarmLeft,
+    },
+    metadata: { sloper: 'sleeve_panel', bicepWidth, cuffWidth, capHeight },
+  };
+}

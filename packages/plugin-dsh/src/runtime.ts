@@ -1,0 +1,137 @@
+import { Context, type Fiber } from '@deepseek-ai/cordis';
+import * as corePlugin from '@lunarstitch/core';
+import type { LunarService } from '@lunarstitch/core';
+import * as apparelPlugin from '@lunarstitch/plugin-apparel';
+import * as dslLunarPlugin from '@lunarstitch/plugin-dsl-lunar';
+import * as fabricationPlugin from '@lunarstitch/plugin-fabrication';
+import type { FabricationService } from '@lunarstitch/plugin-fabrication';
+import * as leatherPlugin from '@lunarstitch/plugin-leather';
+import * as mannequinPlugin from '@lunarstitch/plugin-mannequin';
+import type { MannequinService } from '@lunarstitch/plugin-mannequin';
+import * as physicsPlugin from '@lunarstitch/plugin-physics';
+import type { PhysicsSolverStubService } from '@lunarstitch/plugin-physics';
+import * as vfsPlugin from '@lunarstitch/vfs';
+import type { VfsService } from '@lunarstitch/vfs';
+
+export interface LunarPluginFlags {
+  leather?: boolean;
+  apparel?: boolean;
+  mannequin?: boolean;
+  fabrication?: boolean;
+  physics?: boolean;
+}
+
+export interface CreateLunarRuntimeOptions {
+  initialFiles?: Record<string, string | Uint8Array>;
+  entryPath?: string;
+  autoCompile?: boolean;
+  plugins?: LunarPluginFlags;
+}
+
+export interface LunarRuntimeHandle {
+  ctx: Context;
+  readonly ready: Promise<void>;
+  readonly vfs: VfsService;
+  readonly lunar: LunarService;
+  readonly mannequin: MannequinService | undefined;
+  readonly fabrication: FabricationService | undefined;
+  readonly physics: PhysicsSolverStubService | undefined;
+  forks: Record<string, Fiber>;
+  togglePlugin(pluginId: keyof LunarPluginFlags, enabled: boolean): Promise<boolean>;
+  isPluginEnabled(pluginId: keyof LunarPluginFlags): boolean;
+  dispose(): Promise<void>;
+}
+
+const OPTIONAL_PLUGINS = {
+  leather: leatherPlugin,
+  apparel: apparelPlugin,
+  mannequin: mannequinPlugin,
+  fabrication: fabricationPlugin,
+  physics: physicsPlugin,
+} as const;
+
+/**
+ * Bootstraps a complete, browser- and Node-compatible Cordis runtime with VFS
+ * and the requested LunarStitch domain plugins.
+ *
+ * Every optional domain plugin is mounted as an independent Cordis fiber so it
+ * can be dynamically enabled/disabled at runtime with automatic effect reversal.
+ */
+export function createLunarRuntime(options: CreateLunarRuntimeOptions = {}): LunarRuntimeHandle {
+  const ctx = new Context();
+  const flags: Required<LunarPluginFlags> = {
+    leather: options.plugins?.leather ?? true,
+    apparel: options.plugins?.apparel ?? true,
+    mannequin: options.plugins?.mannequin ?? true,
+    fabrication: options.plugins?.fabrication ?? true,
+    physics: options.plugins?.physics ?? true,
+  };
+
+  const forks: Record<string, Fiber> = {};
+
+  const togglePlugin = async (
+    pluginId: keyof LunarPluginFlags,
+    enabled: boolean,
+  ): Promise<boolean> => {
+    const existing = forks[pluginId];
+    if (enabled && !existing) {
+      const fiber = ctx.plugin(OPTIONAL_PLUGINS[pluginId]);
+      forks[pluginId] = fiber;
+      await fiber;
+      return true;
+    }
+    if (!enabled && existing) {
+      delete forks[pluginId];
+      await existing.dispose();
+      return false;
+    }
+    return Boolean(forks[pluginId]);
+  };
+
+  const ready = (async () => {
+    forks.vfs = await ctx.plugin(vfsPlugin, { initialFiles: options.initialFiles });
+    forks.core = await ctx.plugin(corePlugin);
+    forks.dslLunar = await ctx.plugin(dslLunarPlugin, {
+      entryPath: options.entryPath ?? '/src/project.lunar',
+      autoCompile: options.autoCompile ?? true,
+    });
+    for (const key of Object.keys(OPTIONAL_PLUGINS) as Array<keyof LunarPluginFlags>) {
+      if (flags[key]) {
+        await togglePlugin(key, true);
+      }
+    }
+  })();
+
+  return {
+    ctx,
+    ready,
+    get vfs(): VfsService {
+      const s = ctx.get('vfs');
+      if (!s) throw new Error('VfsService is not active');
+      return s;
+    },
+    get lunar(): LunarService {
+      const s = ctx.get('lunar');
+      if (!s) throw new Error('LunarService is not active');
+      return s;
+    },
+    get mannequin(): MannequinService | undefined {
+      return ctx.get('mannequin');
+    },
+    get fabrication(): FabricationService | undefined {
+      return ctx.get('fabrication');
+    },
+    get physics(): PhysicsSolverStubService | undefined {
+      return ctx.get('physics');
+    },
+    forks,
+    togglePlugin,
+    isPluginEnabled: (id) => Boolean(forks[id]),
+    async dispose() {
+      await ready;
+      for (const fork of Object.values(forks).reverse()) {
+        await fork.dispose();
+      }
+    },
+  };
+}

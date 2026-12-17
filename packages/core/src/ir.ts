@@ -1,0 +1,418 @@
+import type { Bounds2D, Point2D, Point3D } from './geometry.ts';
+import type { Quantity } from './units.ts';
+
+export type ResolvedPropertyValue = string | number | boolean | Quantity;
+
+export interface ParsedBlock {
+  type: string;
+  name: string;
+  properties: Record<string, ResolvedPropertyValue>;
+}
+
+export interface SurfaceDescriptor {
+  schemaVersion: number;
+  ref: string;
+  surfaceVersion: string;
+  mode: 'scalar-only' | 'pbr-texture-set';
+  label: string;
+  physicalTileMm: { width: number; height: number } | null;
+  textureScaleMm: number | null;
+  normalStrength: number;
+  albedoReferenceFactor: [number, number, number];
+  assetContentId: string;
+  assetContentHash: string;
+  assetContentHashAlgorithm: string;
+  source: { url: string; author: string; license: string } | null;
+  maps: Record<string, Record<string, unknown>>;
+}
+
+export interface MaterialProfileDefinition {
+  schemaVersion: number;
+  profileRef: string;
+  profileVersion: string;
+  family: string;
+  feel: string;
+  label: string;
+  calibrated: boolean;
+  evidenceStatus: string;
+  evidence: { basis: string; note: string };
+  appearance: {
+    shadingModel: string;
+    baseColorFactor: [number, number, number, number];
+    metallicFactor: number;
+    roughnessFactor: number;
+    clearcoat?: {
+      clearcoatFactor: number;
+      clearcoatRoughnessFactor: number;
+    };
+    surface?: SurfaceDescriptor;
+  };
+  mechanics: {
+    representation: string;
+    thicknessM: number;
+    arealDensityKgM2: number | null;
+    workingStrainX: number;
+    workingStrainY: number;
+    frictionCoefficient: number;
+    damping: number;
+    complianceScale: {
+      stretch: number;
+      shear: number;
+      bend: number;
+    };
+  };
+  fabrication: {
+    grainAngleRad: number;
+    allowedQuarterTurn: boolean;
+  };
+}
+
+export interface ResolvedMaterial {
+  name: string;
+  family: string;
+  profileRef: string;
+  profileVersion: string;
+  profileSource: 'library-profile' | 'legacy-inline-fallback';
+  snapshotHash: string;
+  contentHash: string;
+  provenanceHash: string;
+  hashAlgorithm: string;
+  overridePaths: string[];
+  evidence: { basis: string; note: string };
+  appearance: MaterialProfileDefinition['appearance'];
+  mechanics: MaterialProfileDefinition['mechanics'];
+  fabrication: MaterialProfileDefinition['fabrication'];
+  thickness: number; // mm
+  arealDensity: number | null; // kg/m^2
+  workingStrainX: number;
+  workingStrainY: number;
+  shear: number;
+  bend: number;
+  friction: number;
+  temper: string;
+}
+
+export interface CompiledPart {
+  name: string;
+  label: string;
+  role: string;
+  implicit: boolean;
+  panelNames: string[];
+  materialNames: string[];
+  layers: string[];
+  cutAreaMm2: number;
+}
+
+export interface CompiledThread {
+  name: string;
+  diameter: number;
+  tailEach: number;
+}
+
+export interface PanelBodyPlacement {
+  mannequin?: string;
+  zone: string; // e.g. 'front_torso' | 'back_torso' | 'front_skirt' | 'back_skirt' | 'left_sleeve' | 'right_sleeve'
+  anchorLandmark?: string;
+  offsetMm: number;
+  wrapAngleDeg?: number;
+  side?: 'center' | 'left' | 'right';
+}
+
+export interface CompiledPanel {
+  name: string;
+  shape: string;
+  material: string;
+  part: string;
+  layer: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  radius?: number;
+  topRadius?: number;
+  bottomRadius?: number;
+  topWidth?: number;
+  seamAllowanceMm?: number;
+  /** Authoritative outer cut contour in panel-space / sheet mm. */
+  outline: Point2D[];
+  /** Optional inner stitch/sew contour (for apparel panels with seam allowance). */
+  sewOutline?: Point2D[];
+  /** Named edge subsets in panel-local/sheet mm for semantic path referencing. */
+  namedEdges?: Record<string, Point2D[]>;
+  area: number;
+  bodyPlacement?: PanelBodyPlacement;
+  metadata?: Record<string, unknown>;
+}
+
+export interface CompiledPath {
+  name: string;
+  kind: string;
+  panel: string;
+  fabrication: 'mark' | 'none';
+  points: Point2D[];
+  inset?: number;
+  edge?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface ThreadEstimate {
+  count: number;
+  length: number;
+  components: Record<string, number>;
+  method: string;
+}
+
+export interface CompiledSeam {
+  name: string;
+  type: string;
+  craftDomain: string;
+  construction: string;
+  pathA: string;
+  pathB: string;
+  thread?: string;
+  assembledThickness: number;
+  plan: Record<string, unknown>;
+  threadEstimate: ThreadEstimate;
+  withinTolerance: boolean;
+  constructionIntent?: Record<string, unknown>;
+  assembly?: string;
+  overlay?: string;
+  cableSchedule?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+}
+
+export interface CompiledAnchor {
+  name: string;
+  panel: string;
+  x: number;
+  y: number;
+  point: Point2D;
+}
+
+export interface CompiledOverlay {
+  name: string;
+  panel: string;
+  overPanel: string;
+  clearance: number;
+  contact: boolean;
+  selfContact: boolean;
+  minimumMidSurfaceGap: number;
+}
+
+export interface CompiledAssembly {
+  name: string;
+  start: number;
+  end: number;
+  label: string;
+  kind: string;
+}
+
+export interface CompiledGather {
+  name: string;
+  overlay: string;
+  panel: string;
+  path: string;
+  anchor: string;
+  assembly: string;
+  sourceLength: number;
+  targetLength: number;
+  ratio: number;
+  rotation: number;
+  compliance: number;
+  spacing: number;
+  minimumMidSurfaceGap: number;
+}
+
+export interface CompiledPlacement {
+  name: string;
+  kind: string;
+  panel: string;
+  overlay: string;
+  gather: string;
+  assembly: string;
+  normalOffset: number;
+  rotation: number;
+  holdUntil: string;
+}
+
+export interface CompiledFixture {
+  name: string;
+  kind: string;
+  anchor?: string;
+  panel?: string;
+  target: string;
+  influenceRadius: number | null;
+  compliance: number;
+  enabled: boolean;
+  terminal: boolean;
+  label: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface NestingPlacement {
+  panel: string;
+  part: string;
+  layer: string;
+  material: string | null;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotationDeg: number;
+}
+
+export interface CompiledLayout {
+  name: string;
+  material: string;
+  gap: number;
+  rotation: string;
+  method: string;
+  optimality: string;
+  pieceAreaMm2: number;
+  bounds: {
+    widthMm: number;
+    heightMm: number;
+    rectangleAreaMm2: number;
+    utilization: number;
+  };
+  placements: NestingPlacement[];
+}
+
+export interface CompiledBom {
+  parts: Array<{
+    part: string;
+    label: string;
+    role: string;
+    implicit: boolean;
+    panels: string[];
+    materials: string[];
+    layers: string[];
+    cutAreaMm2: number;
+  }>;
+  panels: Array<{
+    panel: string;
+    part: string;
+    layer: string;
+    material: string;
+    family: string;
+    thickness: number;
+    areaMm2: number;
+  }>;
+  materials: Array<{
+    material: string;
+    family: string;
+    thickness: number;
+    panels: string[];
+    parts: string[];
+    pieceAreaMm2: number;
+    layoutBounds: Bounds2D & {
+      widthMm: number;
+      heightMm: number;
+      rectangleAreaMm2: number;
+      utilization: number;
+    };
+    recommendedLayouts: string[];
+  }>;
+  cutAreaMm2: number;
+  leatherAreaMm2: number;
+  thread: Array<{
+    seam: string;
+    type: string;
+    thread: string | null;
+    segments: number;
+    lengthMm: number;
+    holePairs: number;
+    holesTotal: number;
+  }>;
+  holesTotal: number;
+  warnings: string[];
+}
+
+export interface CompilerDiagnostic {
+  severity: 'error' | 'warning' | 'info';
+  message: string;
+  blockType?: string;
+  blockName?: string;
+  line?: number;
+  column?: number;
+}
+
+export interface LunarIr {
+  schemaVersion: '2.0.0';
+  project: {
+    name: string;
+    sourceVersion: number;
+    units: 'mm';
+    domains: string[];
+  };
+  parameters: Record<string, Quantity>;
+  simulation: Record<string, unknown> | null;
+  materials: Record<string, ResolvedMaterial>;
+  parts: Record<string, CompiledPart>;
+  threads: Record<string, CompiledThread>;
+  panels: Record<string, CompiledPanel>;
+  paths: Record<string, CompiledPath>;
+  anchors: Record<string, CompiledAnchor>;
+  overlays: Record<string, CompiledOverlay>;
+  assemblies: Record<string, CompiledAssembly>;
+  gathers: Record<string, CompiledGather>;
+  placements: Record<string, CompiledPlacement>;
+  fixtures: Record<string, CompiledFixture>;
+  seams: Record<string, CompiledSeam>;
+  layouts: Record<string, CompiledLayout>;
+  /** Plugin-owned domain extensions (e.g., leather, apparel, mannequin). */
+  extensions: Record<string, Record<string, unknown>>;
+  bom: CompiledBom;
+  diagnostics: CompilerDiagnostic[];
+}
+
+export interface CompileResult {
+  ok: boolean;
+  sourcePath?: string;
+  sourceHash: string;
+  ir: LunarIr | null;
+  diagnostics: CompilerDiagnostic[];
+}
+
+export interface ExportLayerElement {
+  id: string;
+  kind: 'polyline' | 'polygon' | 'circle' | 'line' | 'text';
+  points?: Point2D[];
+  center?: Point2D;
+  radius?: number;
+  text?: string;
+  angleDeg?: number;
+  attributes?: Record<string, string>;
+}
+
+export interface ExportLayerContribution {
+  layerId: string;
+  stroke: string;
+  strokeWidth?: number;
+  dashArray?: string;
+  elements: ExportLayerElement[];
+  extraFiles?: Array<{
+    fileName: string;
+    mediaType: string;
+    content: string;
+  }>;
+}
+
+export interface PanelMesh3D {
+  panelName: string;
+  partName: string;
+  materialName: string;
+  positions: number[]; // flat [x,y,z,...] in meters
+  indices: number[];
+  uvs: number[]; // normalized [0..1] panel-box UVs
+  /** Authoritative 2D panel-local coordinates [x0, y0, x1, y1, ...] in mm relative to panel origin. */
+  panelCoordsMm: number[];
+  center: Point3D;
+}
+
+export interface SolverStatus {
+  solverId: string;
+  ready: boolean;
+  mode: 'stub' | 'static' | 'dynamic';
+  note: string;
+}

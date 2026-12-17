@@ -1,0 +1,98 @@
+lunarstitch 0.1;
+
+// A deliberately adjustable envelope rather than a single MacBook generation.
+project "MacBook 13 Leather Sleeve" {
+  units mm;
+
+  param device_width = 305mm;
+  param device_height = 215mm;
+  param device_depth = 16mm;
+  param ease = 7mm;
+  param seam_allowance = 9mm;
+  param panel_gap = 24mm;
+  param cutting_gap = 4mm;
+
+  material veg_tan {
+    profile = medium;
+    thickness = 1.8mm;
+    areal_density = 1.55kg/m2;
+    // Conservative working-strain caps for the preview, pending coupon tests.
+    working_strain_x = 1.5%;
+    working_strain_y = 2.0%;
+    shear = 8%;
+    bend = 0.72;
+    friction = 0.58;
+    temper = medium;
+    base_color = "#6E4631";
+    roughness = 85%;
+    clearcoat = 3%;
+    surface = "polyhaven.brown-leather@1";
+    texture_scale = 400mm;
+    normal_strength = 95%;
+  }
+
+  thread waxed_poly_08 {
+    diameter = 0.8mm;
+    tail_each = 120mm;
+  }
+
+  // A slanted slot approximates a French-iron / diamond-awl mark.
+  hole french_385 {
+    shape = slot;
+    width = 0.9mm;
+    height = 2.0mm;
+    angle = 45deg;
+    operation = punch;
+    teeth = 6;
+  }
+
+  panel front {
+    shape = rounded_rect;
+    material = veg_tan;
+    width = device_width + 2 * ease + 2 * seam_allowance;
+    height = device_height + ease + seam_allowance + device_depth / 2;
+    radius = 16mm;
+    origin_x = 0mm;
+    origin_y = 0mm;
+  }
+
+  panel back {
+    shape = rounded_rect;
+    material = veg_tan;
+    width = device_width + 2 * ease + 2 * seam_allowance;
+    height = device_height + ease + seam_allowance + device_depth / 2;
+    radius = 16mm;
+    origin_x = device_width + 2 * ease + 2 * seam_allowance + panel_gap;
+    origin_y = 0mm;
+  }
+
+  // A manufacturing layout suggestion. Fixed rotation preserves grain direction.
+  layout knife_cut {
+    material = veg_tan;
+    gap = cutting_gap;
+    rotation = fixed;
+  }
+
+  path front_stitch {
+    kind = inset_open_perimeter;
+    panel = front;
+    inset = 5mm;
+  }
+
+  path back_stitch {
+    kind = inset_open_perimeter;
+    panel = back;
+    inset = 5mm;
+  }
+
+  seam sleeve_perimeter {
+    type = saddle;
+    path_a = front_stitch;
+    path_b = back_stitch;
+    thread = waxed_poly_08;
+    hole = french_385;
+    pitch = 3.85mm;
+    end_margin = 4mm;
+    pitch_tolerance = 12%;
+  }
+}

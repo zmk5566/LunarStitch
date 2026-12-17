@@ -1,0 +1,855 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import {
+  buildPhysicalMaterialUvs,
+  resolveMaterialTintGain,
+  resolvePanelAppearance,
+  type LunarIr,
+  type PanelMesh3D,
+} from '@lunarstitch/core';
+import type {
+  CompiledMannequin,
+  PanelStrainField,
+  SceneCollisionAudit,
+  SceneStrainAudit,
+} from '@lunarstitch/plugin-mannequin';
+import { linearRgbToHex } from './source-patcher.ts';
+import {
+  map3dTriangleHitToLinkedSurface,
+  strainColorHex,
+  type LinkedSurfacePoint,
+} from './surface-correspondence.ts';
+import { StudioSurfaceTextureLibrary } from './surface-textures.ts';
+
+export type ViewportDisplayMode = 'material' | 'strain' | 'mesh';
+type CameraPreset = '3/4' | 'front' | 'side' | 'back' | 'top';
+
+interface Viewport3DProps {
+  ir: LunarIr | null;
+  mannequin: CompiledMannequin | null;
+  panelMeshes: PanelMesh3D[];
+  collisionAudit: SceneCollisionAudit | null;
+  strainFields: Record<string, PanelStrainField>;
+  strainAudit: SceneStrainAudit | null;
+  selectedPanel: string | null;
+  hoveredPanel: string | null;
+  hoveredSurface: LinkedSurfacePoint | null;
+  onSelectPanel: (panelName: string | null) => void;
+  onHoverSurface: (surface: LinkedSurfacePoint | null) => void;
+}
+
+const STRAIN_STOPS = {
+  compressDeep: new THREE.Color('#2563eb'),
+  compressMild: new THREE.Color('#38bdf8'),
+  isometric: new THREE.Color('#22c55e'),
+  stretchMild: new THREE.Color('#eab308'),
+  stretchHigh: new THREE.Color('#f97316'),
+  stretchSevere: new THREE.Color('#dc2626'),
+};
+
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+
+function computeStrainVertexColors(
+  vertexCount: number,
+  field: PanelStrainField | undefined,
+): Float32Array {
+  const colors = new Float32Array(vertexCount * 3);
+  const c = new THREE.Color();
+
+  for (let i = 0; i < vertexCount; i += 1) {
+    const sMax = field?.vertexMaxStretch[i] ?? 1;
+    const sMin = field?.vertexMinStretch[i] ?? 1;
+    const stretchExcess = Math.max(0, sMax - 1);
+    const compressExcess = Math.max(0, 1 - sMin);
+
+    if (compressExcess > stretchExcess && sMin < 0.96) {
+      if (sMin >= 0.82) {
+        const t = (0.96 - sMin) / 0.14;
+        c.copy(STRAIN_STOPS.isometric).lerp(STRAIN_STOPS.compressMild, Math.min(1, Math.max(0, t)));
+      } else {
+        const t = (0.82 - sMin) / 0.22;
+        c.copy(STRAIN_STOPS.compressMild).lerp(
+          STRAIN_STOPS.compressDeep,
+          Math.min(1, Math.max(0, t)),
+        );
+      }
+    } else if (sMax <= 1.03) {
+      c.copy(STRAIN_STOPS.isometric);
+    } else if (sMax <= 1.25) {
+      const t = (sMax - 1.03) / 0.22;
+      c.copy(STRAIN_STOPS.isometric).lerp(STRAIN_STOPS.stretchMild, t);
+    } else if (sMax <= 1.65) {
+      const t = (sMax - 1.25) / 0.4;
+      c.copy(STRAIN_STOPS.stretchMild).lerp(STRAIN_STOPS.stretchHigh, t);
+    } else {
+      const t = Math.min(1, (sMax - 1.65) / 0.65);
+      c.copy(STRAIN_STOPS.stretchHigh).lerp(STRAIN_STOPS.stretchSevere, t);
+    }
+
+    colors[i * 3] = c.r;
+    colors[i * 3 + 1] = c.g;
+    colors[i * 3 + 2] = c.b;
+  }
+  return colors;
+}
+
+function computeSmoothNormals(positions: number[], indices: number[]): Float32Array {
+  const accum = new Map<string, [number, number, number]>();
+  const keyOf = (i: number) =>
+    `${Math.round(positions[i] * 2000)},${Math.round(positions[i + 1] * 2000)},${Math.round(positions[i + 2] * 2000)}`;
+
+  for (let t = 0; t < indices.length; t += 3) {
+    const i0 = indices[t] * 3;
+    const i1 = indices[t + 1] * 3;
+    const i2 = indices[t + 2] * 3;
+    const ax = positions[i1] - positions[i0];
+    const ay = positions[i1 + 1] - positions[i0 + 1];
+    const az = positions[i1 + 2] - positions[i0 + 2];
+    const bx = positions[i2] - positions[i0];
+    const by = positions[i2 + 1] - positions[i0 + 1];
+    const bz = positions[i2 + 2] - positions[i0 + 2];
+    const nx = ay * bz - az * by;
+    const ny = az * bx - ax * bz;
+    const nz = ax * by - ay * bx;
+    for (const idx of [i0, i1, i2]) {
+      const k = keyOf(idx);
+      const cur = accum.get(k);
+      if (cur) {
+        cur[0] += nx;
+        cur[1] += ny;
+        cur[2] += nz;
+      } else {
+        accum.set(k, [nx, ny, nz]);
+      }
+    }
+  }
+
+  const normals = new Float32Array(positions.length);
+  for (let i = 0; i < positions.length; i += 3) {
+    const v = accum.get(keyOf(i)) ?? [0, 1, 0];
+    const len = Math.hypot(v[0], v[1], v[2]) || 1;
+    normals[i] = v[0] / len;
+    normals[i + 1] = v[1] / len;
+    normals[i + 2] = v[2] / len;
+  }
+  return normals;
+}
+
+function createLinkedSurfaceMarker(): {
+  group: THREE.Group;
+  dotMat: THREE.MeshBasicMaterial;
+  ringMat: THREE.MeshBasicMaterial;
+} {
+  const group = new THREE.Group();
+  group.visible = false;
+  group.renderOrder = 999;
+
+  const dotGeo = new THREE.SphereGeometry(0.0085, 16, 16);
+  const dotMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.98,
+  });
+  const dot = new THREE.Mesh(dotGeo, dotMat);
+  dot.renderOrder = 1001;
+  group.add(dot);
+
+  const haloGeo = new THREE.RingGeometry(0.012, 0.0185, 32);
+  haloGeo.rotateX(-Math.PI / 2);
+  const haloMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.92,
+  });
+  const halo = new THREE.Mesh(haloGeo, haloMat);
+  halo.renderOrder = 1000;
+  group.add(halo);
+
+  const ringGeo = new THREE.RingGeometry(0.0185, 0.0235, 32);
+  ringGeo.rotateX(-Math.PI / 2);
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    transparent: true,
+    opacity: 0.95,
+  });
+  const ring = new THREE.Mesh(ringGeo, ringMat);
+  ring.renderOrder = 1001;
+  group.add(ring);
+
+  return { group, dotMat, ringMat };
+}
+
+export function Viewport3D({
+  ir,
+  mannequin,
+  panelMeshes,
+  collisionAudit,
+  strainFields,
+  strainAudit,
+  selectedPanel,
+  hoveredPanel,
+  hoveredSurface,
+  onSelectPanel,
+  onHoverSurface,
+}: Viewport3DProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [showLandmarks, setShowLandmarks] = useState(true);
+  const [displayMode, setDisplayMode] = useState<ViewportDisplayMode>('material');
+  const [pbrSurfaceSummary, setPbrSurfaceSummary] = useState<string>('Scalar');
+
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const contentGroupRef = useRef<THREE.Group | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const textureLibRef = useRef<StudioSurfaceTextureLibrary | null>(null);
+  const panelObjectMapRef = useRef<Map<string, THREE.Mesh>>(new Map());
+  const panelMeshDataMapRef = useRef<Map<string, PanelMesh3D>>(new Map());
+  const linkedMarkerRef = useRef<ReturnType<typeof createLinkedSurfaceMarker> | null>(null);
+  const lastModeRef = useRef<'mannequin' | 'flat' | null>(null);
+
+  const latestRef = useRef({
+    ir,
+    strainFields,
+    onSelectPanel,
+    onHoverSurface,
+  });
+  latestRef.current = { ir, strainFields, onSelectPanel, onHoverSurface };
+
+  const applyCameraPreset = useCallback(
+    (preset: CameraPreset) => {
+      const camera = cameraRef.current;
+      const controls = controlsRef.current;
+      if (!camera || !controls) return;
+
+      if (mannequin) {
+        const midY =
+          (mannequin.colliderProxy.bounds.min.y + mannequin.colliderProxy.bounds.max.y) / 2;
+        const targetY = midY + 0.04;
+        controls.target.set(0, targetY, 0);
+        if (preset === 'front') {
+          camera.position.set(0, targetY + 0.04, 1.35);
+        } else if (preset === 'side') {
+          camera.position.set(1.35, targetY + 0.04, 0.02);
+        } else if (preset === 'back') {
+          camera.position.set(0, targetY + 0.04, -1.35);
+        } else if (preset === 'top') {
+          camera.position.set(0, targetY + 1.05, 0.14);
+        } else {
+          camera.position.set(0.76, targetY + 0.14, 1.38);
+        }
+      } else {
+        controls.target.set(0, 0.01, 0);
+        if (preset === 'top') {
+          camera.position.set(0, 1.05, 0.05);
+        } else if (preset === 'front') {
+          camera.position.set(0, 0.55, 0.85);
+        } else if (preset === 'side') {
+          camera.position.set(0.95, 0.48, 0.02);
+        } else if (preset === 'back') {
+          camera.position.set(0, 0.55, -0.85);
+        } else {
+          camera.position.set(0.32, 0.82, 0.68);
+        }
+      }
+      controls.update();
+    },
+    [mannequin],
+  );
+
+  // Initialize Three.js renderer, linked 3D reticle marker, and pointer listeners once
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x11141a);
+    sceneRef.current = scene;
+
+    const camera = new THREE.PerspectiveCamera(
+      40,
+      Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
+      0.01,
+      20,
+    );
+    camera.position.set(0.75, 1.32, 1.35);
+    cameraRef.current = camera;
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
+    container.appendChild(renderer.domElement);
+
+    const textureLib = new StudioSurfaceTextureLibrary(
+      Math.min(8, renderer.capabilities.getMaxAnisotropy()),
+    );
+    textureLibRef.current = textureLib;
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.target.set(0, 1.05, 0);
+    controlsRef.current = controls;
+
+    // Three-point atelier lighting tuned for normal-mapped fabrics & leather clearcoat
+    scene.add(new THREE.HemisphereLight(0xf6f2ea, 0x262c38, 0.88));
+    const keyLight = new THREE.DirectionalLight(0xfff5e6, 1.65);
+    keyLight.position.set(2.2, 3.4, 2.6);
+    scene.add(keyLight);
+    const fillLight = new THREE.DirectionalLight(0xa8c5f0, 0.72);
+    fillLight.position.set(-2.4, 1.8, -1.8);
+    scene.add(fillLight);
+    const rimLight = new THREE.DirectionalLight(0xffe7c4, 0.45);
+    rimLight.position.set(-0.6, 2.6, -2.8);
+    scene.add(rimLight);
+
+    const grid = new THREE.GridHelper(3, 30, 0x384152, 0x202530);
+    scene.add(grid);
+
+    const contentGroup = new THREE.Group();
+    scene.add(contentGroup);
+    contentGroupRef.current = contentGroup;
+
+    // Permanent 3D linked hover reticle (never rebuilt on mousemove)
+    const linkedMarker = createLinkedSurfaceMarker();
+    scene.add(linkedMarker.group);
+    linkedMarkerRef.current = linkedMarker;
+
+    // Raycaster for live 3D <-> 2D point-to-point hover & click selection
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let downX = 0;
+    let downY = 0;
+    let isPointerDown = false;
+    let lastHoverPanel: string | null = null;
+
+    const castToPanels = (e: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const meshes = [...panelObjectMapRef.current.values()];
+      return raycaster.intersectObjects(meshes, false);
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      isPointerDown = true;
+      downX = e.clientX;
+      downY = e.clientY;
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (isPointerDown) return;
+      const { ir: currentIr, strainFields: currentStrain, onHoverSurface: emitHover } =
+        latestRef.current;
+      if (!currentIr) return;
+
+      const hits = castToPanels(e);
+      if (hits.length > 0 && hits[0].face) {
+        const hit = hits[0];
+        const face = hit.face!;
+        const panelName = String(hit.object.userData.panelName ?? '');
+        const pm = panelMeshDataMapRef.current.get(panelName);
+        if (pm) {
+          const linked = map3dTriangleHitToLinkedSurface(
+            currentIr,
+            pm,
+            [face.a, face.b, face.c],
+            [hit.point.x, hit.point.y, hit.point.z],
+            currentStrain[panelName],
+          );
+          if (linked) {
+            renderer.domElement.style.cursor = 'crosshair';
+            lastHoverPanel = panelName;
+            emitHover(linked);
+            return;
+          }
+        }
+      }
+
+      if (lastHoverPanel !== null) {
+        lastHoverPanel = null;
+        renderer.domElement.style.cursor = 'grab';
+        emitHover(null);
+      }
+    };
+
+    const onPointerLeave = () => {
+      isPointerDown = false;
+      if (lastHoverPanel !== null) {
+        lastHoverPanel = null;
+        renderer.domElement.style.cursor = 'grab';
+        latestRef.current.onHoverSurface(null);
+      }
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      isPointerDown = false;
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
+      const hits = castToPanels(e);
+      if (hits.length > 0) {
+        const panelName = String(hits[0].object.userData.panelName ?? '');
+        latestRef.current.onSelectPanel(panelName || null);
+      }
+    };
+
+    renderer.domElement.style.cursor = 'grab';
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
+    renderer.domElement.addEventListener('pointerleave', onPointerLeave);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
+
+    let frameId = 0;
+    const animate = () => {
+      frameId = requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    };
+    animate();
+
+    const resizeObserver = new ResizeObserver(() => {
+      const w = Math.max(1, container.clientWidth);
+      const h = Math.max(1, container.clientHeight);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    });
+    resizeObserver.observe(container);
+
+    return () => {
+      cancelAnimationFrame(frameId);
+      resizeObserver.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      controls.dispose();
+      linkedMarker.group.traverse((obj) => {
+        if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
+        const m = (obj as THREE.Mesh).material;
+        if (Array.isArray(m)) m.forEach((x) => x.dispose());
+        else if (m) m.dispose();
+      });
+      void textureLib.dispose();
+      textureLibRef.current = null;
+      renderer.dispose();
+      container.removeChild(renderer.domElement);
+    };
+  }, []);
+
+  // Rebuild scene geometry ONLY when IR / mannequin / panel meshes / displayMode / landmarks change
+  useEffect(() => {
+    const group = contentGroupRef.current;
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    const textureLib = textureLibRef.current;
+    if (!group || !camera || !controls) return;
+
+    let cancelled = false;
+
+    while (group.children.length > 0) {
+      const child = group.children.pop()!;
+      group.remove(child);
+      child.traverse((obj) => {
+        if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
+        const mat = (obj as THREE.Mesh).material;
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+        else if (mat) mat.dispose();
+      });
+    }
+    panelObjectMapRef.current.clear();
+    panelMeshDataMapRef.current.clear();
+
+    // 1. Render parametric mannequin (dressmaker form + stand + tailoring tapes + landmarks)
+    if (mannequin) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(mannequin.mesh.positions, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(mannequin.mesh.normals, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(mannequin.mesh.uvs, 2));
+      geo.setIndex(mannequin.mesh.indices);
+
+      const formMat = new THREE.MeshStandardMaterial({
+        color: displayMode === 'strain' ? 0x6b7280 : 0xd9cbb8,
+        roughness: 0.9,
+        metalness: 0.02,
+      });
+      group.add(new THREE.Mesh(geo, formMat));
+
+      const minY = mannequin.colliderProxy.bounds.min.y;
+      const maxY = mannequin.colliderProxy.bounds.max.y;
+      const poleGeo = new THREE.CylinderGeometry(0.014, 0.016, minY, 16);
+      const poleMat = new THREE.MeshStandardMaterial({
+        color: 0x3b404c,
+        metalness: 0.7,
+        roughness: 0.35,
+      });
+      const pole = new THREE.Mesh(poleGeo, poleMat);
+      pole.position.set(0, minY / 2, -0.005);
+      group.add(pole);
+
+      const baseGeo = new THREE.CylinderGeometry(0.18, 0.2, 0.02, 24);
+      const baseMesh = new THREE.Mesh(baseGeo, poleMat);
+      baseMesh.position.set(0, 0.01, -0.005);
+      group.add(baseMesh);
+
+      const finialGeo = new THREE.SphereGeometry(0.032, 18, 12);
+      const finialMat = new THREE.MeshStandardMaterial({
+        color: 0xb88b4a,
+        metalness: 0.65,
+        roughness: 0.3,
+      });
+      const finial = new THREE.Mesh(finialGeo, finialMat);
+      finial.position.set(0, maxY + 0.026, -0.005);
+      group.add(finial);
+
+      for (const ringPts of Object.values(mannequin.measurementRings)) {
+        const lineGeo = new THREE.BufferGeometry().setFromPoints(
+          ringPts.map((p) => new THREE.Vector3(p.x, p.y, p.z)),
+        );
+        const lineMat = new THREE.LineBasicMaterial({ color: 0xd8a463 });
+        group.add(new THREE.Line(lineGeo, lineMat));
+      }
+
+      if (showLandmarks) {
+        const lmGeo = new THREE.SphereGeometry(0.007, 10, 10);
+        const lmMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+        for (const lm of Object.values(mannequin.landmarks)) {
+          const pin = new THREE.Mesh(lmGeo, lmMat);
+          pin.position.set(lm.position.x, lm.position.y, lm.position.z);
+          group.add(pin);
+        }
+      }
+    }
+
+    // 2. Render 3D panel meshes with physical-mm UVs + PBR material correspondence or Strain Heatmap
+    const activeSurfaces = new Set<string>();
+    const pendingTextures: Array<Promise<void>> = [];
+
+    for (const pm of panelMeshes) {
+      if (pm.indices.length === 0) continue;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pm.positions, 3));
+      geo.setAttribute(
+        'normal',
+        new THREE.Float32BufferAttribute(computeSmoothNormals(pm.positions, pm.indices), 3),
+      );
+      geo.setIndex(pm.indices);
+
+      const appearance =
+        ir && ir.panels[pm.panelName] ? resolvePanelAppearance(ir, pm.panelName) : null;
+
+      const physicalUvs =
+        pm.panelCoordsMm.length === (pm.positions.length / 3) * 2
+          ? buildPhysicalMaterialUvs(pm.panelCoordsMm, {
+              grainAngleRad: appearance?.grainAngleRad ?? 0,
+              textureScaleMm: appearance?.surface?.textureScaleMm ?? 200,
+            })
+          : new Float32Array(pm.uvs);
+      geo.setAttribute('uv', new THREE.BufferAttribute(physicalUvs, 2));
+      geo.setAttribute('uv1', new THREE.BufferAttribute(physicalUvs, 2));
+
+      let mat: THREE.Material;
+
+      if (displayMode === 'strain') {
+        const vertexCount = pm.positions.length / 3;
+        const colors = computeStrainVertexColors(vertexCount, strainFields[pm.panelName]);
+        geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        mat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.72,
+          metalness: 0.02,
+          side: THREE.DoubleSide,
+        });
+      } else if (displayMode === 'mesh') {
+        const col = new THREE.Color();
+        if (appearance) {
+          col.setRGB(
+            appearance.baseColorFactor[0],
+            appearance.baseColorFactor[1],
+            appearance.baseColorFactor[2],
+          );
+        } else {
+          col.setHex(0xc8b89e);
+        }
+        mat = new THREE.MeshStandardMaterial({
+          color: col,
+          roughness: 0.75,
+          metalness: 0.05,
+          side: THREE.DoubleSide,
+          wireframe: true,
+        });
+      } else {
+        const [r, g, b, a] = appearance?.baseColorFactor ?? [0.65, 0.58, 0.48, 1];
+        const physMat = new THREE.MeshPhysicalMaterial({
+          roughness: appearance?.roughnessFactor ?? 0.78,
+          metalness: appearance?.metallicFactor ?? 0,
+          clearcoat: appearance?.clearcoatFactor ?? 0,
+          clearcoatRoughness: appearance?.clearcoatRoughnessFactor ?? 0.6,
+          side: THREE.DoubleSide,
+          transparent: a < 1,
+          opacity: a,
+        });
+        physMat.color.setRGB(r, g, b);
+        physMat.aoMapIntensity = 0.55;
+        physMat.userData = {
+          panel: pm.panelName,
+          material: appearance?.material ?? pm.materialName,
+          profileRef: appearance?.profileRef ?? null,
+          snapshotHash: appearance?.snapshotHash ?? null,
+          surfaceRef: appearance?.surface?.ref ?? null,
+        };
+
+        const surface = appearance?.surface ?? null;
+        if (surface && surface.mode === 'pbr-texture-set' && textureLib) {
+          activeSurfaces.add(surface.label || surface.ref);
+          const loadTask = textureLib.load(surface.ref).then((loaded) => {
+            if (cancelled || !loaded) return;
+            const [tr, tg, tb] = resolveMaterialTintGain([r, g, b, a], surface);
+            physMat.color.setRGB(tr, tg, tb);
+            physMat.map = loaded.map;
+            physMat.normalMap = loaded.normalMap;
+            physMat.normalScale.set(surface.normalStrength, surface.normalStrength);
+            if (loaded.armMap) {
+              physMat.roughnessMap = loaded.armMap;
+              physMat.metalnessMap = loaded.armMap;
+              physMat.aoMap = loaded.armMap;
+            } else if (loaded.roughnessMap) {
+              physMat.roughnessMap = loaded.roughnessMap;
+            }
+            physMat.needsUpdate = true;
+          });
+          pendingTextures.push(loadTask);
+        }
+
+        mat = physMat;
+      }
+
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.userData.panelName = pm.panelName;
+      mesh.userData.materialName = pm.materialName;
+      group.add(mesh);
+      panelObjectMapRef.current.set(pm.panelName, mesh);
+      panelMeshDataMapRef.current.set(pm.panelName, pm);
+    }
+
+    if (displayMode !== 'material') {
+      setPbrSurfaceSummary(displayMode === 'strain' ? 'Strain Map' : 'Wireframe');
+    } else if (activeSurfaces.size > 0) {
+      const names = [...activeSurfaces];
+      setPbrSurfaceSummary(names.length === 1 ? `PBR: ${names[0]}` : `PBR: ${names.length} maps`);
+      void Promise.allSettled(pendingTextures);
+    } else {
+      setPbrSurfaceSummary('PBR: Scalar');
+    }
+
+    const mode = mannequin ? 'mannequin' : 'flat';
+    if (lastModeRef.current !== mode) {
+      lastModeRef.current = mode;
+      applyCameraPreset('3/4');
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [ir, mannequin, panelMeshes, strainFields, showLandmarks, displayMode, applyCameraPreset]);
+
+  // Lightweight 60fps imperative update for linked 3D surface reticle & hover/selection highlight
+  useEffect(() => {
+    const marker = linkedMarkerRef.current;
+    if (marker) {
+      if (hoveredSurface) {
+        const [wx, wy, wz] = hoveredSurface.worldPos;
+        const normal = new THREE.Vector3(
+          hoveredSurface.worldNormal[0],
+          hoveredSurface.worldNormal[1],
+          hoveredSurface.worldNormal[2],
+        );
+        if (normal.lengthSq() < 1e-6) normal.set(0, 1, 0);
+        else normal.normalize();
+
+        // Offset slightly along camera-facing normal so reticle sits cleanly on surface
+        const camera = cameraRef.current;
+        if (camera) {
+          const toCam = new THREE.Vector3()
+            .subVectors(camera.position, new THREE.Vector3(wx, wy, wz))
+            .normalize();
+          if (normal.dot(toCam) < 0) normal.negate();
+        }
+
+        marker.group.position.set(
+          wx + normal.x * 0.004,
+          wy + normal.y * 0.004,
+          wz + normal.z * 0.004,
+        );
+        marker.group.quaternion.setFromUnitVectors(UP_AXIS, normal);
+
+        const colHex =
+          displayMode === 'strain'
+            ? strainColorHex(hoveredSurface.stretchMax, hoveredSurface.stretchMin)
+            : '#38bdf8';
+        marker.dotMat.color.set(colHex);
+        marker.ringMat.color.set(colHex);
+        marker.group.visible = true;
+      } else {
+        marker.group.visible = false;
+      }
+    }
+
+    const activeHover = hoveredSurface?.panelName ?? hoveredPanel;
+    for (const [panelName, mesh] of panelObjectMapRef.current.entries()) {
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      if (!mat || !mat.emissive) continue;
+      const isHovered = activeHover === panelName;
+      const isSelected = selectedPanel === panelName;
+      if (isHovered) {
+        mat.emissive.setHex(0x38bdf8);
+        mat.emissiveIntensity = displayMode === 'strain' ? 0.14 : 0.24;
+      } else if (isSelected) {
+        mat.emissive.setHex(0xd8a463);
+        mat.emissiveIntensity = displayMode === 'strain' ? 0.14 : 0.2;
+      } else {
+        mat.emissive.setHex(0x000000);
+        mat.emissiveIntensity = 0;
+      }
+    }
+  }, [hoveredSurface, hoveredPanel, selectedPanel, displayMode, panelMeshes]);
+
+  const hoveredAppearance =
+    hoveredSurface && ir?.panels[hoveredSurface.panelName]
+      ? resolvePanelAppearance(ir, hoveredSurface.panelName)
+      : null;
+
+  return (
+    <div className="viewport-pane">
+      <div className="pane-toolbar">
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <div className="pane-chip">
+            <strong>3D</strong>
+            <span>{mannequin ? mannequin.preset : 'Flat Sheet'}</span>
+          </div>
+
+          <div className="segmented-control" role="group" aria-label="3D display mode">
+            <button
+              className={displayMode === 'material' ? 'active' : ''}
+              onClick={() => setDisplayMode('material')}
+            >
+              Material
+            </button>
+            <button
+              className={displayMode === 'strain' ? 'active' : ''}
+              onClick={() => setDisplayMode('strain')}
+            >
+              Strain
+            </button>
+            <button
+              className={displayMode === 'mesh' ? 'active' : ''}
+              onClick={() => setDisplayMode('mesh')}
+            >
+              Mesh
+            </button>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          {mannequin && (
+            <button onClick={() => setShowLandmarks((v) => !v)}>
+              {showLandmarks ? 'Landmarks' : 'Landmarks: Off'}
+            </button>
+          )}
+          {collisionAudit && (
+            <span
+              className={`pane-chip ${collisionAudit.collisionFree ? 'status-pill ok' : 'status-pill err'}`}
+              title={`Penetrating vertices: ${collisionAudit.totalPenetratingVertices}, intersecting triangles: ${collisionAudit.totalIntersectingTriangles}`}
+            >
+              {collisionAudit.collisionFree
+                ? `Collision: 0 · +${collisionAudit.minClearanceMm.toFixed(1)}mm`
+                : `Collision: ${collisionAudit.totalIntersectingTriangles} tris · ${collisionAudit.minClearanceMm.toFixed(1)}mm`}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {hoveredSurface && hoveredAppearance && (
+        <div className="hover-surface-hud" role="status" aria-live="polite">
+          <span
+            className="swatch-dot"
+            style={{ background: linearRgbToHex(hoveredAppearance.baseColorFactor) }}
+          />
+          <strong>{hoveredSurface.panelName}</strong>
+          <span className="hud-sep">·</span>
+          <span className="hud-mat">{hoveredAppearance.material}</span>
+          <span className="hud-sep">·</span>
+          <span className="hud-coord">
+            2D ({hoveredSurface.localXMm.toFixed(0)}, {hoveredSurface.localYMm.toFixed(0)}) mm
+          </span>
+          <span className="hud-sep">·</span>
+          <span className="hud-strain">
+            <span
+              className="swatch-dot"
+              style={{
+                width: 8,
+                height: 8,
+                background: strainColorHex(hoveredSurface.stretchMax, hoveredSurface.stretchMin),
+              }}
+            />
+            σ₁ {hoveredSurface.stretchMax.toFixed(2)}×
+          </span>
+        </div>
+      )}
+
+      {displayMode !== 'strain' && (
+        <div className="viewport-bottom-left">
+          <span className="pane-chip" title="Active 3D material surface status">
+            {pbrSurfaceSummary}
+          </span>
+        </div>
+      )}
+
+      <div className="viewport-bottom-right">
+        <div className="segmented-control" role="group" aria-label="Camera views">
+          <button onClick={() => applyCameraPreset('3/4')}>3/4</button>
+          <button onClick={() => applyCameraPreset('front')}>Front</button>
+          <button onClick={() => applyCameraPreset('side')}>Side</button>
+          <button onClick={() => applyCameraPreset('back')}>Back</button>
+          <button onClick={() => applyCameraPreset('top')}>Top</button>
+        </div>
+        <span
+          className="pane-chip todo-badge"
+          title="Kinematic pre-wrap preview only; Phase 2 physics drape solver is TODO."
+        >
+          {mannequin ? 'Pre-Wrap · Physics TODO' : 'Physics: TODO'}
+        </span>
+      </div>
+
+      {displayMode === 'strain' && strainAudit && (
+        <div className="strain-legend">
+          <div className="strain-legend-head">
+            <strong>Strain (σ₁/σ₂)</strong>
+            <span>
+              max {strainAudit.globalMaxStretch.toFixed(2)}× · mean{' '}
+              {strainAudit.globalMeanStretch.toFixed(2)}× · &gt;15%:{' '}
+              {Math.round(strainAudit.globalFractionOver15Pct * 100)}%
+            </span>
+          </div>
+          <div className="strain-bar" />
+          <div className="strain-ticks">
+            <span>0.75×</span>
+            <span>1.00× iso</span>
+            <span>1.30×</span>
+            <span>1.70×</span>
+            <span>2.30×+</span>
+          </div>
+        </div>
+      )}
+
+      <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+    </div>
+  );
+}

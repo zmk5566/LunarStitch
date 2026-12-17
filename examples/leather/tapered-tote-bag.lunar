@@ -1,0 +1,444 @@
+lunarstitch 0.1;
+
+// A first six-panel bag vertical slice. The body is assembled from separate
+// front, back, bottom, and tapered side panels; one long handle is stitched to
+// the two side panels. Dimensions are deliberately easy to change.
+project "Tapered Leather Tote" {
+  units mm;
+
+  param bag_width = 280mm;
+  param bag_height = 210mm;
+  param bottom_depth = 90mm;
+  param top_depth = 60mm;
+  param stitch_inset = 6mm;
+  param panel_gap = 20mm;
+  param cutting_gap = 4mm;
+  param strap_length = 520mm;
+  param strap_width = 30mm;
+
+  material veg_tan {
+    profile = medium;
+    thickness = 1.8mm;
+    areal_density = 1.55kg/m2;
+    working_strain_x = 1.5%;
+    working_strain_y = 2.0%;
+    shear = 8%;
+    bend = 0.72;
+    friction = 0.58;
+    temper = medium;
+    base_color = "#70462E";
+    roughness = 85%;
+    clearcoat = 3%;
+    surface = "polyhaven.brown-leather@1";
+    texture_scale = 400mm;
+    normal_strength = 95%;
+  }
+
+  // A separate material instance lets the handle inherit a much softer bend
+  // response while retaining project-specific thickness and strain limits.
+  material strap_leather {
+    profile = soft;
+    thickness = 1.8mm;
+    areal_density = 1.55kg/m2;
+    working_strain_x = 1.5%;
+    working_strain_y = 2.0%;
+    friction = 0.58;
+    temper = soft;
+    base_color = "#3D241A";
+    roughness = 90%;
+    clearcoat = 2%;
+    surface = "polyhaven.brown-leather@1";
+    texture_scale = 400mm;
+    normal_strength = 88%;
+  }
+
+  thread waxed_poly_08 {
+    diameter = 0.8mm;
+    tail_each = 80mm;
+  }
+
+  hole french_400 {
+    shape = slot;
+    width = 0.9mm;
+    height = 2.0mm;
+    angle = 45deg;
+    operation = punch;
+    teeth = 6;
+  }
+
+  panel front {
+    shape = rounded_rect;
+    material = veg_tan;
+    width = bag_width;
+    height = bag_height;
+    radius = 12mm;
+    origin_x = 0mm;
+    origin_y = 0mm;
+  }
+
+  panel back {
+    shape = rounded_rect;
+    material = veg_tan;
+    width = bag_width;
+    height = bag_height;
+    radius = 12mm;
+    origin_x = bag_width + panel_gap;
+    origin_y = 0mm;
+  }
+
+  panel bottom {
+    shape = rounded_rect;
+    material = veg_tan;
+    width = bag_width;
+    height = bottom_depth;
+    radius = 8mm;
+    origin_x = 2 * (bag_width + panel_gap);
+    origin_y = 0mm;
+  }
+
+  panel left_side {
+    shape = trapezoid;
+    material = veg_tan;
+    width = bottom_depth;
+    top_width = top_depth;
+    height = bag_height;
+    origin_x = 3 * (bag_width + panel_gap);
+    origin_y = 0mm;
+  }
+
+  panel right_side {
+    shape = trapezoid;
+    material = veg_tan;
+    width = bottom_depth;
+    top_width = top_depth;
+    height = bag_height;
+    origin_x = 3 * (bag_width + panel_gap) + bottom_depth + panel_gap;
+    origin_y = 0mm;
+  }
+
+  panel strap {
+    shape = rounded_rect;
+    material = strap_leather;
+    width = strap_length;
+    height = strap_width;
+    radius = 10mm;
+    origin_x = 0mm;
+    origin_y = bag_height + 25mm;
+  }
+
+  layout knife_cut {
+    material = veg_tan;
+    gap = cutting_gap;
+    rotation = fixed;
+  }
+
+  layout strap_cut {
+    material = strap_leather;
+    gap = cutting_gap;
+    rotation = fixed;
+  }
+
+  // Face-to-bottom seams.
+  path front_bottom {
+    kind = line;
+    panel = front;
+    start_x = 8mm;
+    start_y = stitch_inset;
+    end_x = bag_width - 8mm;
+    end_y = stitch_inset;
+  }
+
+  path bottom_front {
+    kind = line;
+    panel = bottom;
+    start_x = 8mm;
+    start_y = bottom_depth - stitch_inset;
+    end_x = bag_width - 8mm;
+    end_y = bottom_depth - stitch_inset;
+  }
+
+  path back_bottom {
+    kind = line;
+    panel = back;
+    start_x = 8mm;
+    start_y = stitch_inset;
+    end_x = bag_width - 8mm;
+    end_y = stitch_inset;
+  }
+
+  path bottom_back {
+    kind = line;
+    panel = bottom;
+    start_x = 8mm;
+    start_y = stitch_inset;
+    end_x = bag_width - 8mm;
+    end_y = stitch_inset;
+  }
+
+  // Face-to-side seams. Side-panel local X runs from back to front.
+  path front_left {
+    kind = line;
+    panel = front;
+    start_x = stitch_inset;
+    start_y = 8mm;
+    end_x = stitch_inset;
+    end_y = bag_height - 8mm;
+  }
+
+  path left_front {
+    kind = line;
+    panel = left_side;
+    start_x = bottom_depth - stitch_inset;
+    start_y = 8mm;
+    end_x = (bottom_depth + top_depth) / 2 - stitch_inset;
+    end_y = bag_height - 8mm;
+  }
+
+  path front_right {
+    kind = line;
+    panel = front;
+    start_x = bag_width - stitch_inset;
+    start_y = 8mm;
+    end_x = bag_width - stitch_inset;
+    end_y = bag_height - 8mm;
+  }
+
+  path right_front {
+    kind = line;
+    panel = right_side;
+    start_x = bottom_depth - stitch_inset;
+    start_y = 8mm;
+    end_x = (bottom_depth + top_depth) / 2 - stitch_inset;
+    end_y = bag_height - 8mm;
+  }
+
+  path back_left {
+    kind = line;
+    panel = back;
+    start_x = stitch_inset;
+    start_y = 8mm;
+    end_x = stitch_inset;
+    end_y = bag_height - 8mm;
+  }
+
+  path left_back {
+    kind = line;
+    panel = left_side;
+    start_x = stitch_inset;
+    start_y = 8mm;
+    end_x = (bottom_depth - top_depth) / 2 + stitch_inset;
+    end_y = bag_height - 8mm;
+  }
+
+  path back_right {
+    kind = line;
+    panel = back;
+    start_x = bag_width - stitch_inset;
+    start_y = 8mm;
+    end_x = bag_width - stitch_inset;
+    end_y = bag_height - 8mm;
+  }
+
+  path right_back {
+    kind = line;
+    panel = right_side;
+    start_x = stitch_inset;
+    start_y = 8mm;
+    end_x = (bottom_depth - top_depth) / 2 + stitch_inset;
+    end_y = bag_height - 8mm;
+  }
+
+  // Side-to-bottom seams.
+  path left_bottom {
+    kind = line;
+    panel = left_side;
+    start_x = stitch_inset;
+    start_y = stitch_inset;
+    end_x = bottom_depth - stitch_inset;
+    end_y = stitch_inset;
+  }
+
+  path bottom_left {
+    kind = line;
+    panel = bottom;
+    start_x = stitch_inset;
+    start_y = stitch_inset;
+    end_x = stitch_inset;
+    end_y = bottom_depth - stitch_inset;
+  }
+
+  path right_bottom {
+    kind = line;
+    panel = right_side;
+    start_x = stitch_inset;
+    start_y = stitch_inset;
+    end_x = bottom_depth - stitch_inset;
+    end_y = stitch_inset;
+  }
+
+  path bottom_right {
+    kind = line;
+    panel = bottom;
+    start_x = bag_width - stitch_inset;
+    start_y = stitch_inset;
+    end_x = bag_width - stitch_inset;
+    end_y = bottom_depth - stitch_inset;
+  }
+
+  // The handle ends overlap centered 22 mm attachment lines near each side top.
+  path strap_left {
+    kind = line;
+    panel = strap;
+    start_x = 5mm;
+    start_y = 4mm;
+    end_x = 5mm;
+    end_y = strap_width - 4mm;
+  }
+
+  path left_strap {
+    kind = line;
+    panel = left_side;
+    start_x = bottom_depth / 2 - 11mm;
+    start_y = bag_height - 25mm;
+    end_x = bottom_depth / 2 + 11mm;
+    end_y = bag_height - 25mm;
+  }
+
+  path strap_right {
+    kind = line;
+    panel = strap;
+    start_x = strap_length - 5mm;
+    start_y = 4mm;
+    end_x = strap_length - 5mm;
+    end_y = strap_width - 4mm;
+  }
+
+  path right_strap {
+    kind = line;
+    panel = right_side;
+    start_x = bottom_depth / 2 - 11mm;
+    start_y = bag_height - 25mm;
+    end_x = bottom_depth / 2 + 11mm;
+    end_y = bag_height - 25mm;
+  }
+
+  seam front_to_bottom {
+    type = saddle;
+    construction = corner;
+    path_a = front_bottom;
+    path_b = bottom_front;
+    thread = waxed_poly_08;
+    hole = french_400;
+    pitch = 4mm;
+    end_margin = 3mm;
+    pitch_tolerance = 12%;
+  }
+
+  seam back_to_bottom {
+    type = saddle;
+    construction = corner;
+    path_a = back_bottom;
+    path_b = bottom_back;
+    thread = waxed_poly_08;
+    hole = french_400;
+    pitch = 4mm;
+    end_margin = 3mm;
+    pitch_tolerance = 12%;
+  }
+
+  seam front_to_left {
+    type = saddle;
+    construction = corner;
+    path_a = front_left;
+    path_b = left_front;
+    thread = waxed_poly_08;
+    hole = french_400;
+    pitch = 4mm;
+    end_margin = 3mm;
+    pitch_tolerance = 12%;
+  }
+
+  seam front_to_right {
+    type = saddle;
+    construction = corner;
+    path_a = front_right;
+    path_b = right_front;
+    thread = waxed_poly_08;
+    hole = french_400;
+    pitch = 4mm;
+    end_margin = 3mm;
+    pitch_tolerance = 12%;
+  }
+
+  seam back_to_left {
+    type = saddle;
+    construction = corner;
+    path_a = back_left;
+    path_b = left_back;
+    thread = waxed_poly_08;
+    hole = french_400;
+    pitch = 4mm;
+    end_margin = 3mm;
+    pitch_tolerance = 12%;
+  }
+
+  seam back_to_right {
+    type = saddle;
+    construction = corner;
+    path_a = back_right;
+    path_b = right_back;
+    thread = waxed_poly_08;
+    hole = french_400;
+    pitch = 4mm;
+    end_margin = 3mm;
+    pitch_tolerance = 12%;
+  }
+
+  seam left_to_bottom {
+    type = saddle;
+    construction = corner;
+    path_a = left_bottom;
+    path_b = bottom_left;
+    thread = waxed_poly_08;
+    hole = french_400;
+    pitch = 4mm;
+    end_margin = 3mm;
+    pitch_tolerance = 12%;
+  }
+
+  seam right_to_bottom {
+    type = saddle;
+    construction = corner;
+    path_a = right_bottom;
+    path_b = bottom_right;
+    thread = waxed_poly_08;
+    hole = french_400;
+    pitch = 4mm;
+    end_margin = 3mm;
+    pitch_tolerance = 12%;
+  }
+
+  seam strap_to_left {
+    type = saddle;
+    construction = lap;
+    path_a = strap_left;
+    path_b = left_strap;
+    thread = waxed_poly_08;
+    hole = french_400;
+    pitch = 4mm;
+    end_margin = 2mm;
+    pitch_tolerance = 15%;
+  }
+
+  seam strap_to_right {
+    type = saddle;
+    construction = lap;
+    path_a = strap_right;
+    path_b = right_strap;
+    thread = waxed_poly_08;
+    hole = french_400;
+    pitch = 4mm;
+    end_margin = 2mm;
+    pitch_tolerance = 15%;
+  }
+}

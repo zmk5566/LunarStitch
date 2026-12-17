@@ -1,0 +1,192 @@
+lunarstitch 0.2;
+
+// Tailored sleeveless / set-in bodice block fitted onto a parametric mannequin.
+// Demonstrates plugin-apparel + plugin-mannequin on the same Cordis + VFS kernel.
+project "Tailored Linen Bodice Block" {
+  units mm;
+
+  param bust_ease = 48mm;
+  param waist_ease = 36mm;
+  param bust_circ = 900mm;
+  param waist_circ = 700mm;
+  param torso_len = 425mm;
+  param sa = 12mm;
+  param panel_gap = 60mm;
+
+  mannequin dress_form {
+    preset = female-m;
+    bust = bust_circ;
+    waist = waist_circ;
+    hip = 960mm;
+    shoulder_width = 400mm;
+    torso_length = torso_len;
+  }
+
+  material linen_shell {
+    profile = "fabric.linen-medium@1";
+    base_color = "#89A091";
+  }
+
+  thread poly_core_40 {
+    diameter = 0.25mm;
+    tail_each = 80mm;
+  }
+
+  part bodice {
+    label = "Bodice Shell";
+    role = garment-shell;
+  }
+
+  panel front_bodice {
+    shape = bodice_front;
+    part = bodice;
+    material = linen_shell;
+    width = (bust_circ + bust_ease) / 2;
+    waist_width = (waist_circ + waist_ease) / 2 + 48mm;
+    height = torso_len;
+    shoulder_width = 395mm;
+    neck_width = 148mm;
+    neck_drop = 86mm;
+    armhole_depth = 205mm;
+    seam_allowance = sa;
+    origin_x = 0mm;
+    origin_y = 0mm;
+    mannequin = dress_form;
+    body_zone = front_torso;
+    body_offset = 14mm;
+    wrap_angle = 154deg;
+  }
+
+  panel back_bodice {
+    shape = bodice_back;
+    part = bodice;
+    material = linen_shell;
+    width = (bust_circ + bust_ease) / 2 - 12mm;
+    waist_width = (waist_circ + waist_ease) / 2 + 44mm - 10mm;
+    height = torso_len;
+    shoulder_width = 395mm;
+    neck_width = 148mm;
+    neck_drop = 26mm;
+    armhole_depth = 205mm;
+    seam_allowance = sa;
+    origin_x = (bust_circ + bust_ease) / 2 + panel_gap;
+    origin_y = 0mm;
+    mannequin = dress_form;
+    body_zone = back_torso;
+    body_offset = 14mm;
+    wrap_angle = 154deg;
+  }
+
+  // Waist shaping darts on front & back bodice
+  dart front_waist_left {
+    panel = front_bodice;
+    base_x = 145mm;
+    base_y = 0mm;
+    width = 24mm;
+    length = 140mm;
+    angle = 90deg;
+  }
+
+  dart front_waist_right {
+    panel = front_bodice;
+    base_x = 329mm;
+    base_y = 0mm;
+    width = 24mm;
+    length = 140mm;
+    angle = 90deg;
+  }
+
+  dart back_waist_left {
+    panel = back_bodice;
+    base_x = 140mm;
+    base_y = 0mm;
+    width = 22mm;
+    length = 155mm;
+    angle = 90deg;
+  }
+
+  dart back_waist_right {
+    panel = back_bodice;
+    base_x = 322mm;
+    base_y = 0mm;
+    width = 22mm;
+    length = 155mm;
+    angle = 90deg;
+  }
+
+  // Pattern alignment notches & warp grainlines
+  notch front_armhole_notch {
+    panel = front_bodice;
+    edge = armhole_right;
+    fraction = 0.35;
+    kind = single;
+  }
+
+  notch back_armhole_notch {
+    panel = back_bodice;
+    edge = armhole_left;
+    fraction = 0.65;
+    kind = double;
+  }
+
+  grainline front_grain {
+    panel = front_bodice;
+    length = 180mm;
+    angle = 90deg;
+  }
+
+  grainline back_grain {
+    panel = back_bodice;
+    length = 180mm;
+    angle = 90deg;
+  }
+
+  // Semantic panel-edge sew paths
+  path front_shoulder_r {
+    kind = panel_edge;
+    panel = front_bodice;
+    edge = shoulder_right;
+  }
+
+  path back_shoulder_l {
+    kind = panel_edge;
+    panel = back_bodice;
+    edge = shoulder_left;
+  }
+
+  path front_side_r {
+    kind = panel_edge;
+    panel = front_bodice;
+    edge = side_right;
+  }
+
+  path back_side_l {
+    kind = panel_edge;
+    panel = back_bodice;
+    edge = side_left;
+  }
+
+  seam shoulder_join_r {
+    type = lockstitch;
+    path_a = front_shoulder_r;
+    path_b = back_shoulder_l;
+    thread = poly_core_40;
+    pitch = 2.5mm;
+    seam_allowance = sa;
+  }
+
+  seam side_join_r {
+    type = overlock;
+    path_a = front_side_r;
+    path_b = back_side_l;
+    thread = poly_core_40;
+    pitch = 3.0mm;
+    seam_allowance = sa;
+  }
+
+  layout fabric_cut {
+    material = linen_shell;
+    gap = 12mm;
+    rotation = fixed;
+  }
+}

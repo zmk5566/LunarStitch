@@ -1,0 +1,29 @@
+{
+  "name": "@lunarstitch/plugin-dsh",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./runtime": "./src/runtime.ts"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "^4.1.0",
+    "@lunarstitch/core": "0.1.0",
+    "@lunarstitch/vfs": "0.1.0",
+    "@lunarstitch/plugin-dsl-lunar": "0.1.0",
+    "@lunarstitch/plugin-leather": "0.1.0",
+    "@lunarstitch/plugin-apparel": "0.1.0",
+    "@lunarstitch/plugin-mannequin": "0.1.0",
+    "@lunarstitch/plugin-fabrication": "0.1.0",
+    "@lunarstitch/plugin-physics": "0.1.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": ">=0.2.0",
+    "@deepseek-ai/dsh-sdk-client": ">=0.2.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-tools": { "optional": true },
+    "@deepseek-ai/dsh-sdk-client": { "optional": true }
+  }
+}

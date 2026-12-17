@@ -1,0 +1,279 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { LunarIr, PanelMesh3D } from '@lunarstitch/core';
+import type { PanelStrainField } from '@lunarstitch/plugin-mannequin';
+import {
+  authoredToSvgPoint,
+  map2dAuthoredPointToLinkedSurface,
+  strainColorHex,
+  svgToAuthoredPoint,
+  type LinkedSurfacePoint,
+  type SvgCoordinateTransform,
+} from './surface-correspondence.ts';
+
+interface PatternView2DProps {
+  svgText: string;
+  ir: LunarIr | null;
+  panelMeshes: PanelMesh3D[];
+  strainFields: Record<string, PanelStrainField>;
+  selectedPanel: string | null;
+  hoveredPanel: string | null;
+  hoveredSurface: LinkedSurfacePoint | null;
+  onSelectPanel: (panelName: string | null) => void;
+  onHoverSurface: (surface: LinkedSurfacePoint | null) => void;
+}
+
+const LAYER_IDS = ['CUT', 'SEW_LINE', 'STITCH_MARK', 'PUNCH', 'DART', 'NOTCH', 'GRAINLINE'];
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function readSvgTransform(svg: SVGSVGElement): SvgCoordinateTransform | null {
+  const maxY = Number(svg.getAttribute('data-bounds-max-y'));
+  const margin = Number(svg.getAttribute('data-margin') ?? '10');
+  if (Number.isFinite(maxY) && Number.isFinite(margin)) {
+    return { maxY, margin };
+  }
+  const vb = svg.viewBox.baseVal;
+  if (vb && vb.height > 0) {
+    return { maxY: vb.height - 10, margin: 10 };
+  }
+  return null;
+}
+
+function ensureLinkedMarker(svg: SVGSVGElement): SVGGElement {
+  let g = svg.querySelector<SVGGElement>('#lunar-linked-marker');
+  if (g) return g;
+
+  const vbW = svg.viewBox.baseVal?.width || 800;
+  const r = Math.max(3, vbW * 0.01);
+  const arm = r * 2.15;
+
+  g = document.createElementNS(SVG_NS, 'g');
+  g.setAttribute('id', 'lunar-linked-marker');
+  g.setAttribute('pointer-events', 'none');
+  g.setAttribute('visibility', 'hidden');
+
+  const halo = document.createElementNS(SVG_NS, 'circle');
+  halo.setAttribute('cx', '0');
+  halo.setAttribute('cy', '0');
+  halo.setAttribute('r', String(r * 1.45));
+  halo.setAttribute('fill', 'rgba(56, 189, 248, 0.22)');
+  halo.setAttribute('stroke', '#ffffff');
+  halo.setAttribute('stroke-width', '3');
+  halo.setAttribute('vector-effect', 'non-scaling-stroke');
+  g.appendChild(halo);
+
+  const ring = document.createElementNS(SVG_NS, 'circle');
+  ring.setAttribute('data-role', 'ring');
+  ring.setAttribute('cx', '0');
+  ring.setAttribute('cy', '0');
+  ring.setAttribute('r', String(r));
+  ring.setAttribute('fill', 'none');
+  ring.setAttribute('stroke', '#0284c7');
+  ring.setAttribute('stroke-width', '2');
+  ring.setAttribute('vector-effect', 'non-scaling-stroke');
+  g.appendChild(ring);
+
+  const crossH = document.createElementNS(SVG_NS, 'line');
+  crossH.setAttribute('x1', String(-arm));
+  crossH.setAttribute('y1', '0');
+  crossH.setAttribute('x2', String(arm));
+  crossH.setAttribute('y2', '0');
+  crossH.setAttribute('stroke', '#0284c7');
+  crossH.setAttribute('stroke-width', '1.4');
+  crossH.setAttribute('vector-effect', 'non-scaling-stroke');
+  g.appendChild(crossH);
+
+  const crossV = document.createElementNS(SVG_NS, 'line');
+  crossV.setAttribute('x1', '0');
+  crossV.setAttribute('y1', String(-arm));
+  crossV.setAttribute('x2', '0');
+  crossV.setAttribute('y2', String(arm));
+  crossV.setAttribute('stroke', '#0284c7');
+  crossV.setAttribute('stroke-width', '1.4');
+  crossV.setAttribute('vector-effect', 'non-scaling-stroke');
+  g.appendChild(crossV);
+
+  const dot = document.createElementNS(SVG_NS, 'circle');
+  dot.setAttribute('data-role', 'dot');
+  dot.setAttribute('cx', '0');
+  dot.setAttribute('cy', '0');
+  dot.setAttribute('r', String(r * 0.42));
+  dot.setAttribute('fill', '#38bdf8');
+  dot.setAttribute('stroke', '#0f172a');
+  dot.setAttribute('stroke-width', '1');
+  dot.setAttribute('vector-effect', 'non-scaling-stroke');
+  g.appendChild(dot);
+
+  svg.appendChild(g);
+  return g;
+}
+
+export function PatternView2D({
+  svgText,
+  ir,
+  panelMeshes,
+  strainFields,
+  selectedPanel,
+  hoveredPanel,
+  hoveredSurface,
+  onSelectPanel,
+  onHoverSurface,
+}: PatternView2DProps) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [hiddenLayers, setHiddenLayers] = useState<Set<string>>(() => new Set());
+
+  const presentLayers = useMemo(
+    () => LAYER_IDS.filter((id) => svgText.includes(`id="${id}"`)),
+    [svgText],
+  );
+
+  // Only depends on svgText & hiddenLayers so DOM is NEVER torn down during 60fps hover!
+  const styledSvg = useMemo(() => {
+    if (!svgText) return '';
+    const rules: string[] = [
+      `g#SEW_LINE, g#STITCH_MARK, g#DART, g#NOTCH, g#GRAINLINE, g#PUNCH { pointer-events: none; }`,
+      `g#CUT path[data-selected="true"] { stroke: #d97706 !important; stroke-width: 2.2 !important; fill: rgba(217, 119, 6, 0.16) !important; }`,
+      `g#CUT path[data-hovered="true"] { stroke: #0284c7 !important; stroke-width: 2.2 !important; fill: rgba(56, 189, 248, 0.16) !important; }`,
+    ];
+    for (const layerId of hiddenLayers) {
+      rules.push(`g#${layerId} { display: none; }`);
+    }
+    const styleBlock = `<style>${rules.join(' ')}</style>`;
+    return svgText.replace('</desc>', `</desc>\n  ${styleBlock}`);
+  }, [svgText, hiddenLayers]);
+
+  // Mount raw SVG markup only when styledSvg actually changes
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    stage.innerHTML = styledSvg;
+  }, [styledSvg]);
+
+  // Imperative 60fps update for linked 2D crosshair marker & panel hover/selection attributes
+  useEffect(() => {
+    const stage = stageRef.current;
+    const svg = stage?.querySelector<SVGSVGElement>('svg');
+    if (!svg) return;
+
+    const activeHoverPanel = hoveredSurface?.panelName ?? hoveredPanel;
+    const cutPaths = svg.querySelectorAll<SVGPathElement>('g#CUT path[data-panel]');
+    for (const el of cutPaths) {
+      const pName = el.getAttribute('data-panel');
+      if (pName === selectedPanel) el.setAttribute('data-selected', 'true');
+      else el.removeAttribute('data-selected');
+      if (pName === activeHoverPanel) el.setAttribute('data-hovered', 'true');
+      else el.removeAttribute('data-hovered');
+    }
+
+    const marker = ensureLinkedMarker(svg);
+    if (!hoveredSurface) {
+      marker.setAttribute('visibility', 'hidden');
+      return;
+    }
+
+    const transform = readSvgTransform(svg);
+    if (!transform) {
+      marker.setAttribute('visibility', 'hidden');
+      return;
+    }
+
+    const pt = authoredToSvgPoint(
+      hoveredSurface.authoredXMm,
+      hoveredSurface.authoredYMm,
+      transform,
+    );
+    marker.setAttribute('transform', `translate(${pt.x.toFixed(2)} ${pt.y.toFixed(2)})`);
+    const dot = marker.querySelector<SVGCircleElement>('[data-role="dot"]');
+    const ring = marker.querySelector<SVGCircleElement>('[data-role="ring"]');
+    const col = strainColorHex(hoveredSurface.stretchMax, hoveredSurface.stretchMin);
+    if (dot) dot.setAttribute('fill', col);
+    if (ring) ring.setAttribute('stroke', col);
+    marker.setAttribute('visibility', 'visible');
+  }, [styledSvg, selectedPanel, hoveredPanel, hoveredSurface]);
+
+  const toggleLayer = (layerId: string) => {
+    setHiddenLayers((prev) => {
+      const next = new Set(prev);
+      if (next.has(layerId)) next.delete(layerId);
+      else next.add(layerId);
+      return next;
+    });
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const svg = stageRef.current?.querySelector<SVGSVGElement>('svg');
+    if (!svg || !ir) return;
+    const ctm = svg.getScreenCTM();
+    const transform = readSvgTransform(svg);
+    if (!ctm || !transform) return;
+
+    const pt = svg.createSVGPoint();
+    pt.x = e.clientX;
+    pt.y = e.clientY;
+    const svgPt = pt.matrixTransform(ctm.inverse());
+    const authored = svgToAuthoredPoint(svgPt.x, svgPt.y, transform);
+
+    const targetEl = e.target as Element | null;
+    const preferredPanel = targetEl?.closest('[data-panel]')?.getAttribute('data-panel') ?? null;
+
+    const linked = map2dAuthoredPointToLinkedSurface(
+      ir,
+      panelMeshes,
+      strainFields,
+      authored.x,
+      authored.y,
+      preferredPanel,
+    );
+    onHoverSurface(linked);
+  };
+
+  const activeLabelPanel = hoveredSurface?.panelName ?? hoveredPanel ?? selectedPanel;
+
+  return (
+    <div className="viewport-pane">
+      <div className="pane-toolbar">
+        <div className="pane-chip">
+          <strong>2D Pattern (mm)</strong>
+          {hoveredSurface ? (
+            <span className="mono-val" style={{ color: '#38bdf8' }}>
+              {hoveredSurface.panelName} · ({hoveredSurface.localXMm.toFixed(0)},{' '}
+              {hoveredSurface.localYMm.toFixed(0)})mm · σ₁ {hoveredSurface.stretchMax.toFixed(2)}×
+            </span>
+          ) : activeLabelPanel ? (
+            <span>Selected: {activeLabelPanel}</span>
+          ) : null}
+        </div>
+        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+          {presentLayers.map((id) => {
+            const hidden = hiddenLayers.has(id);
+            return (
+              <button
+                key={id}
+                onClick={() => toggleLayer(id)}
+                style={{
+                  opacity: hidden ? 0.45 : 1,
+                  padding: '3px 7px',
+                  fontSize: 10.5,
+                  fontFamily: 'var(--mono)',
+                }}
+              >
+                {id}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <div
+        ref={stageRef}
+        className="svg-stage"
+        onPointerMove={handlePointerMove}
+        onPointerLeave={() => onHoverSurface(null)}
+        onClick={(e) => {
+          const target = e.target as Element | null;
+          const panel = target?.closest('[data-panel]')?.getAttribute('data-panel');
+          if (panel) onSelectPanel(panel);
+          else onSelectPanel(null);
+        }}
+      />
+    </div>
+  );
+}

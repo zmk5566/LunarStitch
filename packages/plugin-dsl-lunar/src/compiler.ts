@@ -1,0 +1,984 @@
+import {
+  boundsOfPointSets,
+  expectDimension,
+  hashCanonicalJson,
+  lengthMm,
+  nonNegativeLengthMm,
+  pointInPolygonOrBoundary,
+  polygonArea,
+  polylineMetrics,
+  positiveLengthMm,
+  scalarValue,
+  type CompiledAnchor,
+  type CompiledAssembly,
+  type CompiledBom,
+  type CompiledFixture,
+  type CompiledGather,
+  type CompiledLayout,
+  type CompiledOverlay,
+  type CompiledPanel,
+  type CompiledPart,
+  type CompiledPath,
+  type CompiledPlacement,
+  type CompiledSeam,
+  type CompiledThread,
+  type CompilerDiagnostic,
+  type LunarIr,
+  type LunarService,
+  type NestingPlacement,
+  type PanelBodyPlacement,
+  type ParsedBlock,
+  type Quantity,
+  type ResolvedMaterial,
+  type ResolvedPropertyValue,
+} from '@lunarstitch/core';
+import { evaluateExpression, parseLunar, type AstBlock, type AstExpression } from './parser.ts';
+
+const CORE_BLOCK_TYPES = new Set([
+  'simulation',
+  'material',
+  'part',
+  'thread',
+  'panel',
+  'path',
+  'anchor',
+  'overlay',
+  'assembly',
+  'gather',
+  'placement',
+  'fixture',
+  'seam',
+  'layout',
+]);
+
+export function compileLunarSource(source: string, lunar: LunarService): LunarIr {
+  const ast = parseLunar(source);
+  if (ast.units !== 'mm') {
+    throw new Error(`Only 'mm' project units are currently supported, got '${ast.units}'`);
+  }
+
+  const resolvedParameters: Record<string, Quantity> = {};
+  for (const [paramName, expr] of Object.entries(ast.parameters)) {
+    const val = evaluateExpression(expr, ast.parameters);
+    if (typeof val === 'string') {
+      throw new Error(`Parameter '${paramName}' must evaluate to a numeric quantity`);
+    }
+    resolvedParameters[paramName] = val;
+  }
+
+  const grouped = new Map<string, ParsedBlock[]>();
+  const seenNames = new Map<string, Set<string>>();
+
+  for (const block of ast.blocks) {
+    if (!CORE_BLOCK_TYPES.has(block.type) && !lunar.getBlockCompiler(block.type)) {
+      throw new Error(
+        `Unknown block type '${block.type}' (load the plugin providing '${block.type}' blocks)`,
+      );
+    }
+    let names = seenNames.get(block.type);
+    if (!names) {
+      names = new Set();
+      seenNames.set(block.type, names);
+    }
+    if (names.has(block.name)) {
+      throw new Error(`Duplicate ${block.type} '${block.name}'`);
+    }
+    names.add(block.name);
+
+    const list = grouped.get(block.type) ?? [];
+    list.push({
+      type: block.type,
+      name: block.name,
+      properties: resolveBlockProperties(block, ast.parameters),
+    });
+    grouped.set(block.type, list);
+  }
+
+  const extensions: Record<string, Record<string, unknown>> = {};
+  const diagnostics: CompilerDiagnostic[] = [];
+  const domains = new Set<string>();
+
+  const simBlocks = grouped.get('simulation') ?? [];
+  if (simBlocks.length > 1) {
+    throw new Error(`Only one simulation block is supported, got ${simBlocks.length}`);
+  }
+  const simulation = simBlocks.length === 1 ? compileSimulation(simBlocks[0]) : null;
+
+  const materials: Record<string, ResolvedMaterial> = {};
+  for (const block of grouped.get('material') ?? []) {
+    const mat = compileMaterial(block, lunar);
+    materials[mat.name] = mat;
+    if (mat.family) domains.add(mat.family);
+  }
+
+  const explicitParts: Record<string, { name: string; label: string; role: string; implicit: false }> =
+    {};
+  for (const block of grouped.get('part') ?? []) {
+    explicitParts[block.name] = {
+      name: block.name,
+      label: nonEmptyText(block.properties.label ?? block.name, `${block.name}.label`),
+      role: nonEmptyText(block.properties.role ?? 'component', `${block.name}.role`),
+      implicit: false,
+    };
+  }
+
+  const threads: Record<string, CompiledThread> = {};
+  for (const block of grouped.get('thread') ?? []) {
+    threads[block.name] = {
+      name: block.name,
+      diameter: positiveLengthMm(block.properties.diameter, `${block.name}.diameter`),
+      tailEach: nonNegativeLengthMm(block.properties.tail_each ?? { value: 120, dimension: 'length' }, `${block.name}.tail_each`),
+    };
+  }
+
+  // Run plugin pre-panel block compilers (e.g. leather `hole`, mannequin `mannequin`)
+  for (const [blockType, spec] of lunar.listBlockCompilers('pre-panel')) {
+    const blocks = grouped.get(blockType) ?? [];
+    if (blocks.length > 0) {
+      domains.add(spec.domain);
+      spec.compile(blocks, { materials, panels: {}, paths: {}, seams: {}, extensions });
+    }
+  }
+
+  // Panels (shape compilation delegated to ctx.lunar shape plugins)
+  const panels: Record<string, CompiledPanel> = {};
+  for (const block of grouped.get('panel') ?? []) {
+    const props = block.properties;
+    const materialName = nonEmptyText(props.material, `panel ${block.name}.material`);
+    const material = materials[materialName];
+    if (!material) {
+      throw new Error(`panel ${block.name}.material references unknown '${materialName}'`);
+    }
+    const partName = props.part !== undefined ? nonEmptyText(props.part, `${block.name}.part`) : block.name;
+    if (props.part !== undefined && !explicitParts[partName]) {
+      throw new Error(`panel ${block.name}.part references unknown '${partName}'`);
+    }
+    const shapeName = nonEmptyText(props.shape, `panel ${block.name}.shape`);
+    const shapeHandler = lunar.getShape(shapeName);
+    if (!shapeHandler) {
+      throw new Error(
+        `panel '${block.name}' uses unknown shape '${shapeName}' (load the plugin providing it)`,
+      );
+    }
+    const x = props.origin_x !== undefined ? lengthMm(props.origin_x, `${block.name}.origin_x`) : 0;
+    const y = props.origin_y !== undefined ? lengthMm(props.origin_y, `${block.name}.origin_y`) : 0;
+    const shapeResult = shapeHandler({
+      panelName: block.name,
+      properties: props,
+      x,
+      y,
+      material,
+      extensions,
+    });
+
+    const bodyPlacement = compileBodyPlacement(props, block.name);
+    const panel: CompiledPanel = {
+      name: block.name,
+      shape: shapeName,
+      material: material.name,
+      part: partName,
+      layer: nonEmptyText(props.layer ?? 'primary', `${block.name}.layer`),
+      x,
+      y,
+      width: shapeResult.width,
+      height: shapeResult.height,
+      outline: shapeResult.outline,
+      area: polygonArea(shapeResult.outline),
+      ...(shapeResult.sewOutline ? { sewOutline: shapeResult.sewOutline } : {}),
+      ...(shapeResult.namedEdges ? { namedEdges: shapeResult.namedEdges } : {}),
+      ...(shapeResult.seamAllowanceMm !== undefined
+        ? { seamAllowanceMm: shapeResult.seamAllowanceMm }
+        : {}),
+      ...(shapeResult.radius !== undefined ? { radius: shapeResult.radius } : {}),
+      ...(shapeResult.topRadius !== undefined ? { topRadius: shapeResult.topRadius } : {}),
+      ...(shapeResult.bottomRadius !== undefined ? { bottomRadius: shapeResult.bottomRadius } : {}),
+      ...(shapeResult.topWidth !== undefined ? { topWidth: shapeResult.topWidth } : {}),
+      ...(bodyPlacement ? { bodyPlacement } : {}),
+      ...(shapeResult.metadata ? { metadata: shapeResult.metadata } : {}),
+    };
+    panels[panel.name] = panel;
+  }
+
+  const parts = compileParts(explicitParts, panels);
+
+  // Paths (delegated to ctx.lunar path kind handlers)
+  const paths: Record<string, CompiledPath> = {};
+  for (const block of grouped.get('path') ?? []) {
+    const props = block.properties;
+    const panelName = nonEmptyText(props.panel, `path ${block.name}.panel`);
+    const panel = panels[panelName];
+    if (!panel) throw new Error(`path ${block.name}.panel references unknown '${panelName}'`);
+    const kind = nonEmptyText(props.kind, `path ${block.name}.kind`);
+    const handler = lunar.getPathKind(kind);
+    if (!handler) {
+      throw new Error(`path '${block.name}' uses unknown kind '${kind}'`);
+    }
+    const fabrication = oneOf(
+      String(props.fabrication ?? 'mark'),
+      ['mark', 'none'] as const,
+      `${block.name}.fabrication`,
+    );
+    const pathResult = handler({
+      pathName: block.name,
+      properties: props,
+      panel,
+      extensions,
+    });
+    paths[block.name] = {
+      name: block.name,
+      kind,
+      panel: panel.name,
+      fabrication,
+      points: pathResult.points,
+      ...(pathResult.inset !== undefined ? { inset: pathResult.inset } : {}),
+      ...(pathResult.edge !== undefined ? { edge: pathResult.edge } : {}),
+      ...(pathResult.metadata ? { metadata: pathResult.metadata } : {}),
+    };
+  }
+
+  // Anchors
+  const anchors: Record<string, CompiledAnchor> = {};
+  for (const block of grouped.get('anchor') ?? []) {
+    const props = block.properties;
+    const panelName = nonEmptyText(props.panel, `anchor ${block.name}.panel`);
+    const panel = panels[panelName];
+    if (!panel) throw new Error(`anchor ${block.name}.panel references unknown '${panelName}'`);
+    const x = lengthMm(props.x, `${block.name}.x`);
+    const y = lengthMm(props.y, `${block.name}.y`);
+    const point = { x: panel.x + x, y: panel.y + y };
+    if (!pointInPolygonOrBoundary(point, panel.outline)) {
+      throw new Error(`anchor '${block.name}' must lie inside panel '${panel.name}'`);
+    }
+    anchors[block.name] = { name: block.name, panel: panel.name, x, y, point };
+  }
+
+  // Overlays
+  const overlays: Record<string, CompiledOverlay> = {};
+  for (const block of grouped.get('overlay') ?? []) {
+    const props = block.properties;
+    const panel = requireRef(panels, props.panel, `overlay ${block.name}.panel`);
+    const overPanel = requireRef(panels, props.over_panel, `overlay ${block.name}.over_panel`);
+    if (panel.name === overPanel.name) {
+      throw new Error(`overlay '${block.name}' cannot place panel '${panel.name}' over itself`);
+    }
+    const clearance = nonNegativeLengthMm(props.clearance, `${block.name}.clearance`);
+    overlays[block.name] = {
+      name: block.name,
+      panel: panel.name,
+      overPanel: overPanel.name,
+      clearance,
+      contact: booleanValue(props.contact, `${block.name}.contact`),
+      selfContact: booleanValue(props.self_contact, `${block.name}.self_contact`),
+      minimumMidSurfaceGap:
+        (materials[panel.material].thickness + materials[overPanel.material].thickness) / 2 +
+        clearance,
+    };
+  }
+
+  // Assemblies
+  const assemblies: Record<string, CompiledAssembly> = {};
+  for (const block of grouped.get('assembly') ?? []) {
+    const props = block.properties;
+    const start = unitInterval(props.start, `${block.name}.start`);
+    const end = unitInterval(props.end, `${block.name}.end`);
+    if (end <= start) throw new Error(`${block.name}.end must be greater than ${block.name}.start`);
+    assemblies[block.name] = {
+      name: block.name,
+      start,
+      end,
+      label: nonEmptyText(props.label ?? block.name, `${block.name}.label`),
+      kind: oneOf(
+        String(props.kind ?? 'auto'),
+        ['auto', 'position', 'fixture', 'form', 'gather', 'stitch', 'release', 'settle', 'test'] as const,
+        `${block.name}.kind`,
+      ),
+    };
+  }
+
+  // Gathers
+  const gathers: Record<string, CompiledGather> = {};
+  for (const block of grouped.get('gather') ?? []) {
+    const props = block.properties;
+    const overlay = requireRef(overlays, props.overlay, `gather ${block.name}.overlay`);
+    const path = requireRef(paths, props.path, `gather ${block.name}.path`);
+    const anchor = requireRef(anchors, props.anchor, `gather ${block.name}.anchor`);
+    const assembly = requireRef(assemblies, props.assembly, `gather ${block.name}.assembly`);
+    const sourceLength = polylineMetrics(path.points).length;
+    const targetLength = positiveLengthMm(props.target_length, `${block.name}.target_length`);
+    if (targetLength > sourceLength) {
+      throw new Error(`${block.name}.target_length exceeds source path length ${sourceLength}`);
+    }
+    gathers[block.name] = {
+      name: block.name,
+      overlay: overlay.name,
+      panel: overlay.panel,
+      path: path.name,
+      anchor: anchor.name,
+      assembly: assembly.name,
+      sourceLength,
+      targetLength,
+      ratio: targetLength / sourceLength,
+      rotation: expectDimension(props.rotation, 'angle', `${block.name}.rotation`),
+      compliance: nonNegativeScalar(props.compliance, `${block.name}.compliance`),
+      spacing: positiveLengthMm(props.spacing, `${block.name}.spacing`),
+      minimumMidSurfaceGap: overlay.minimumMidSurfaceGap,
+    };
+  }
+
+  // Placements
+  const placements: Record<string, CompiledPlacement> = {};
+  for (const block of grouped.get('placement') ?? []) {
+    const props = block.properties;
+    const gather = requireRef(gathers, props.gather, `placement ${block.name}.gather`);
+    const assembly = requireRef(assemblies, props.assembly, `placement ${block.name}.assembly`);
+    const holdUntil = requireRef(assemblies, props.hold_until, `placement ${block.name}.hold_until`);
+    placements[block.name] = {
+      name: block.name,
+      kind: nonEmptyText(props.kind, `${block.name}.kind`),
+      panel: gather.panel,
+      overlay: gather.overlay,
+      gather: gather.name,
+      assembly: assembly.name,
+      normalOffset: nonNegativeLengthMm(props.normal_offset, `${block.name}.normal_offset`),
+      rotation: expectDimension(props.rotation, 'angle', `${block.name}.rotation`),
+      holdUntil: holdUntil.name,
+    };
+  }
+
+  // Fixtures (validated by registered fixture kinds)
+  const fixtures: Record<string, CompiledFixture> = {};
+  for (const block of grouped.get('fixture') ?? []) {
+    const props = block.properties;
+    const kind = nonEmptyText(props.kind, `fixture ${block.name}.kind`);
+    const validator = lunar.getFixtureKind(kind);
+    if (!validator) {
+      throw new Error(`fixture '${block.name}' uses unknown kind '${kind}'`);
+    }
+    const target = nonEmptyText(props.target, `fixture ${block.name}.target`);
+    if (validator.allowedTargets.length > 0 && !validator.allowedTargets.includes(target)) {
+      throw new Error(
+        `fixture ${block.name}.target must be one of ${validator.allowedTargets.join(', ')}, got '${target}'`,
+      );
+    }
+    const anchor = props.anchor !== undefined ? requireRef(anchors, props.anchor, `fixture ${block.name}.anchor`) : undefined;
+    const compliance = props.compliance !== undefined ? nonNegativeScalar(props.compliance, `${block.name}.compliance`) : 0;
+    const metadata = validator.validate ? validator.validate(props, block.name) : undefined;
+    fixtures[block.name] = {
+      name: block.name,
+      kind,
+      ...(anchor ? { anchor: anchor.name, panel: anchor.panel } : {}),
+      target,
+      influenceRadius:
+        props.influence_radius !== undefined
+          ? positiveLengthMm(props.influence_radius, `${block.name}.influence_radius`)
+          : null,
+      compliance,
+      enabled: props.enabled !== undefined ? booleanValue(props.enabled, `${block.name}.enabled`) : true,
+      terminal: props.terminal !== undefined ? booleanValue(props.terminal, `${block.name}.terminal`) : true,
+      label: nonEmptyText(props.label ?? block.name, `${block.name}.label`),
+      ...(metadata ? { metadata } : {}),
+    };
+  }
+
+  // Run plugin post-panel block compilers (e.g. apparel `dart`, `notch`, `grainline`)
+  for (const [blockType, spec] of lunar.listBlockCompilers('post-panel')) {
+    const blocks = grouped.get(blockType) ?? [];
+    if (blocks.length > 0) {
+      domains.add(spec.domain);
+      spec.compile(blocks, { materials, panels, paths, seams: {}, extensions });
+    }
+  }
+
+  // Seams (delegated to ctx.lunar seam planner plugins)
+  const seams: Record<string, CompiledSeam> = {};
+  for (const block of grouped.get('seam') ?? []) {
+    const props = block.properties;
+    const seamType = nonEmptyText(props.type, `seam ${block.name}.type`);
+    const planner = lunar.getSeamPlanner(seamType);
+    if (!planner) {
+      throw new Error(
+        `seam '${block.name}' uses unknown type '${seamType}' (load the craft plugin providing '${seamType}')`,
+      );
+    }
+    const pathA = requireRef(paths, props.path_a, `seam ${block.name}.path_a`);
+    const pathB = requireRef(paths, props.path_b, `seam ${block.name}.path_b`);
+    if (pathA.fabrication === 'none' || pathB.fabrication === 'none') {
+      throw new Error(`seam '${block.name}' cannot reference a fabrication = none path`);
+    }
+    const panelA = panels[pathA.panel];
+    const panelB = panels[pathB.panel];
+    const materialA = materials[panelA.material];
+    const materialB = materials[panelB.material];
+
+    const baseSeam = planner({
+      seamName: block.name,
+      properties: props,
+      pathA,
+      pathB,
+      panelA,
+      panelB,
+      materialA,
+      materialB,
+      threads,
+      extensions,
+    });
+    domains.add(baseSeam.craftDomain);
+
+    let assemblyMeta: Partial<CompiledSeam> = {};
+    if (props.assembly !== undefined) {
+      const assembly = requireRef(assemblies, props.assembly, `seam ${block.name}.assembly`);
+      const matchingOverlays = Object.values(overlays).filter((overlay) => {
+        const pair = new Set([pathA.panel, pathB.panel]);
+        return pair.size === 2 && pair.has(overlay.panel) && pair.has(overlay.overPanel);
+      });
+      if (matchingOverlays.length === 1) {
+        assemblyMeta = {
+          assembly: assembly.name,
+          overlay: matchingOverlays[0].name,
+        };
+      } else {
+        assemblyMeta = { assembly: assembly.name };
+      }
+    }
+
+    seams[block.name] = {
+      ...baseSeam,
+      ...assemblyMeta,
+    };
+  }
+
+  // Run plugin post-seam block compilers
+  for (const [blockType, spec] of lunar.listBlockCompilers('post-seam')) {
+    const blocks = grouped.get(blockType) ?? [];
+    if (blocks.length > 0) {
+      domains.add(spec.domain);
+      spec.compile(blocks, { materials, panels, paths, seams, extensions });
+    }
+  }
+
+  // Layouts
+  const layouts: Record<string, CompiledLayout> = {};
+  for (const block of grouped.get('layout') ?? []) {
+    const props = block.properties;
+    const material = requireRef(materials, props.material, `layout ${block.name}.material`);
+    const rotation = oneOf(
+      String(props.rotation ?? 'fixed'),
+      ['fixed', 'orthogonal'] as const,
+      `${block.name}.rotation`,
+    );
+    if (rotation === 'orthogonal' && !material.fabrication.allowedQuarterTurn) {
+      throw new Error(
+        `layout '${block.name}' requests orthogonal rotation but material '${material.name}' forbids quarter turns`,
+      );
+    }
+    const materialPanels = Object.values(panels).filter((p) => p.material === material.name);
+    if (materialPanels.length === 0) {
+      throw new Error(`layout '${block.name}' has no panels using material '${material.name}'`);
+    }
+    const gap = nonNegativeLengthMm(props.gap, `${block.name}.gap`);
+    const nested = planShelfLayout(materialPanels, gap, rotation === 'orthogonal');
+    layouts[block.name] = {
+      name: block.name,
+      material: material.name,
+      gap,
+      rotation,
+      ...nested,
+    };
+  }
+
+  const bom = buildBom(parts, panels, materials, seams, layouts);
+  for (const warning of bom.warnings) {
+    diagnostics.push({ severity: 'warning', message: warning });
+  }
+
+  return {
+    schemaVersion: '2.0.0',
+    project: {
+      name: ast.name,
+      sourceVersion: ast.version,
+      units: 'mm',
+      domains: [...domains].sort(),
+    },
+    parameters: resolvedParameters,
+    simulation,
+    materials,
+    parts,
+    threads,
+    panels,
+    paths,
+    anchors,
+    overlays,
+    assemblies,
+    gathers,
+    placements,
+    fixtures,
+    seams,
+    layouts,
+    extensions,
+    bom,
+    diagnostics,
+  };
+}
+
+function resolveBlockProperties(
+  block: AstBlock,
+  parameters: Record<string, AstExpression>,
+): Record<string, ResolvedPropertyValue> {
+  const out: Record<string, ResolvedPropertyValue> = {};
+  for (const [key, expr] of Object.entries(block.properties)) {
+    out[key] = evaluateExpression(expr, parameters);
+  }
+  return out;
+}
+
+function compileSimulation(block: ParsedBlock): Record<string, unknown> {
+  const props = block.properties;
+  return {
+    name: block.name,
+    execution: String(props.execution ?? 'auto'),
+    physicsCage: {
+      targetSpacingMm:
+        props.physics_spacing !== undefined
+          ? positiveLengthMm(props.physics_spacing, `${block.name}.physics_spacing`)
+          : null,
+    },
+    renderSurface: {
+      subdivisions:
+        props.render_subdivisions !== undefined
+          ? scalarValue(props.render_subdivisions, `${block.name}.render_subdivisions`)
+          : 1,
+    },
+  };
+}
+
+function compileMaterial(block: ParsedBlock, lunar: LunarService): ResolvedMaterial {
+  const props = block.properties;
+  const name = block.name;
+  const hasProfile = props.profile !== undefined;
+  const profileRef = hasProfile ? String(props.profile) : 'medium';
+  const base = lunar.resolveMaterialProfile(profileRef);
+  const overridePaths: string[] = [];
+
+  if (props.thickness !== undefined) {
+    base.mechanics.thicknessM = Number(
+      (positiveLengthMm(props.thickness, `${name}.thickness`) * 0.001).toPrecision(12),
+    );
+    overridePaths.push('mechanics.thicknessM');
+  }
+  if (props.areal_density !== undefined) {
+    base.mechanics.arealDensityKgM2 = expectDimension(
+      props.areal_density,
+      'arealDensity',
+      `${name}.areal_density`,
+    );
+    overridePaths.push('mechanics.arealDensityKgM2');
+  }
+  const strainX = props.working_strain_x ?? props.stretch_x;
+  const strainY = props.working_strain_y ?? props.stretch_y;
+  if (strainX !== undefined) {
+    base.mechanics.workingStrainX = scalarValue(strainX, `${name}.working_strain_x`);
+    overridePaths.push('mechanics.workingStrainX');
+  }
+  if (strainY !== undefined) {
+    base.mechanics.workingStrainY = scalarValue(strainY, `${name}.working_strain_y`);
+    overridePaths.push('mechanics.workingStrainY');
+  }
+  if (props.shear !== undefined) {
+    const shear = scalarValue(props.shear, `${name}.shear`);
+    base.mechanics.complianceScale.shear = Math.max(0.25, shear / 0.08);
+    overridePaths.push('mechanics.complianceScale.shear');
+  }
+  if (props.bend !== undefined) {
+    const bend = scalarValue(props.bend, `${name}.bend`);
+    base.mechanics.complianceScale.bend = 0.6 / Math.max(1e-6, bend);
+    overridePaths.push('mechanics.complianceScale.bend');
+  }
+  if (props.friction !== undefined) {
+    base.mechanics.frictionCoefficient = nonNegativeScalar(props.friction, `${name}.friction`);
+    overridePaths.push('mechanics.frictionCoefficient');
+  }
+  if (props.damping !== undefined) {
+    base.mechanics.damping = unitInterval(props.damping, `${name}.damping`);
+    overridePaths.push('mechanics.damping');
+  }
+  if (props.base_color !== undefined) {
+    base.appearance.baseColorFactor = parseHexColorLinear(String(props.base_color), `${name}.base_color`);
+    overridePaths.push('appearance.baseColorFactor');
+  }
+  if (props.roughness !== undefined) {
+    base.appearance.roughnessFactor = unitInterval(props.roughness, `${name}.roughness`);
+    overridePaths.push('appearance.roughnessFactor');
+  }
+  if (props.metallic !== undefined) {
+    base.appearance.metallicFactor = unitInterval(props.metallic, `${name}.metallic`);
+    overridePaths.push('appearance.metallicFactor');
+  }
+  if (props.clearcoat !== undefined || props.clearcoat_roughness !== undefined) {
+    base.appearance.clearcoat = base.appearance.clearcoat ?? {
+      clearcoatFactor: 0,
+      clearcoatRoughnessFactor: 0.5,
+    };
+    if (props.clearcoat !== undefined) {
+      base.appearance.clearcoat.clearcoatFactor = unitInterval(props.clearcoat, `${name}.clearcoat`);
+      overridePaths.push('appearance.clearcoat.clearcoatFactor');
+    }
+    if (props.clearcoat_roughness !== undefined) {
+      base.appearance.clearcoat.clearcoatRoughnessFactor = unitInterval(
+        props.clearcoat_roughness,
+        `${name}.clearcoat_roughness`,
+      );
+      overridePaths.push('appearance.clearcoat.clearcoatRoughnessFactor');
+    }
+  }
+  if (props.surface !== undefined) {
+    const surfaceOptions: { textureScaleMm?: number; normalStrength?: number } = {};
+    if (props.texture_scale !== undefined) {
+      surfaceOptions.textureScaleMm = positiveLengthMm(props.texture_scale, `${name}.texture_scale`);
+    }
+    if (props.normal_strength !== undefined) {
+      surfaceOptions.normalStrength = unitInterval(props.normal_strength, `${name}.normal_strength`);
+    }
+    const surface = lunar.resolveSurface(String(props.surface), surfaceOptions);
+    if (surface.mode === 'scalar-only') {
+      delete base.appearance.surface;
+      overridePaths.push('appearance.surface');
+    } else {
+      base.appearance.surface = surface;
+      overridePaths.push('appearance.surface');
+    }
+  } else if (
+    base.appearance.surface &&
+    (props.texture_scale !== undefined || props.normal_strength !== undefined)
+  ) {
+    const nextSurface = structuredClone(base.appearance.surface);
+    if (props.texture_scale !== undefined) {
+      nextSurface.textureScaleMm = positiveLengthMm(props.texture_scale, `${name}.texture_scale`);
+      overridePaths.push('appearance.surface.textureScaleMm');
+    }
+    if (props.normal_strength !== undefined) {
+      nextSurface.normalStrength = unitInterval(props.normal_strength, `${name}.normal_strength`);
+      overridePaths.push('appearance.surface.normalStrength');
+    }
+    base.appearance.surface = nextSurface;
+  }
+  if (props.grain_angle !== undefined) {
+    base.fabrication.grainAngleRad = expectDimension(props.grain_angle, 'angle', `${name}.grain_angle`);
+    overridePaths.push('fabrication.grainAngleRad');
+  }
+  if (props.allow_quarter_turn !== undefined) {
+    base.fabrication.allowedQuarterTurn = booleanValue(props.allow_quarter_turn, `${name}.allow_quarter_turn`);
+    overridePaths.push('fabrication.allowedQuarterTurn');
+  }
+
+  const contentHash = hashCanonicalJson({
+    appearance: base.appearance,
+    mechanics: base.mechanics,
+    fabrication: base.fabrication,
+  });
+  const provenanceHash = hashCanonicalJson({
+    profileRef: base.profileRef,
+    profileVersion: base.profileVersion,
+    overridePaths,
+  });
+  const snapshotHash = hashCanonicalJson({ contentHash, provenanceHash });
+
+  return {
+    name,
+    family: base.family,
+    profileRef: base.profileRef,
+    profileVersion: base.profileVersion,
+    profileSource: hasProfile ? 'library-profile' : 'legacy-inline-fallback',
+    snapshotHash,
+    contentHash,
+    provenanceHash,
+    hashAlgorithm: 'fnv1a-32/canonical-json-v2',
+    overridePaths,
+    evidence: base.evidence,
+    appearance: base.appearance,
+    mechanics: base.mechanics,
+    fabrication: base.fabrication,
+    thickness: base.mechanics.thicknessM * 1000,
+    arealDensity: base.mechanics.arealDensityKgM2,
+    workingStrainX: base.mechanics.workingStrainX,
+    workingStrainY: base.mechanics.workingStrainY,
+    shear: 0.08 * base.mechanics.complianceScale.shear,
+    bend: 0.6 / base.mechanics.complianceScale.bend,
+    friction: base.mechanics.frictionCoefficient,
+    temper: props.temper !== undefined ? String(props.temper) : base.feel,
+  };
+}
+
+function compileBodyPlacement(
+  props: Record<string, ResolvedPropertyValue>,
+  panelName: string,
+): PanelBodyPlacement | undefined {
+  if (props.body_zone === undefined) return undefined;
+  const zone = nonEmptyText(props.body_zone, `${panelName}.body_zone`);
+  const offsetMm =
+    props.body_offset !== undefined
+      ? nonNegativeLengthMm(props.body_offset, `${panelName}.body_offset`)
+      : 14;
+  const wrapAngleDeg =
+    props.wrap_angle !== undefined
+      ? (expectDimension(props.wrap_angle, 'angle', `${panelName}.wrap_angle`) * 180) / Math.PI
+      : undefined;
+  const sideRaw = props.body_side !== undefined ? String(props.body_side) : 'center';
+  const side = oneOf(sideRaw, ['center', 'left', 'right'] as const, `${panelName}.body_side`);
+  return {
+    ...(props.mannequin !== undefined ? { mannequin: String(props.mannequin) } : {}),
+    zone,
+    ...(props.anchor_landmark !== undefined
+      ? { anchorLandmark: String(props.anchor_landmark) }
+      : {}),
+    offsetMm,
+    ...(wrapAngleDeg !== undefined ? { wrapAngleDeg } : {}),
+    side,
+  };
+}
+
+function compileParts(
+  explicitParts: Record<string, { name: string; label: string; role: string; implicit: false }>,
+  panels: Record<string, CompiledPanel>,
+): Record<string, CompiledPart> {
+  const byPart = new Map<string, CompiledPanel[]>();
+  for (const panel of Object.values(panels)) {
+    const list = byPart.get(panel.part) ?? [];
+    list.push(panel);
+    byPart.set(panel.part, list);
+  }
+  for (const part of Object.values(explicitParts)) {
+    if (!byPart.has(part.name)) {
+      throw new Error(`part '${part.name}' must own at least one panel`);
+    }
+  }
+  const parts: Record<string, CompiledPart> = {};
+  for (const [partName, owned] of byPart.entries()) {
+    const declared = explicitParts[partName];
+    parts[partName] = {
+      name: partName,
+      label: declared?.label ?? partName,
+      role: declared?.role ?? 'cut-panel',
+      implicit: declared ? false : true,
+      panelNames: owned.map((p) => p.name),
+      materialNames: [...new Set(owned.map((p) => p.material))],
+      layers: [...new Set(owned.map((p) => p.layer))],
+      cutAreaMm2: owned.reduce((sum, p) => sum + p.area, 0),
+    };
+  }
+  return parts;
+}
+
+function planShelfLayout(
+  panels: CompiledPanel[],
+  gap: number,
+  allowQuarterTurn: boolean,
+): Omit<CompiledLayout, 'name' | 'material' | 'gap' | 'rotation'> {
+  const oriented = panels.map((p) => {
+    const b = boundsOfPointSets([p.outline]);
+    const w = b.maxX - b.minX;
+    const h = b.maxY - b.minY;
+    const rotate = allowQuarterTurn && h > w;
+    return {
+      panel: p,
+      width: rotate ? h : w,
+      height: rotate ? w : h,
+      rotationDeg: rotate ? 90 : 0,
+    };
+  });
+  oriented.sort((a, b) => b.height - a.height);
+  const totalArea = oriented.reduce((s, item) => s + item.width * item.height, 0);
+  const targetWidth = Math.max(Math.sqrt(totalArea) * 1.35, Math.max(...oriented.map((o) => o.width)));
+
+  const rows: Array<typeof oriented> = [[]];
+  let rowW = 0;
+  for (const item of oriented) {
+    const add = rows[rows.length - 1].length === 0 ? item.width : gap + item.width;
+    if (rows[rows.length - 1].length > 0 && rowW + add > targetWidth) {
+      rows.push([item]);
+      rowW = item.width;
+    } else {
+      rows[rows.length - 1].push(item);
+      rowW += add;
+    }
+  }
+
+  const placements: NestingPlacement[] = [];
+  let y = 0;
+  let widthMm = 0;
+  for (const row of rows) {
+    const rowH = Math.max(...row.map((r) => r.height));
+    let x = 0;
+    for (const item of row) {
+      placements.push({
+        panel: item.panel.name,
+        part: item.panel.part,
+        layer: item.panel.layer,
+        material: item.panel.material,
+        x,
+        y,
+        width: item.width,
+        height: item.height,
+        rotationDeg: item.rotationDeg,
+      });
+      x += item.width + gap;
+    }
+    widthMm = Math.max(widthMm, x - gap);
+    y += rowH + gap;
+  }
+  const heightMm = Math.max(0, y - gap);
+  const pieceAreaMm2 = panels.reduce((sum, p) => sum + p.area, 0);
+  const rectangleAreaMm2 = widthMm * heightMm;
+  return {
+    method: 'heuristic_shelf',
+    optimality: 'shelf heuristic; verify grain and stock fit before cutting',
+    pieceAreaMm2,
+    bounds: {
+      widthMm,
+      heightMm,
+      rectangleAreaMm2,
+      utilization: rectangleAreaMm2 === 0 ? 0 : pieceAreaMm2 / rectangleAreaMm2,
+    },
+    placements,
+  };
+}
+
+function buildBom(
+  parts: Record<string, CompiledPart>,
+  panels: Record<string, CompiledPanel>,
+  materials: Record<string, ResolvedMaterial>,
+  seams: Record<string, CompiledSeam>,
+  layouts: Record<string, CompiledLayout>,
+): CompiledBom {
+  const panelItems = Object.values(panels).map((panel) => ({
+    panel: panel.name,
+    part: panel.part,
+    layer: panel.layer,
+    material: panel.material,
+    family: materials[panel.material].family,
+    thickness: materials[panel.material].thickness,
+    areaMm2: panel.area,
+  }));
+  const partItems = Object.values(parts).map((part) => ({
+    part: part.name,
+    label: part.label,
+    role: part.role,
+    implicit: part.implicit,
+    panels: [...part.panelNames],
+    materials: [...part.materialNames],
+    layers: [...part.layers],
+    cutAreaMm2: part.cutAreaMm2,
+  }));
+  const materialItems = Object.values(materials)
+    .map((material) => ({
+      material,
+      panels: Object.values(panels).filter((p) => p.material === material.name),
+    }))
+    .filter((item) => item.panels.length > 0)
+    .map(({ material, panels: matPanels }) => {
+      const bounds = boundsOfPointSets(matPanels.map((p) => p.outline));
+      const widthMm = bounds.maxX - bounds.minX;
+      const heightMm = bounds.maxY - bounds.minY;
+      const rectangleAreaMm2 = widthMm * heightMm;
+      const pieceAreaMm2 = matPanels.reduce((s, p) => s + p.area, 0);
+      return {
+        material: material.name,
+        family: material.family,
+        thickness: material.thickness,
+        panels: matPanels.map((p) => p.name),
+        parts: [...new Set(matPanels.map((p) => p.part))],
+        pieceAreaMm2,
+        layoutBounds: {
+          ...bounds,
+          widthMm,
+          heightMm,
+          rectangleAreaMm2,
+          utilization: rectangleAreaMm2 === 0 ? 0 : pieceAreaMm2 / rectangleAreaMm2,
+        },
+        recommendedLayouts: Object.values(layouts)
+          .filter((l) => l.material === material.name)
+          .map((l) => l.name),
+      };
+    });
+
+  const threadItems = Object.values(seams).map((seam) => {
+    const holePairs = Number(seam.plan.countPerPanel ?? 0);
+    const holesTotal = Number(seam.plan.totalHoleCount ?? 0);
+    return {
+      seam: seam.name,
+      type: seam.type,
+      thread: seam.thread ?? null,
+      segments: seam.threadEstimate.count,
+      lengthMm: seam.threadEstimate.length,
+      holePairs,
+      holesTotal,
+    };
+  });
+
+  const cutAreaMm2 = panelItems.reduce((sum, item) => sum + item.areaMm2, 0);
+  const warnings = Object.values(seams)
+    .filter((seam) => !seam.withinTolerance)
+    .map((seam) => `Seam '${seam.name}' exceeds pitch/ease tolerance`);
+
+  return {
+    parts: partItems,
+    panels: panelItems,
+    materials: materialItems,
+    cutAreaMm2,
+    leatherAreaMm2: cutAreaMm2,
+    thread: threadItems,
+    holesTotal: threadItems.reduce((sum, item) => sum + item.holesTotal, 0),
+    warnings,
+  };
+}
+
+function requireRef<T>(collection: Record<string, T>, raw: unknown, label: string): T {
+  const key = nonEmptyText(raw, label);
+  const found = collection[key];
+  if (!found) throw new Error(`${label} references unknown '${key}'`);
+  return found;
+}
+
+function nonEmptyText(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`${label} must be a non-empty identifier or string`);
+  }
+  return value;
+}
+
+function nonNegativeScalar(value: unknown, label: string): number {
+  const n = scalarValue(value, label);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${label} must be non-negative`);
+  return n;
+}
+
+function unitInterval(value: unknown, label: string): number {
+  const n = scalarValue(value, label);
+  if (!Number.isFinite(n) || n < 0 || n > 1) {
+    throw new Error(`${label} must be between zero and one`);
+  }
+  return n;
+}
+
+function booleanValue(value: unknown, label: string): boolean {
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  throw new Error(`${label} must be true or false`);
+}
+
+function oneOf<T extends string>(value: string, allowed: readonly T[], label: string): T {
+  if (!(allowed as readonly string[]).includes(value)) {
+    throw new Error(`${label} must be one of ${allowed.join(', ')}, got '${value}'`);
+  }
+  return value as T;
+}
+
+function parseHexColorLinear(value: string, label: string): [number, number, number, number] {
+  if (!/^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$/.test(value)) {
+    throw new Error(`${label} must be a quoted #RRGGBB or #RRGGBBAA color`);
+  }
+  const chunks = value.slice(1).match(/.{2}/g)!;
+  const channels = chunks.map((hex) => Number.parseInt(hex, 16) / 255);
+  const alpha = channels.length === 4 ? channels.pop()! : 1;
+  const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return [toLinear(channels[0]), toLinear(channels[1]), toLinear(channels[2]), alpha];
+}

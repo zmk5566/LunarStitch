@@ -1,0 +1,166 @@
+lunarstitch 0.2;
+
+// Two-panel A-line denim skirt wrapped on a parametric mannequin with curved
+// waist, swept hem, French side seams, waist darts, and grainline markings.
+project "A-Line Denim Skirt" {
+  units mm;
+
+  param waist_circ = 700mm;
+  param hip_circ = 960mm;
+  param skirt_length = 560mm;
+  param hem_sweep = 1320mm;
+  param sa = 14mm;
+
+  mannequin form_m {
+    preset = female-m;
+    waist = waist_circ;
+    hip = hip_circ;
+  }
+
+  material indigo_denim {
+    profile = "fabric.denim-12oz@1";
+    base_color = "#2C4268";
+  }
+
+  thread topstitch_30 {
+    diameter = 0.35mm;
+    tail_each = 90mm;
+  }
+
+  part skirt_shell {
+    label = "Skirt Body";
+    role = garment-shell;
+  }
+
+  panel skirt_front {
+    shape = skirt_panel;
+    part = skirt_shell;
+    material = indigo_denim;
+    width = hem_sweep / 2;
+    waist_width = (waist_circ + 24mm) / 2 + 44mm;
+    hip_width = (hip_circ + 40mm) / 2;
+    height = skirt_length;
+    hip_drop = 195mm;
+    waist_curve = 14mm;
+    hem_curve = 16mm;
+    seam_allowance = sa;
+    origin_x = 0mm;
+    origin_y = 0mm;
+    mannequin = form_m;
+    body_zone = front_skirt;
+    body_offset = 16mm;
+    wrap_angle = 172deg;
+  }
+
+  panel skirt_back {
+    shape = skirt_panel;
+    part = skirt_shell;
+    material = indigo_denim;
+    width = hem_sweep / 2;
+    waist_width = (waist_circ + 24mm) / 2;
+    hip_width = (hip_circ + 40mm) / 2;
+    height = skirt_length;
+    hip_drop = 195mm;
+    waist_curve = 10mm;
+    hem_curve = 16mm;
+    seam_allowance = sa;
+    origin_x = hem_sweep / 2 + 65mm;
+    origin_y = 0mm;
+    mannequin = form_m;
+    body_zone = back_skirt;
+    body_offset = 16mm;
+    wrap_angle = 172deg;
+  }
+
+  dart front_dart_l {
+    panel = skirt_front;
+    base_x = 240mm;
+    base_y = skirt_length - 12mm;
+    width = 22mm;
+    length = 110mm;
+    angle = -90deg;
+  }
+
+  dart front_dart_r {
+    panel = skirt_front;
+    base_x = 420mm;
+    base_y = skirt_length - 12mm;
+    width = 22mm;
+    length = 110mm;
+    angle = -90deg;
+  }
+
+  notch front_hip_notch {
+    panel = skirt_front;
+    edge = side_right;
+    fraction = 0.65;
+    kind = single;
+  }
+
+  notch back_hip_notch {
+    panel = skirt_back;
+    edge = side_left;
+    fraction = 0.35;
+    kind = single;
+  }
+
+  grainline front_grain {
+    panel = skirt_front;
+    length = 240mm;
+    angle = 90deg;
+  }
+
+  grainline back_grain {
+    panel = skirt_back;
+    length = 240mm;
+    angle = 90deg;
+  }
+
+  path front_side_r {
+    kind = panel_edge;
+    panel = skirt_front;
+    edge = side_right;
+  }
+
+  path back_side_l {
+    kind = panel_edge;
+    panel = skirt_back;
+    edge = side_left;
+  }
+
+  path front_side_l {
+    kind = panel_edge;
+    panel = skirt_front;
+    edge = side_left;
+  }
+
+  path back_side_r {
+    kind = panel_edge;
+    panel = skirt_back;
+    edge = side_right;
+  }
+
+  seam right_side_seam {
+    type = french;
+    path_a = front_side_r;
+    path_b = back_side_l;
+    thread = topstitch_30;
+    pitch = 2.8mm;
+    seam_allowance = sa;
+  }
+
+  seam left_side_seam {
+    type = french;
+    path_a = front_side_l;
+    path_b = back_side_r;
+    thread = topstitch_30;
+    pitch = 2.8mm;
+    seam_allowance = sa;
+  }
+
+  layout denim_cut {
+    material = indigo_denim;
+    gap = 15mm;
+    rotation = fixed;
+  }
+}

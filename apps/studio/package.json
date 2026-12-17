@@ -1,0 +1,33 @@
+{
+  "name": "@lunarstitch/studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5178",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4178"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "^4.1.0",
+    "@lunarstitch/core": "0.1.0",
+    "@lunarstitch/vfs": "0.1.0",
+    "@lunarstitch/plugin-dsl-lunar": "0.1.0",
+    "@lunarstitch/plugin-leather": "0.1.0",
+    "@lunarstitch/plugin-apparel": "0.1.0",
+    "@lunarstitch/plugin-mannequin": "0.1.0",
+    "@lunarstitch/plugin-fabrication": "0.1.0",
+    "@lunarstitch/plugin-physics": "0.1.0",
+    "@lunarstitch/plugin-dsh": "0.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/three": "^0.174.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "vite": "^6.2.0"
+  }
+}

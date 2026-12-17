@@ -1,0 +1,150 @@
+import type { MaterialProfileDefinition, SurfaceDescriptor } from '@lunarstitch/core';
+
+export const LEATHER_SURFACES: SurfaceDescriptor[] = [
+  {
+    schemaVersion: 1,
+    ref: 'polyhaven.brown-leather@1',
+    surfaceVersion: '1.0.0',
+    mode: 'pbr-texture-set',
+    label: 'Brown Leather · Poly Haven',
+    physicalTileMm: { width: 400, height: 400 },
+    textureScaleMm: 400,
+    normalStrength: 0.95,
+    albedoReferenceFactor: [0.0844, 0.0262, 0.00518],
+    assetContentId:
+      'polyhaven:brown_leather:1k-jpg-arm@b9a9a4129b9cec6e01f3ba38eee9bd342e1bac19',
+    assetContentHash: 'b9a9a4129b9cec6e01f3ba38eee9bd342e1bac19',
+    assetContentHashAlgorithm: 'polyhaven-files-hash',
+    source: {
+      url: 'https://polyhaven.com/a/brown_leather',
+      author: 'Rob Tuytel',
+      license: 'CC0-1.0',
+    },
+    maps: {
+      baseColor: {
+        url: 'https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/brown_leather/brown_leather_albedo_1k.jpg',
+        md5: '080b3bf1372766ff2c7ff121ed07b5e8',
+        colorSpace: 'srgb',
+      },
+      normal: {
+        url: 'https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/brown_leather/brown_leather_nor_gl_1k.jpg',
+        md5: 'b63ae0121a415c23d74eed0b07fc6065',
+        colorSpace: 'linear',
+        convention: 'opengl',
+      },
+      arm: {
+        url: 'https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/brown_leather/brown_leather_arm_1k.jpg',
+        md5: '40778465932d0a0816a9fbdab00e2a5d',
+        colorSpace: 'linear',
+      },
+    },
+  },
+];
+
+export const LEATHER_PROFILES: Array<{ profile: MaterialProfileDefinition; aliases: string[] }> = [
+  {
+    aliases: ['soft', 'leather.soft'],
+    profile: {
+      schemaVersion: 1,
+      profileRef: 'leather.soft@1',
+      profileVersion: '1.0.0',
+      family: 'leather',
+      feel: 'soft',
+      label: 'Soft leather · uncalibrated',
+      calibrated: false,
+      evidenceStatus: 'uncalibrated',
+      evidence: {
+        basis: 'heuristic-preview-seed',
+        note: 'Not fitted to coupon, bend, drape, or tensile test data.',
+      },
+      appearance: {
+        shadingModel: 'gltf-metallic-roughness',
+        baseColorFactor: [0.16, 0.055, 0.02, 1],
+        metallicFactor: 0,
+        roughnessFactor: 0.76,
+        clearcoat: { clearcoatFactor: 0.02, clearcoatRoughnessFactor: 0.75 },
+      },
+      mechanics: {
+        representation: 'lunar-preview-v2',
+        thicknessM: 0.0012,
+        arealDensityKgM2: 1.05,
+        workingStrainX: 0.03,
+        workingStrainY: 0.035,
+        frictionCoefficient: 0.5,
+        damping: 0.985,
+        complianceScale: { stretch: 2, shear: 2, bend: 64 },
+      },
+      fabrication: { grainAngleRad: 0, allowedQuarterTurn: false },
+    },
+  },
+  {
+    aliases: ['medium', 'leather.medium'],
+    profile: {
+      schemaVersion: 1,
+      profileRef: 'leather.medium@1',
+      profileVersion: '1.0.0',
+      family: 'leather',
+      feel: 'medium',
+      label: 'Medium leather · uncalibrated',
+      calibrated: false,
+      evidenceStatus: 'uncalibrated',
+      evidence: {
+        basis: 'heuristic-preview-seed',
+        note: 'Not fitted to coupon, bend, drape, or tensile test data.',
+      },
+      appearance: {
+        shadingModel: 'gltf-metallic-roughness',
+        baseColorFactor: [0.18, 0.065, 0.025, 1],
+        metallicFactor: 0,
+        roughnessFactor: 0.68,
+        clearcoat: { clearcoatFactor: 0.04, clearcoatRoughnessFactor: 0.65 },
+      },
+      mechanics: {
+        representation: 'lunar-preview-v2',
+        thicknessM: 0.0018,
+        arealDensityKgM2: 1.55,
+        workingStrainX: 0.015,
+        workingStrainY: 0.02,
+        frictionCoefficient: 0.58,
+        damping: 0.985,
+        complianceScale: { stretch: 1, shear: 1, bend: 1 },
+      },
+      fabrication: { grainAngleRad: 0, allowedQuarterTurn: false },
+    },
+  },
+  {
+    aliases: ['firm', 'leather.firm'],
+    profile: {
+      schemaVersion: 1,
+      profileRef: 'leather.firm@1',
+      profileVersion: '1.0.0',
+      family: 'leather',
+      feel: 'firm',
+      label: 'Firm leather · uncalibrated',
+      calibrated: false,
+      evidenceStatus: 'uncalibrated',
+      evidence: {
+        basis: 'heuristic-preview-seed',
+        note: 'Not fitted to coupon, bend, drape, or tensile test data.',
+      },
+      appearance: {
+        shadingModel: 'gltf-metallic-roughness',
+        baseColorFactor: [0.2, 0.075, 0.03, 1],
+        metallicFactor: 0,
+        roughnessFactor: 0.6,
+        clearcoat: { clearcoatFactor: 0.07, clearcoatRoughnessFactor: 0.55 },
+      },
+      mechanics: {
+        representation: 'lunar-preview-v2',
+        thicknessM: 0.0022,
+        arealDensityKgM2: 1.85,
+        workingStrainX: 0.01,
+        workingStrainY: 0.012,
+        frictionCoefficient: 0.62,
+        damping: 0.987,
+        complianceScale: { stretch: 0.5, shear: 0.5, bend: 0.5 },
+      },
+      fabrication: { grainAngleRad: 0, allowedQuarterTurn: false },
+    },
+  },
+];

@@ -1,0 +1,22 @@
+# DeepSeek Harness (`dsh`) patch manifest for loading LunarStitch v2 directly
+# as an everything-is-a-plugin authoring & VFS extension (same pattern as ShallowGroove).
+#
+# Usage with DeepSeek Harness CLI / SDK:
+#   dsh --patch packages/plugin-dsh/lunarstitch.patch.yml
+- id: persistent-bash
+  disabled: true
+- id: persistent-pwsh
+  disabled: true
+- id: terminal-bash
+  disabled: true
+- id: terminal-pwsh
+  disabled: true
+- insert:
+    - id: lunarstitch-dsh
+      name: "@lunarstitch/plugin-dsh"
+      config:
+        entryPath: /src/project.lunar
+
+- id: llm-deepseek
+  config:
+    baseURL: !!js process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com/anthropic"

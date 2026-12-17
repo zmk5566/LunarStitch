@@ -1,0 +1,627 @@
+import { Context, Service } from '@deepseek-ai/cordis';
+import '@lunarstitch/vfs';
+import {
+  insetOpenPerimeter,
+  panelLocalLine,
+  polygonArea,
+  roundedRectangle,
+  trapezoid,
+  type Point2D,
+} from './geometry.ts';
+import { hashCanonicalJson } from './hash.ts';
+import type {
+  CompileResult,
+  CompiledPanel,
+  CompiledPath,
+  CompiledSeam,
+  ExportLayerContribution,
+  LunarIr,
+  MaterialProfileDefinition,
+  ParsedBlock,
+  ResolvedMaterial,
+  ResolvedPropertyValue,
+  SolverStatus,
+  SurfaceDescriptor,
+} from './ir.ts';
+import { expectDimension, lengthMm, positiveLengthMm } from './units.ts';
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    lunar: LunarService;
+  }
+
+  interface Events {
+    'lunar/compiled'(result: CompileResult): void;
+    'lunar/capabilities-changed'(): void;
+  }
+}
+
+export interface ShapeCompileContext {
+  panelName: string;
+  properties: Record<string, ResolvedPropertyValue>;
+  x: number;
+  y: number;
+  material: ResolvedMaterial;
+  extensions: Record<string, Record<string, unknown>>;
+}
+
+export interface ShapeCompileResult {
+  width: number;
+  height: number;
+  outline: Point2D[];
+  sewOutline?: Point2D[];
+  namedEdges?: Record<string, Point2D[]>;
+  seamAllowanceMm?: number;
+  radius?: number;
+  topRadius?: number;
+  bottomRadius?: number;
+  topWidth?: number;
+  metadata?: Record<string, unknown>;
+}
+
+export type ShapeHandler = (ctx: ShapeCompileContext) => ShapeCompileResult;
+
+export interface PathCompileContext {
+  pathName: string;
+  properties: Record<string, ResolvedPropertyValue>;
+  panel: CompiledPanel;
+  extensions: Record<string, Record<string, unknown>>;
+}
+
+export interface PathCompileResult {
+  points: Point2D[];
+  inset?: number;
+  edge?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export type PathKindHandler = (ctx: PathCompileContext) => PathCompileResult;
+
+export interface SeamPlanContext {
+  seamName: string;
+  properties: Record<string, ResolvedPropertyValue>;
+  pathA: CompiledPath;
+  pathB: CompiledPath;
+  panelA: CompiledPanel;
+  panelB: CompiledPanel;
+  materialA: ResolvedMaterial;
+  materialB: ResolvedMaterial;
+  threads: Record<string, { name: string; diameter: number; tailEach: number }>;
+  extensions: Record<string, Record<string, unknown>>;
+}
+
+export type SeamPlanner = (ctx: SeamPlanContext) => Omit<CompiledSeam, 'assembly' | 'overlay' | 'cableSchedule'>;
+
+export interface BlockCompilerSpec {
+  /** Which phase this block compiles in relative to core blocks. */
+  phase: 'pre-panel' | 'post-panel' | 'post-seam';
+  domain: string;
+  compile: (
+    blocks: ParsedBlock[],
+    state: {
+      materials: Record<string, ResolvedMaterial>;
+      panels: Record<string, CompiledPanel>;
+      paths: Record<string, CompiledPath>;
+      seams: Record<string, CompiledSeam>;
+      extensions: Record<string, Record<string, unknown>>;
+    },
+  ) => void;
+}
+
+export interface ExportLayerContributor {
+  id: string;
+  domain: string;
+  contribute: (
+    ir: LunarIr,
+    panelNames: Set<string>,
+    translationMm: Point2D,
+  ) => ExportLayerContribution[];
+}
+
+export interface FixtureValidator {
+  kind: string;
+  domain: string;
+  allowedTargets: string[];
+  validate?: (properties: Record<string, ResolvedPropertyValue>, name: string) => Record<string, unknown>;
+}
+
+export type SourceCompiler = (source: string, service: LunarService) => LunarIr;
+
+export interface PhysicsSolverPlugin {
+  id: string;
+  label: string;
+  status: SolverStatus;
+  /** Optional future stepping entry point. */
+  step?: (dtSeconds: number) => void;
+}
+
+export interface LunarCapabilitiesSnapshot {
+  shapes: string[];
+  pathKinds: string[];
+  materialProfiles: Array<{ ref: string; family: string; label: string }>;
+  surfaces: Array<{ ref: string; label: string }>;
+  seamTypes: string[];
+  customBlocks: Array<{ type: string; domain: string; phase: string }>;
+  exportContributors: Array<{ id: string; domain: string }>;
+  fixtureKinds: Array<{ kind: string; domain: string }>;
+  compilers: string[];
+  solvers: SolverStatus[];
+}
+
+const SCALAR_ONLY_SURFACE: SurfaceDescriptor = Object.freeze({
+  schemaVersion: 1,
+  ref: 'scalar-only@1',
+  surfaceVersion: '1.0.0',
+  mode: 'scalar-only',
+  label: 'Scalar only · no texture assets',
+  physicalTileMm: null,
+  textureScaleMm: null,
+  normalStrength: 0,
+  albedoReferenceFactor: [1, 1, 1] as [number, number, number],
+  assetContentId: 'builtin:scalar-only@1',
+  assetContentHash: 'no-assets',
+  assetContentHashAlgorithm: 'sentinel',
+  source: null,
+  maps: {},
+});
+
+/**
+ * Core domain-neutral soft-structure authoring service (`ctx.lunar`).
+ *
+ * Every domain capability (leathercraft, apparel, mannequin, DSL, fabrication,
+ * physics solver, DSH tools) registers into this service using Cordis effects
+ * so plugins remain composable, inspectable, and cleanly removable.
+ */
+export class LunarService extends Service {
+  static inject = ['vfs'];
+
+  private readonly shapes = new Map<string, ShapeHandler>();
+  private readonly pathKinds = new Map<string, PathKindHandler>();
+  private readonly materialProfiles = new Map<string, MaterialProfileDefinition>();
+  private readonly materialAliases = new Map<string, string>();
+  private readonly surfaces = new Map<string, SurfaceDescriptor>();
+  private readonly surfaceAliases = new Map<string, string>();
+  private readonly seamPlanners = new Map<string, SeamPlanner>();
+  private readonly blockCompilers = new Map<string, BlockCompilerSpec>();
+  private readonly exportContributors = new Map<string, ExportLayerContributor>();
+  private readonly fixtureValidators = new Map<string, FixtureValidator>();
+  private readonly compilers = new Map<string, SourceCompiler>();
+  private readonly solvers = new Map<string, PhysicsSolverPlugin>();
+
+  private lastResult: CompileResult | null = null;
+  private activeSourcePath = '/src/project.lunar';
+
+  constructor(ctx: Context) {
+    super(ctx, 'lunar');
+    this.registerCorePrimitives();
+  }
+
+  private registerCorePrimitives(): void {
+    // Domain-neutral surfaces
+    this.registerSurface(SCALAR_ONLY_SURFACE, ['none', 'none@1', 'scalar-only']);
+
+    // Domain-neutral panel shapes
+    this.registerShape('rounded_rect', ({ panelName, properties, x, y }) => {
+      const width = positiveLengthMm(properties.width, `${panelName}.width`);
+      const height = positiveLengthMm(properties.height, `${panelName}.height`);
+      const radius =
+        properties.radius !== undefined
+          ? lengthMm(properties.radius, `${panelName}.radius`)
+          : 0;
+      const topRadius =
+        properties.top_radius !== undefined
+          ? lengthMm(properties.top_radius, `${panelName}.top_radius`)
+          : radius;
+      const bottomRadius =
+        properties.bottom_radius !== undefined
+          ? lengthMm(properties.bottom_radius, `${panelName}.bottom_radius`)
+          : radius;
+      const outline = roundedRectangle({ x, y, width, height, radius, topRadius, bottomRadius });
+      return {
+        width,
+        height,
+        radius,
+        topRadius,
+        bottomRadius,
+        outline,
+        namedEdges: {
+          bottom: [
+            { x: x + bottomRadius, y },
+            { x: x + width - bottomRadius, y },
+          ],
+          top: [
+            { x: x + topRadius, y: y + height },
+            { x: x + width - topRadius, y: y + height },
+          ],
+          left: [
+            { x, y: y + bottomRadius },
+            { x, y: y + height - topRadius },
+          ],
+          right: [
+            { x: x + width, y: y + bottomRadius },
+            { x: x + width, y: y + height - topRadius },
+          ],
+        },
+      };
+    });
+
+    this.registerShape('trapezoid', ({ panelName, properties, x, y }) => {
+      const width = positiveLengthMm(properties.width, `${panelName}.width`);
+      const height = positiveLengthMm(properties.height, `${panelName}.height`);
+      const topWidth = positiveLengthMm(properties.top_width, `${panelName}.top_width`);
+      const outline = trapezoid({ x, y, width, topWidth, height });
+      return {
+        width,
+        height,
+        topWidth,
+        outline,
+        namedEdges: {
+          bottom: [outline[0], outline[1]],
+          right: [outline[1], outline[2]],
+          top: [outline[2], outline[3]],
+          left: [outline[3], outline[0]],
+        },
+      };
+    });
+
+    this.registerShape('rect', ({ panelName, properties, x, y }) => {
+      const width = positiveLengthMm(properties.width, `${panelName}.width`);
+      const height = positiveLengthMm(properties.height, `${panelName}.height`);
+      const outline: Point2D[] = [
+        { x, y },
+        { x: x + width, y },
+        { x: x + width, y: y + height },
+        { x, y: y + height },
+      ];
+      return {
+        width,
+        height,
+        outline,
+        namedEdges: {
+          bottom: [outline[0], outline[1]],
+          right: [outline[1], outline[2]],
+          top: [outline[2], outline[3]],
+          left: [outline[3], outline[0]],
+        },
+      };
+    });
+
+    // Domain-neutral path kinds
+    this.registerPathKind('inset_open_perimeter', ({ pathName, properties, panel }) => {
+      const inset = lengthMm(properties.inset, `${pathName}.inset`);
+      const regionMinY =
+        properties.region_min_y === undefined
+          ? 0
+          : lengthMm(properties.region_min_y, `${pathName}.region_min_y`);
+      const regionMaxY =
+        properties.region_max_y === undefined
+          ? panel.height
+          : lengthMm(properties.region_max_y, `${pathName}.region_max_y`);
+      const openSide = String(properties.open_side ?? 'max_y');
+      if (openSide !== 'min_y' && openSide !== 'max_y') {
+        throw new Error(`${pathName}.open_side must be min_y or max_y, got '${openSide}'`);
+      }
+      if (regionMinY < 0 || regionMaxY > panel.height || regionMaxY <= regionMinY) {
+        throw new Error(
+          `${pathName} inset perimeter region must satisfy 0 <= region_min_y < region_max_y <= panel height`,
+        );
+      }
+      if (inset * 2 >= panel.width || inset * 2 >= regionMaxY - regionMinY) {
+        throw new Error(`${pathName}.inset consumes its perimeter region`);
+      }
+      return {
+        inset,
+        points: insetOpenPerimeter(panel, inset, 12, { regionMinY, regionMaxY, openSide }),
+        metadata: { regionMinY, regionMaxY, openSide },
+      };
+    });
+
+    this.registerPathKind('line', ({ pathName, properties, panel }) => {
+      const startX = lengthMm(properties.start_x, `${pathName}.start_x`);
+      const startY = lengthMm(properties.start_y, `${pathName}.start_y`);
+      const endX = lengthMm(properties.end_x, `${pathName}.end_x`);
+      const endY = lengthMm(properties.end_y, `${pathName}.end_y`);
+      return {
+        points: panelLocalLine(panel, { startX, startY, endX, endY }),
+        metadata: { startX, startY, endX, endY },
+      };
+    });
+
+    this.registerPathKind('panel_edge', ({ pathName, properties, panel }) => {
+      const edgeName = String(properties.edge ?? '');
+      if (!edgeName) throw new Error(`${pathName}.edge is required for panel_edge path`);
+      const edgePoints = panel.namedEdges?.[edgeName];
+      if (!edgePoints || edgePoints.length < 2) {
+        const available = Object.keys(panel.namedEdges ?? {}).join(', ') || 'none';
+        throw new Error(
+          `${pathName} references unknown edge '${edgeName}' on panel '${panel.name}' (available: ${available})`,
+        );
+      }
+      const reverse = properties.reverse === 'true' || properties.reverse === true;
+      const pts = reverse ? [...edgePoints].reverse() : edgePoints.map((p) => ({ ...p }));
+      return { edge: edgeName, points: pts };
+    });
+
+    // Core fixture kinds
+    this.registerFixtureKind({
+      kind: 'material_hook',
+      domain: 'core',
+      allowedTargets: ['support_rod'],
+    });
+    this.registerFixtureKind({
+      kind: 'weighted_upper_assembly',
+      domain: 'core',
+      allowedTargets: ['initial_pose'],
+    });
+  }
+
+  private registerMapEntry<K, V>(
+    map: Map<K, V>,
+    key: K,
+    value: V,
+    ownerCtx: Context = this.ctx,
+  ): () => void {
+    const prev = map.get(key);
+    map.set(key, value);
+    this.ctx.emit('lunar/capabilities-changed');
+    const dispose = () => {
+      if (map.get(key) !== value) return;
+      if (prev !== undefined) map.set(key, prev);
+      else map.delete(key);
+      this.ctx.emit('lunar/capabilities-changed');
+    };
+    const effectDispose = ownerCtx.effect(() => dispose);
+    return () => {
+      effectDispose();
+      dispose();
+    };
+  }
+
+  registerShape(name: string, handler: ShapeHandler, ownerCtx?: Context): () => void {
+    return this.registerMapEntry(this.shapes, name, handler, ownerCtx);
+  }
+
+  getShape(name: string): ShapeHandler | undefined {
+    return this.shapes.get(name);
+  }
+
+  registerPathKind(name: string, handler: PathKindHandler, ownerCtx?: Context): () => void {
+    return this.registerMapEntry(this.pathKinds, name, handler, ownerCtx);
+  }
+
+  getPathKind(name: string): PathKindHandler | undefined {
+    return this.pathKinds.get(name);
+  }
+
+  registerMaterialProfile(
+    profile: MaterialProfileDefinition,
+    aliases: string[] = [],
+    ownerCtx: Context = this.ctx,
+  ): () => void {
+    const disposers: Array<() => void> = [
+      this.registerMapEntry(this.materialProfiles, profile.profileRef, profile, ownerCtx),
+    ];
+    for (const alias of aliases) {
+      disposers.push(
+        this.registerMapEntry(this.materialAliases, alias, profile.profileRef, ownerCtx),
+      );
+    }
+    return () => {
+      for (const d of disposers.reverse()) d();
+    };
+  }
+
+  resolveMaterialProfile(ref: string): MaterialProfileDefinition {
+    const canonical = this.materialAliases.get(ref) ?? ref;
+    const found = this.materialProfiles.get(canonical);
+    if (!found) {
+      const available = [...this.materialProfiles.keys()].join(', ') || 'none';
+      throw new Error(
+        `Unknown material profile '${ref}'. Load the corresponding craft plugin or choose one of: ${available}`,
+      );
+    }
+    return structuredClone(found);
+  }
+
+  registerSurface(
+    surface: SurfaceDescriptor,
+    aliases: string[] = [],
+    ownerCtx: Context = this.ctx,
+  ): () => void {
+    const disposers: Array<() => void> = [
+      this.registerMapEntry(this.surfaces, surface.ref, surface, ownerCtx),
+    ];
+    for (const alias of aliases) {
+      disposers.push(this.registerMapEntry(this.surfaceAliases, alias, surface.ref, ownerCtx));
+    }
+    return () => {
+      for (const d of disposers.reverse()) d();
+    };
+  }
+
+  resolveSurface(
+    ref: string,
+    options: { textureScaleMm?: number; normalStrength?: number } = {},
+  ): SurfaceDescriptor {
+    const canonical = this.surfaceAliases.get(ref.trim()) ?? ref.trim();
+    const base = this.surfaces.get(canonical);
+    if (!base) {
+      throw new Error(`Unknown surface preset '${ref}'`);
+    }
+    return {
+      ...structuredClone(base),
+      textureScaleMm: options.textureScaleMm ?? base.textureScaleMm,
+      normalStrength: options.normalStrength ?? base.normalStrength,
+    };
+  }
+
+  registerSeamPlanner(seamType: string, planner: SeamPlanner, ownerCtx?: Context): () => void {
+    return this.registerMapEntry(this.seamPlanners, seamType, planner, ownerCtx);
+  }
+
+  getSeamPlanner(seamType: string): SeamPlanner | undefined {
+    return this.seamPlanners.get(seamType);
+  }
+
+  registerBlockCompiler(
+    blockType: string,
+    spec: BlockCompilerSpec,
+    ownerCtx?: Context,
+  ): () => void {
+    return this.registerMapEntry(this.blockCompilers, blockType, spec, ownerCtx);
+  }
+
+  getBlockCompiler(blockType: string): BlockCompilerSpec | undefined {
+    return this.blockCompilers.get(blockType);
+  }
+
+  listBlockCompilers(phase?: BlockCompilerSpec['phase']): Array<[string, BlockCompilerSpec]> {
+    return [...this.blockCompilers.entries()].filter(([, spec]) => !phase || spec.phase === phase);
+  }
+
+  registerExportLayer(contributor: ExportLayerContributor, ownerCtx?: Context): () => void {
+    return this.registerMapEntry(this.exportContributors, contributor.id, contributor, ownerCtx);
+  }
+
+  listExportLayers(): ExportLayerContributor[] {
+    return [...this.exportContributors.values()];
+  }
+
+  registerFixtureKind(validator: FixtureValidator, ownerCtx?: Context): () => void {
+    return this.registerMapEntry(this.fixtureValidators, validator.kind, validator, ownerCtx);
+  }
+
+  getFixtureKind(kind: string): FixtureValidator | undefined {
+    return this.fixtureValidators.get(kind);
+  }
+
+  registerCompiler(languageId: string, compiler: SourceCompiler, ownerCtx?: Context): () => void {
+    return this.registerMapEntry(this.compilers, languageId, compiler, ownerCtx);
+  }
+
+  registerSolver(solver: PhysicsSolverPlugin, ownerCtx?: Context): () => void {
+    return this.registerMapEntry(this.solvers, solver.id, solver, ownerCtx);
+  }
+
+  getSolver(id?: string): PhysicsSolverPlugin | undefined {
+    if (id) return this.solvers.get(id);
+    return this.solvers.values().next().value;
+  }
+
+  setActiveSourcePath(path: string): void {
+    this.activeSourcePath = path;
+  }
+
+  getActiveSourcePath(): string {
+    return this.activeSourcePath;
+  }
+
+  getActiveIr(): LunarIr | null {
+    return this.lastResult?.ok ? this.lastResult.ir : null;
+  }
+
+  getLastCompileResult(): CompileResult | null {
+    return this.lastResult;
+  }
+
+  compileSource(source: string, options: { languageId?: string; sourcePath?: string; publish?: boolean } = {}): CompileResult {
+    const languageId = options.languageId ?? 'lunar';
+    const compiler = this.compilers.get(languageId);
+    const sourceHash = hashCanonicalJson(source);
+    if (!compiler) {
+      const result: CompileResult = {
+        ok: false,
+        sourcePath: options.sourcePath,
+        sourceHash,
+        ir: null,
+        diagnostics: [
+          {
+            severity: 'error',
+            message: `No compiler plugin registered for language '${languageId}'`,
+          },
+        ],
+      };
+      if (options.publish !== false) {
+        this.lastResult = result;
+        this.ctx.emit('lunar/compiled', result);
+      }
+      return result;
+    }
+
+    try {
+      const ir = compiler(source, this);
+      const result: CompileResult = {
+        ok: true,
+        sourcePath: options.sourcePath,
+        sourceHash,
+        ir,
+        diagnostics: ir.diagnostics,
+      };
+      if (options.publish !== false) {
+        this.lastResult = result;
+        this.ctx.emit('lunar/compiled', result);
+      }
+      return result;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const result: CompileResult = {
+        ok: false,
+        sourcePath: options.sourcePath,
+        sourceHash,
+        ir: null,
+        diagnostics: [{ severity: 'error', message }],
+      };
+      if (options.publish !== false) {
+        this.lastResult = result;
+        this.ctx.emit('lunar/compiled', result);
+      }
+      return result;
+    }
+  }
+
+  async compileFromVfs(sourcePath = this.activeSourcePath, options: { publish?: boolean } = {}): Promise<CompileResult> {
+    const source = await this.ctx.vfs.readText(sourcePath);
+    if (options.publish !== false) {
+      this.activeSourcePath = sourcePath;
+    }
+    return this.compileSource(source, {
+      languageId: 'lunar',
+      sourcePath,
+      publish: options.publish,
+    });
+  }
+
+  listCapabilities(): LunarCapabilitiesSnapshot {
+    return {
+      shapes: [...this.shapes.keys()].sort(),
+      pathKinds: [...this.pathKinds.keys()].sort(),
+      materialProfiles: [...this.materialProfiles.values()]
+        .map((p) => ({ ref: p.profileRef, family: p.family, label: p.label }))
+        .sort((a, b) => a.ref.localeCompare(b.ref)),
+      surfaces: [...this.surfaces.values()]
+        .map((s) => ({ ref: s.ref, label: s.label }))
+        .sort((a, b) => a.ref.localeCompare(b.ref)),
+      seamTypes: [...this.seamPlanners.keys()].sort(),
+      customBlocks: [...this.blockCompilers.entries()]
+        .map(([type, spec]) => ({ type, domain: spec.domain, phase: spec.phase }))
+        .sort((a, b) => a.type.localeCompare(b.type)),
+      exportContributors: [...this.exportContributors.values()]
+        .map((c) => ({ id: c.id, domain: c.domain }))
+        .sort((a, b) => a.id.localeCompare(b.id)),
+      fixtureKinds: [...this.fixtureValidators.values()]
+        .map((f) => ({ kind: f.kind, domain: f.domain }))
+        .sort((a, b) => a.kind.localeCompare(b.kind)),
+      compilers: [...this.compilers.keys()].sort(),
+      solvers: [...this.solvers.values()].map((s) => s.status),
+    };
+  }
+}
+
+export const name = 'lunarstitch-core';
+export const inject = ['vfs'];
+
+export function apply(ctx: Context): void {
+  new LunarService(ctx);
+}
+
+export { polygonArea, expectDimension };
