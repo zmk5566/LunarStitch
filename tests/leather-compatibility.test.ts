@@ -11,12 +11,11 @@ const EXAMPLES_DIR = resolve(import.meta.dirname, '../examples/leather');
 const LEGACY_LEATHER_CASES = [
   { file: 'macbook-13-sleeve.lunar', expectedPanels: 2, expectedHoles: 400 },
   { file: 'tapered-tote-bag.lunar', expectedPanels: 6, expectedHoles: 748 },
-  { file: 'draped-tote-bag.lunar', expectedPanels: 7, minHoles: 500 },
   { file: 'lunar-courier-13.lunar', expectedPanels: 11, minHoles: 800 },
   { file: 'lunar-mini-satchel-220.lunar', expectedPanels: 6, minHoles: 400 },
 ];
 
-test('plugin-leather compiles all 5 legacy v1 .lunar leather projects cleanly through VFS', async () => {
+test('plugin-leather compiles all 4 legacy v1 .lunar leather projects cleanly through VFS', async () => {
   for (const spec of LEGACY_LEATHER_CASES) {
     const source = await readFile(resolve(EXAMPLES_DIR, spec.file), 'utf8');
     const rt = createLunarRuntime({

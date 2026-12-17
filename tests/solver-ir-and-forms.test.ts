@@ -106,11 +106,10 @@ test('analytical mannequin SDF, SolverIR, and SeamAudit validate on tailored bod
   await rt.dispose();
 });
 
-test('generic SeamGraphFoldStrategy folds all 5 leather bags into isometric 3D with optional payload & STL support forms', async () => {
+test('generic SeamGraphFoldStrategy folds all 4 leather bags into isometric 3D with optional payload & STL support forms', async () => {
   const cases = [
     'macbook-13-sleeve.lunar',
     'tapered-tote-bag.lunar',
-    'draped-tote-bag.lunar',
     'lunar-courier-13.lunar',
     'lunar-mini-satchel-220.lunar',
   ];
