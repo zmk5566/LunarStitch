@@ -273,7 +273,7 @@ test('First-class hardware is strictly single-source-of-truth across .lunar IR, 
   assert.doesNotMatch(dxf1, /\nHARDWARE\n/);
   await rt1.dispose();
 
-  // 2. Pattern WITH explicit hardware blocks (A-Line Denim Skirt) -> exact 1:1 sync across IR, BOM, SVG & DXF
+  // 2. Pattern WITH explicit hardware blocks (A-Line Denim Skirt: side-waist tack button + buttonhole + bar-tacks)
   const skirtSrc = await readFile(
     resolve(import.meta.dirname, '../examples/apparel/a-line-skirt.lunar'),
     'utf8',
@@ -287,17 +287,38 @@ test('First-class hardware is strictly single-source-of-truth across .lunar IR, 
   assert.equal(c2.ok, true);
   assert.equal(Object.keys(c2.ir!.hardware).length, 4);
   assert.equal(c2.ir!.bom.hardwareTotal, 4);
-  assert.equal(c2.ir!.hardware.side_rivet_r.kind, 'rivet');
-  assert.equal(c2.ir!.hardware.side_rivet_r.holeDiameterMm, 2.5);
-  assert.equal(c2.ir!.hardware.side_bartack_r.kind, 'bartack');
+  assert.equal(c2.ir!.hardware.side_waist_button.kind, 'tack_button');
+  assert.equal(c2.ir!.hardware.side_waist_button.diameterMm, 17);
+  assert.equal(c2.ir!.hardware.side_waist_buttonhole.kind, 'buttonhole');
+  assert.equal(c2.ir!.hardware.side_zip_stop.kind, 'bartack');
 
   const svg2 = await rt2.vfs.readText('/out/project.svg');
   const dxf2 = await rt2.vfs.readText('/out/project.dxf');
   assert.match(svg2, /id="HARDWARE"/);
-  assert.match(svg2, /id="hw-outer-side_rivet_r"/);
-  assert.match(svg2, /id="hw-hole-side_rivet_r"/);
-  assert.match(svg2, /id="hw-cross-h-side_rivet_r"/);
-  assert.match(svg2, /id="hw-bt-spine-side_bartack_r"/);
+  assert.match(svg2, /id="hw-outer-side_waist_button"/);
+  assert.match(svg2, /id="hw-rim-side_waist_button"/);
+  assert.match(svg2, /id="hw-bh-slit-side_waist_buttonhole"/);
+  assert.match(svg2, /id="hw-bt-spine-side_zip_stop"/);
   assert.match(dxf2, /\nHARDWARE\n/);
   await rt2.dispose();
+
+  // 3. Leather tote WITH explicit brass strap-anchor rivets
+  const toteSrc = await readFile(
+    resolve(import.meta.dirname, '../examples/leather/tapered-tote-bag.lunar'),
+    'utf8',
+  );
+  const rt3 = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': toteSrc },
+    autoCompile: false,
+  });
+  await rt3.ready;
+  const c3 = await rt3.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(c3.ok, true);
+  assert.equal(c3.ir!.bom.hardwareTotal, 4);
+  assert.equal(c3.ir!.hardware.left_handle_rivet.kind, 'rivet');
+  assert.equal(c3.ir!.hardware.left_handle_rivet.holeDiameterMm, 3);
+  const svg3 = await rt3.vfs.readText('/out/project.svg');
+  assert.match(svg3, /id="hw-outer-left_handle_rivet"/);
+  assert.match(svg3, /id="hw-outer-strap_end_rivet_l"/);
+  await rt3.dispose();
 });

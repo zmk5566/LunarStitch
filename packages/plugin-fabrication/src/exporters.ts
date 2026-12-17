@@ -89,7 +89,41 @@ export function exportLayeredSvg(
       'data-hardware': hw.name,
       'data-kind': hw.kind,
     };
-    if (hw.kind === 'bartack') {
+    if (hw.kind === 'buttonhole') {
+      // Classic apparel drafting keyhole buttonhole symbol: center slit + keyhole circle at edge end + end stop bar
+      const halfL = hw.lengthMm * 0.5;
+      const ca = Math.cos(hw.angleRad);
+      const sa = Math.sin(hw.angleRad);
+      const px = -sa;
+      const py = ca;
+      const eyeR = Math.max(1.6, hw.diameterMm * 0.45);
+      const pStart = { x: hw.point.x - ca * halfL, y: hw.point.y - sa * halfL };
+      const pEnd = { x: hw.point.x + ca * halfL, y: hw.point.y + sa * halfL };
+      hardwareElements.push(
+        {
+          id: `hw-bh-slit-${hw.name}`,
+          kind: 'line',
+          points: [pStart, pEnd],
+          attributes: attrs,
+        },
+        {
+          id: `hw-bh-eye-${hw.name}`,
+          kind: 'circle',
+          center: pStart,
+          radius: eyeR,
+          attributes: attrs,
+        },
+        {
+          id: `hw-bh-bar-${hw.name}`,
+          kind: 'line',
+          points: [
+            { x: pEnd.x - px * eyeR, y: pEnd.y - py * eyeR },
+            { x: pEnd.x + px * eyeR, y: pEnd.y + py * eyeR },
+          ],
+          attributes: attrs,
+        },
+      );
+    } else if (hw.kind === 'bartack') {
       const halfL = hw.lengthMm * 0.5;
       const halfW = Math.max(0.8, hw.diameterMm * 0.45);
       const ca = Math.cos(hw.angleRad);
@@ -117,6 +151,53 @@ export function exportLayeredSvg(
             { x: cx - px * halfW, y: cy - py * halfW },
             { x: cx + px * halfW, y: cy + py * halfW },
           ],
+          attributes: attrs,
+        });
+      }
+    } else if (hw.kind === 'tack_button') {
+      // Standard apparel pattern drafting symbol for a tack/shank button: outer cap circle, inner rim, post hole & center X
+      const outerR = hw.diameterMm * 0.5;
+      const xArm = outerR * 0.55;
+      hardwareElements.push(
+        {
+          id: `hw-outer-${hw.name}`,
+          kind: 'circle',
+          center: hw.point,
+          radius: outerR,
+          attributes: attrs,
+        },
+        {
+          id: `hw-rim-${hw.name}`,
+          kind: 'circle',
+          center: hw.point,
+          radius: outerR * 0.72,
+          attributes: attrs,
+        },
+        {
+          id: `hw-x1-${hw.name}`,
+          kind: 'line',
+          points: [
+            { x: hw.point.x - xArm, y: hw.point.y - xArm },
+            { x: hw.point.x + xArm, y: hw.point.y + xArm },
+          ],
+          attributes: attrs,
+        },
+        {
+          id: `hw-x2-${hw.name}`,
+          kind: 'line',
+          points: [
+            { x: hw.point.x - xArm, y: hw.point.y + xArm },
+            { x: hw.point.x + xArm, y: hw.point.y - xArm },
+          ],
+          attributes: attrs,
+        },
+      );
+      if (hw.holeDiameterMm > 0.1) {
+        hardwareElements.push({
+          id: `hw-hole-${hw.name}`,
+          kind: 'circle',
+          center: hw.point,
+          radius: hw.holeDiameterMm * 0.5,
           attributes: attrs,
         });
       }
@@ -238,7 +319,16 @@ export function exportLayeredDxf(
   for (const path of scope.paths) output += polyline(path.points, 'STITCH_MARK', false);
 
   for (const hw of scope.hardware) {
-    if (hw.kind === 'bartack') {
+    if (hw.kind === 'buttonhole') {
+      const halfL = hw.lengthMm * 0.5;
+      const ca = Math.cos(hw.angleRad);
+      const sa = Math.sin(hw.angleRad);
+      const eyeR = Math.max(1.6, hw.diameterMm * 0.45);
+      const pStart = { x: hw.point.x - ca * halfL, y: hw.point.y - sa * halfL };
+      const pEnd = { x: hw.point.x + ca * halfL, y: hw.point.y + sa * halfL };
+      output += polyline([pStart, pEnd], 'HARDWARE', false);
+      output += circle(pStart, eyeR, 'HARDWARE');
+    } else if (hw.kind === 'bartack') {
       const halfL = hw.lengthMm * 0.5;
       const ca = Math.cos(hw.angleRad);
       const sa = Math.sin(hw.angleRad);

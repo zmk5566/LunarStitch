@@ -25,9 +25,11 @@ import {
   compileCraftVisuals,
   createArchedStitchGeometry,
   createCraftRivetGeometry,
+  createGrommetGeometry,
   createLeatherEdgeRimGeometry,
   createPrickingPunchGeometry,
   createSeamBridgeGeometry,
+  createTackButtonGeometry,
   createTwistedThreadTextures,
   updateCraftInstancedMeshes,
   updateLeatherEdgeRimGeometry,
@@ -306,6 +308,8 @@ export function Viewport3D({
   const stitchMeshRef = useRef<THREE.InstancedMesh | null>(null);
   const punchMeshRef = useRef<THREE.InstancedMesh | null>(null);
   const hardwareMeshRef = useRef<THREE.InstancedMesh | null>(null);
+  const tackButtonMeshRef = useRef<THREE.InstancedMesh | null>(null);
+  const grommetMeshRef = useRef<THREE.InstancedMesh | null>(null);
   const threadTexRef = useRef<{
     normalMap: THREE.CanvasTexture;
     roughnessMap: THREE.CanvasTexture;
@@ -731,6 +735,8 @@ export function Viewport3D({
     stitchMeshRef.current = null;
     punchMeshRef.current = null;
     hardwareMeshRef.current = null;
+    tackButtonMeshRef.current = null;
+    grommetMeshRef.current = null;
     craftDataRef.current = null;
 
     // 1. Render parametric mannequin (dressmaker form + stand + tailoring tapes + landmarks)
@@ -1059,7 +1065,13 @@ export function Viewport3D({
     // Layer 1 + Layer 4: Single-draw-call 3D InstancedMesh twisted stitches (waxed saddle + backtacks /
     //   denim twin topstitch + bar-tacks / tailored plain, darts & hem topstitch) + French pricking punches
     //   + antique brass/copper craft rivets bound strictly to live mesh barycentric coordinates!
-    if (craft && (craft.totalStitchInstances > 0 || craft.totalHardwareInstances > 0)) {
+    if (
+      craft &&
+      (craft.totalStitchInstances > 0 ||
+        craft.totalHardwareInstances > 0 ||
+        craft.totalTackButtonInstances > 0 ||
+        craft.totalGrommetInstances > 0)
+    ) {
       let stitchInst: THREE.InstancedMesh | null = null;
       if (craft.totalStitchInstances > 0) {
         const stitchGeo = createArchedStitchGeometry();
@@ -1100,22 +1112,43 @@ export function Viewport3D({
         punchMeshRef.current = punchInst;
       }
 
-      let hardwareInst: THREE.InstancedMesh | null = null;
-      if (craft.totalHardwareInstances > 0) {
-        const rivetGeo = createCraftRivetGeometry();
-        // Warm brushed metallic PBR tuned for 3-point studio lighting (no dark-env blackout!)
-        const rivetMat = new THREE.MeshPhysicalMaterial({
+      const makeMetalMat = () =>
+        new THREE.MeshPhysicalMaterial({
           color: 0xffffff,
           metalness: 0.48,
           roughness: 0.3,
           clearcoat: 0.45,
           clearcoatRoughness: 0.18,
         });
-        hardwareInst = new THREE.InstancedMesh(rivetGeo, rivetMat, craft.totalHardwareInstances);
+
+      let hardwareInst: THREE.InstancedMesh | null = null;
+      if (craft.totalHardwareInstances > 0) {
+        const rivetGeo = createCraftRivetGeometry();
+        hardwareInst = new THREE.InstancedMesh(rivetGeo, makeMetalMat(), craft.totalHardwareInstances);
         hardwareInst.frustumCulled = false;
         hardwareInst.renderOrder = 11;
         group.add(hardwareInst);
         hardwareMeshRef.current = hardwareInst;
+      }
+
+      let tackButtonInst: THREE.InstancedMesh | null = null;
+      if (craft.totalTackButtonInstances > 0) {
+        const btnGeo = createTackButtonGeometry();
+        tackButtonInst = new THREE.InstancedMesh(btnGeo, makeMetalMat(), craft.totalTackButtonInstances);
+        tackButtonInst.frustumCulled = false;
+        tackButtonInst.renderOrder = 11;
+        group.add(tackButtonInst);
+        tackButtonMeshRef.current = tackButtonInst;
+      }
+
+      let grommetInst: THREE.InstancedMesh | null = null;
+      if (craft.totalGrommetInstances > 0) {
+        const gromGeo = createGrommetGeometry();
+        grommetInst = new THREE.InstancedMesh(gromGeo, makeMetalMat(), craft.totalGrommetInstances);
+        grommetInst.frustumCulled = false;
+        grommetInst.renderOrder = 11;
+        group.add(grommetInst);
+        grommetMeshRef.current = grommetInst;
       }
 
       const manCenterZ = mannequin
@@ -1126,6 +1159,8 @@ export function Viewport3D({
         stitchInst,
         punchInst,
         hardwareInst,
+        tackButtonInst,
+        grommetInst,
         panelMeshDataMapRef.current,
         baseNormalsByPanel,
         manCenterZ,
@@ -1310,6 +1345,8 @@ export function Viewport3D({
         stitchMeshRef.current,
         punchMeshRef.current,
         hardwareMeshRef.current,
+        tackButtonMeshRef.current,
+        grommetMeshRef.current,
         panelMeshDataMapRef.current,
         baseNormalsByPanel,
         manCenterZ,

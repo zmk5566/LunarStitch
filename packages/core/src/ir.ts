@@ -189,7 +189,14 @@ export interface CompiledAnchor {
   point: Point2D;
 }
 
-export type HardwareKind = 'rivet' | 'stud' | 'snap' | 'grommet' | 'bartack';
+export type HardwareKind =
+  | 'rivet'
+  | 'tack_button'
+  | 'buttonhole'
+  | 'stud'
+  | 'snap'
+  | 'grommet'
+  | 'bartack';
 
 export interface CompiledHardware {
   name: string;

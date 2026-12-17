@@ -52,7 +52,7 @@ export interface BoundHardwareInstance {
   normalOffsetM: number;
   bothFaces: boolean;
   colorHex: number;
-  kind: 'rivet' | 'stud';
+  kind: 'rivet' | 'stud' | 'tack_button' | 'grommet';
 }
 
 export interface PanelSeamCreaseProfile {
@@ -103,10 +103,14 @@ export interface CompiledCraftVisuals {
   stitches: BoundStitchInstance[];
   punches: BoundPunchInstance[];
   hardware: BoundHardwareInstance[];
+  tackButtons: BoundHardwareInstance[];
+  grommets: BoundHardwareInstance[];
   /** Total GPU instances needed for stitches (counting bothFaces as 2). */
   totalStitchInstances: number;
   totalPunchInstances: number;
   totalHardwareInstances: number;
+  totalTackButtonInstances: number;
+  totalGrommetInstances: number;
   creasesByPanel: Map<string, PanelSeamCreaseProfile>;
   leatherRims: LeatherEdgeRimSpec[];
   seamBridges: SeamBridgeSpec[];
@@ -631,6 +635,8 @@ export function compileCraftVisuals(
   const stitches: BoundStitchInstance[] = [];
   const punches: BoundPunchInstance[] = [];
   const hardware: BoundHardwareInstance[] = [];
+  const tackButtons: BoundHardwareInstance[] = [];
+  const grommets: BoundHardwareInstance[] = [];
   const creasesByPanel = new Map<string, PanelSeamCreaseProfile>();
   const leatherRims: LeatherEdgeRimSpec[] = [];
   const seamBridges: SeamBridgeSpec[] = [];
@@ -640,9 +646,13 @@ export function compileCraftVisuals(
       stitches,
       punches,
       hardware,
+      tackButtons,
+      grommets,
       totalStitchInstances: 0,
       totalPunchInstances: 0,
       totalHardwareInstances: 0,
+      totalTackButtonInstances: 0,
+      totalGrommetInstances: 0,
       creasesByPanel,
       leatherRims,
       seamBridges,
@@ -836,8 +846,59 @@ export function compileCraftVisuals(
     const halfThickM = ((mat?.thickness ?? (isLeather ? 1.8 : 0.45)) * 0.001) * 0.5;
     const colorNum = new THREE.Color(hw.colorHex).getHex();
 
-    if (hw.kind === 'bartack') {
+    if (hw.kind === 'buttonhole') {
+      // Stitched keyhole buttonhole perimeter loop (parallel lip stitches + circular keyhole eye + tail bar-tack)
       const halfL = hw.lengthMm * 0.5;
+      const lipOffset = Math.max(1.3, hw.diameterMm * 0.32);
+      const ux = Math.cos(hw.angleRad);
+      const uy = Math.sin(hw.angleRad);
+      const px = -uy;
+      const py = ux;
+      const segs = Math.max(6, Math.round(hw.lengthMm / 2.2));
+      const nOff = isLeather ? halfThickM + 0.0003 : 0.00046;
+      // Top & bottom satin lip rails
+      for (const side of [-1, 1]) {
+        for (let k = 0; k < segs; k += 1) {
+          const s0 = -halfL + (k / segs) * hw.lengthMm;
+          const s1 = -halfL + ((k + 1) / segs) * hw.lengthMm;
+          const a = bindPoint2DToMesh(pm, hw.localX + ux * s0 + px * (lipOffset * side), hw.localY + uy * s0 + py * (lipOffset * side));
+          const b = bindPoint2DToMesh(pm, hw.localX + ux * s1 + px * (lipOffset * side), hw.localY + uy * s1 + py * (lipOffset * side));
+          if (a && b) {
+            stitches.push({
+              panelName: panel.name,
+              start: a,
+              end: b,
+              radiusM: 0.00056,
+              normalOffsetM: nOff,
+              bothFaces: hw.bothFaces,
+              slantRad: 0,
+              colorHex: colorNum,
+              kind: 'bartack',
+            });
+          }
+        }
+      }
+      // Tail bar-tack & front keyhole cap
+      for (const endSign of [-1, 1]) {
+        const ex = hw.localX + ux * (halfL * endSign);
+        const ey = hw.localY + uy * (halfL * endSign);
+        const a = bindPoint2DToMesh(pm, ex - px * lipOffset, ey - py * lipOffset);
+        const b = bindPoint2DToMesh(pm, ex + px * lipOffset, ey + py * lipOffset);
+        if (a && b) {
+          stitches.push({
+            panelName: panel.name,
+            start: a,
+            end: b,
+            radiusM: 0.00062,
+            normalOffsetM: nOff + 0.00008,
+            bothFaces: hw.bothFaces,
+            slantRad: 0,
+            colorHex: colorNum,
+            kind: 'bartack',
+          });
+        }
+      }
+    } else if (hw.kind === 'bartack') {
       const halfW = Math.max(1.2, hw.diameterMm * 0.5);
       const ux = Math.cos(hw.angleRad);
       const uy = Math.sin(hw.angleRad);
@@ -871,17 +932,32 @@ export function compileCraftVisuals(
       const rTan = bindPoint2DToMesh(pm, tanX, tanY) ?? bindPoint2DToMesh(pm, hw.localX + 3, hw.localY);
       if (rPt && rTan) {
         const radiusM = Math.max(0.0025, hw.diameterMm * 0.5 * 0.001);
-        hardware.push({
+        const inst: BoundHardwareInstance = {
           panelName: panel.name,
           point: rPt,
           tangentPt: rTan,
           radiusM,
-          heightM: Math.max(0.0018, radiusM * 0.58),
-          normalOffsetM: isLeather ? halfThickM + 0.0002 : 0.00055,
+          heightM:
+            hw.kind === 'tack_button'
+              ? Math.max(0.0034, radiusM * 0.45)
+              : hw.kind === 'grommet'
+                ? Math.max(0.0016, radiusM * 0.28)
+                : Math.max(0.0018, radiusM * 0.58),
+          normalOffsetM: isLeather ? halfThickM + 0.00022 : 0.00055,
           bothFaces: hw.bothFaces,
           colorHex: colorNum,
-          kind: hw.kind === 'stud' ? 'stud' : 'rivet',
-        });
+          kind:
+            hw.kind === 'tack_button'
+              ? 'tack_button'
+              : hw.kind === 'grommet'
+                ? 'grommet'
+                : hw.kind === 'stud'
+                  ? 'stud'
+                  : 'rivet',
+        };
+        if (hw.kind === 'tack_button') tackButtons.push(inst);
+        else if (hw.kind === 'grommet') grommets.push(inst);
+        else hardware.push(inst);
       }
     }
   }
@@ -1006,14 +1082,22 @@ export function compileCraftVisuals(
   for (const p of punches) totalPunchInstances += p.bothFaces ? 2 : 1;
   let totalHardwareInstances = 0;
   for (const h of hardware) totalHardwareInstances += h.bothFaces ? 2 : 1;
+  let totalTackButtonInstances = 0;
+  for (const tb of tackButtons) totalTackButtonInstances += tb.bothFaces ? 2 : 1;
+  let totalGrommetInstances = 0;
+  for (const gr of grommets) totalGrommetInstances += gr.bothFaces ? 2 : 1;
 
   return {
     stitches,
     punches,
     hardware,
+    tackButtons,
+    grommets,
     totalStitchInstances,
     totalPunchInstances,
     totalHardwareInstances,
+    totalTackButtonInstances,
+    totalGrommetInstances,
     creasesByPanel,
     leatherRims,
     seamBridges,
@@ -1597,14 +1681,53 @@ function evalBoundPoint(
 }
 
 /**
- * Updates all 3D InstancedMesh stitches & pricking-iron punch marks in-place at 60fps
- * directly from live deformed panel positions and normals.
+ * L4 Sculpted Jeans Tack Button (工字扣/铆钉扣): short shank stem + wide coin-bevelled bezel +
+ * recessed dish + inner embossed collar ring + raised center rivet boss.
+ * Ordered strictly bottom-to-top for outward normals! Normalized: radius=1 in XZ, height=1 in +Y.
+ */
+export function createTackButtonGeometry(): THREE.BufferGeometry {
+  const profile = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.24, 0.0),
+    new THREE.Vector2(0.26, 0.24),
+    new THREE.Vector2(0.92, 0.34),
+    new THREE.Vector2(1.0, 0.56),
+    new THREE.Vector2(0.98, 0.86),
+    new THREE.Vector2(0.88, 1.0),
+    new THREE.Vector2(0.74, 0.94),
+    new THREE.Vector2(0.68, 0.72),
+    new THREE.Vector2(0.38, 0.72),
+    new THREE.Vector2(0.32, 0.92),
+    new THREE.Vector2(0.18, 0.95),
+    new THREE.Vector2(0.0, 0.88),
+  ];
+  const geo = new THREE.LatheGeometry(profile, 32);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * L4 Hollow Metal Grommet / Eyelet Ring (鸡眼/气眼环): true hollow ring with rolled flange!
+ */
+export function createGrommetGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.TorusGeometry(0.76, 0.24, 12, 28);
+  geo.rotateX(Math.PI / 2);
+  geo.translate(0, 0.24, 0);
+  geo.scale(1, 1.6, 1);
+  return geo;
+}
+
+/**
+ * Updates all 3D InstancedMesh stitches, punches & hardware (rivets, tack buttons, grommets)
+ * in-place at 60fps directly from live deformed panel positions and normals.
  */
 export function updateCraftInstancedMeshes(
   craft: CompiledCraftVisuals,
   stitchInstMesh: THREE.InstancedMesh | null,
   punchInstMesh: THREE.InstancedMesh | null,
   hardwareInstMesh: THREE.InstancedMesh | null,
+  tackButtonInstMesh: THREE.InstancedMesh | null,
+  grommetInstMesh: THREE.InstancedMesh | null,
   panelMeshesByName: Map<string, PanelMesh3D>,
   normalsByPanel: Map<string, Float32Array>,
   mannequinCenterZ: number | null,
@@ -1766,13 +1889,18 @@ export function updateCraftInstancedMeshes(
     punchInstMesh.instanceMatrix.needsUpdate = true;
   }
 
-  if (hardwareInstMesh && craft.totalHardwareInstances > 0) {
+  const updateHardwarePool = (
+    items: BoundHardwareInstance[],
+    instMesh: THREE.InstancedMesh | null,
+    totalCount: number,
+  ) => {
+    if (!instMesh || totalCount <= 0) return;
     let idx = 0;
     const _n0 = new THREE.Vector3();
     const _n1 = new THREE.Vector3();
 
-    for (let hIdx = 0; hIdx < craft.hardware.length; hIdx += 1) {
-      const hw = craft.hardware[hIdx];
+    for (let hIdx = 0; hIdx < items.length; hIdx += 1) {
+      const hw = items[hIdx];
       const pm = panelMeshesByName.get(hw.panelName);
       const norms = normalsByPanel.get(hw.panelName);
       if (!pm || !norms) continue;
@@ -1809,10 +1937,10 @@ export function updateCraftInstancedMeshes(
           _quat,
           _scale,
         );
-        hardwareInstMesh.setMatrixAt(idx, _mat);
+        instMesh.setMatrixAt(idx, _mat);
         if (writeColors) {
           _color.setHex(hw.colorHex);
-          hardwareInstMesh.setColorAt(idx, _color);
+          instMesh.setColorAt(idx, _color);
         }
         idx += 1;
       };
@@ -1820,9 +1948,13 @@ export function updateCraftInstancedMeshes(
       writeHardware(1);
       if (hw.bothFaces) writeHardware(-1);
     }
-    hardwareInstMesh.instanceMatrix.needsUpdate = true;
-    if (writeColors && hardwareInstMesh.instanceColor) {
-      hardwareInstMesh.instanceColor.needsUpdate = true;
+    instMesh.instanceMatrix.needsUpdate = true;
+    if (writeColors && instMesh.instanceColor) {
+      instMesh.instanceColor.needsUpdate = true;
     }
-  }
+  };
+
+  updateHardwarePool(craft.hardware, hardwareInstMesh, craft.totalHardwareInstances);
+  updateHardwarePool(craft.tackButtons, tackButtonInstMesh, craft.totalTackButtonInstances);
+  updateHardwarePool(craft.grommets, grommetInstMesh, craft.totalGrommetInstances);
 }

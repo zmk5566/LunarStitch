@@ -279,7 +279,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
 
     const kind = oneOf(
       String(props.kind ?? 'rivet'),
-      ['rivet', 'stud', 'snap', 'grommet', 'bartack'] as const,
+      ['rivet', 'tack_button', 'buttonhole', 'stud', 'snap', 'grommet', 'bartack'] as const,
       `${block.name}.kind`,
     ) as HardwareKind;
 
@@ -287,13 +287,28 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     const isThickLeather =
       (mat?.profileRef ?? '').startsWith('leather.') || (mat?.thickness ?? 0) >= 1.1;
 
-    const defaultDia = kind === 'bartack' ? 2.6 : kind === 'grommet' ? 12 : kind === 'snap' ? 12 : 9;
+    const defaultDia =
+      kind === 'tack_button'
+        ? 17
+        : kind === 'buttonhole'
+          ? 4.2
+          : kind === 'bartack'
+            ? 2.6
+            : kind === 'grommet'
+              ? 12
+              : kind === 'snap'
+                ? 12
+                : 9;
     const diameterMm =
       props.diameter !== undefined
         ? positiveLengthMm(props.diameter, `${block.name}.diameter`)
         : defaultDia;
     const defaultHoleDia =
-      kind === 'bartack' ? 0 : kind === 'grommet' ? diameterMm * 0.55 : 2.5;
+      kind === 'bartack' || kind === 'buttonhole'
+        ? 0
+        : kind === 'grommet'
+          ? diameterMm * 0.55
+          : 2.5;
     const holeDiameterMm =
       props.hole_diameter !== undefined
         ? nonNegativeLengthMm(props.hole_diameter, `${block.name}.hole_diameter`)
@@ -301,12 +316,19 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     const lengthMmVal =
       props.length !== undefined
         ? positiveLengthMm(props.length, `${block.name}.length`)
-        : kind === 'bartack'
-          ? 8
-          : diameterMm;
+        : kind === 'buttonhole'
+          ? 20
+          : kind === 'bartack'
+            ? 8
+            : diameterMm;
 
     const finishRaw = String(
-      props.finish ?? (kind === 'bartack' ? 'gold' : isThickLeather ? 'antique_brass' : 'antique_copper'),
+      props.finish ??
+        (kind === 'bartack' || kind === 'buttonhole'
+          ? 'gold'
+          : isThickLeather
+            ? 'antique_brass'
+            : 'antique_copper'),
     );
     const colorHex = /^#[0-9a-fA-F]{6}$/.test(finishRaw)
       ? finishRaw.toUpperCase()
@@ -315,7 +337,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     const bothFaces =
       props.both_faces !== undefined
         ? booleanValue(props.both_faces, `${block.name}.both_faces`)
-        : isThickLeather && kind !== 'bartack';
+        : isThickLeather && kind !== 'bartack' && kind !== 'buttonhole';
 
     let point: { x: number; y: number };
     let angleRad =
@@ -373,8 +395,9 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
       }
       point = { x: sampled.x + nx * insetMm, y: sampled.y + ny * insetMm };
       if (props.angle === undefined) {
-        // Default bartack runs perpendicular across seam; rivets align tangent to seam
-        angleRad = kind === 'bartack' ? Math.atan2(ny, nx) : sampled.tangent;
+        // Default bartack & buttonhole run perpendicular across seam; rivets/buttons align tangent to seam
+        angleRad =
+          kind === 'bartack' || kind === 'buttonhole' ? Math.atan2(ny, nx) : sampled.tangent;
       }
       placement = {
         ...(pathRef ? { path: pathRef } : {}),

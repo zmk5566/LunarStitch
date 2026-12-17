@@ -441,4 +441,49 @@ project "Tapered Leather Tote" {
     end_margin = 2mm;
     pitch_tolerance = 15%;
   }
+
+  // Authoritative brass handle-anchor rivets (matched punch holes on side gussets & strap ends)
+  hardware left_handle_rivet {
+    kind = rivet;
+    panel = left_side;
+    x = bottom_depth / 2;
+    y = bag_height - 14mm;
+    diameter = 9mm;
+    hole_diameter = 3mm;
+    finish = antique_brass;
+    both_faces = true;
+  }
+
+  hardware right_handle_rivet {
+    kind = rivet;
+    panel = right_side;
+    x = bottom_depth / 2;
+    y = bag_height - 14mm;
+    diameter = 9mm;
+    hole_diameter = 3mm;
+    finish = antique_brass;
+    both_faces = true;
+  }
+
+  hardware strap_end_rivet_l {
+    kind = rivet;
+    panel = strap;
+    x = 16mm;
+    y = strap_width / 2;
+    diameter = 9mm;
+    hole_diameter = 3mm;
+    finish = antique_brass;
+    both_faces = true;
+  }
+
+  hardware strap_end_rivet_r {
+    kind = rivet;
+    panel = strap;
+    x = strap_length - 16mm;
+    y = strap_width / 2;
+    diameter = 9mm;
+    hole_diameter = 3mm;
+    finish = antique_brass;
+    both_faces = true;
+  }
 }
