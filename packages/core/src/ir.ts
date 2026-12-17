@@ -508,6 +508,159 @@ export interface PanelMesh3D {
   dartSlits?: DartSlitBinding[];
 }
 
+export interface SupportFormMesh {
+  positions: number[]; // flat [x,y,z,...] in meters
+  normals: number[];
+  indices: number[];
+}
+
+export interface SupportFormBounds {
+  min: Point3D;
+  max: Point3D;
+}
+
+export type SupportFormCollider =
+  | {
+      kind: 'rounded-box-sdf';
+      center: [number, number, number]; // meters
+      halfExtents: [number, number, number]; // meters
+      radius: number; // corner rounding in meters
+      bounds: SupportFormBounds;
+    }
+  | {
+      kind: 'tapered-box-sdf';
+      center: [number, number, number];
+      bottomHalfExtents: [number, number]; // [hx, hz] meters
+      topHalfExtents: [number, number]; // [hx, hz] meters
+      height: number; // meters
+      radius: number; // meters
+      bounds: SupportFormBounds;
+    }
+  | {
+      kind: 'stl-mesh';
+      bounds: SupportFormBounds;
+      triangleCount: number;
+    };
+
+export interface CompiledSupportForm {
+  name: string;
+  label: string;
+  kind: 'rounded_box' | 'tapered_box' | 'stl_mesh';
+  sourceMode: 'parametric' | 'vfs-stl';
+  dimensionsMm: {
+    width: number;
+    height: number;
+    depth: number;
+    radius?: number;
+  };
+  externalAsset?: {
+    vfsPath: string;
+    format: 'stl';
+  };
+  mesh: SupportFormMesh;
+  collider: SupportFormCollider;
+}
+
+export interface SeamZipperPair {
+  s: number;
+  panelA: string;
+  triA: number;
+  baryA: [number, number, number];
+  panelB: string;
+  triB: number;
+  baryB: [number, number, number];
+}
+
+export interface SolverSeamZipper {
+  seamName: string;
+  seamType: string;
+  construction: string;
+  panelA: string;
+  panelB: string;
+  pathA: string;
+  pathB: string;
+  lengthAMm: number;
+  lengthBMm: number;
+  easeRatio: number;
+  reversedB: boolean;
+  pairs: SeamZipperPair[];
+}
+
+export interface SolverPanelSpec {
+  panelName: string;
+  partName: string;
+  materialName: string;
+  mesherId: string;
+  vertexOffset: number;
+  vertexCount: number;
+  triangleOffset: number;
+  triangleCount: number;
+  mechanics: {
+    thicknessM: number;
+    arealDensityKgM2: number;
+    workingStrainX: number;
+    workingStrainY: number;
+    frictionCoefficient: number;
+    damping: number;
+    grainAngleRad: number;
+    complianceScale: {
+      stretch: number;
+      shear: number;
+      bend: number;
+    };
+  };
+  dartSlits: DartSlitBinding[];
+  hinges: DihedralHinge[];
+}
+
+export interface SolverIR {
+  schemaVersion: 'lunarstitch.solver-ir/1';
+  projectName: string;
+  arrangementMode: 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet';
+  totalVertices: number;
+  totalTriangles: number;
+  totalHinges: number;
+  totalDartSlits: number;
+  totalSeamZippers: number;
+  /** Flat initial 3D vertex positions [x,y,z,...] in meters (Stage A collision-free state). */
+  initialPositionsM: number[];
+  /** Authoritative flat 2D rest coordinates [x,y,...] in mm (panel-local). */
+  restCoordsMm: number[];
+  /** Global triangle indices into initialPositionsM / restCoordsMm. */
+  triangles: number[];
+  panels: SolverPanelSpec[];
+  seamZippers: SolverSeamZipper[];
+  colliders: {
+    groundPlaneY: number;
+    mannequins: string[];
+    supportForms: Array<{
+      name: string;
+      kind: CompiledSupportForm['kind'];
+      collider: SupportFormCollider;
+    }>;
+  };
+}
+
+export interface SeamResidualMetric {
+  seamName: string;
+  panelA: string;
+  panelB: string;
+  construction: string;
+  pairCount: number;
+  meanGapMm: number;
+  maxGapMm: number;
+  minGapMm: number;
+}
+
+export interface SceneSeamAudit {
+  schemaVersion: 'lunarstitch.seam-audit/1';
+  arrangementMode: 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet';
+  totalSeams: number;
+  globalMeanGapMm: number;
+  globalMaxGapMm: number;
+  seams: SeamResidualMetric[];
+}
+
 export interface SolverStatus {
   solverId: string;
   ready: boolean;

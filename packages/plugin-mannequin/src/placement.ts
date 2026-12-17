@@ -486,7 +486,9 @@ export function buildScenePanelMeshes(
           const normX = Math.max(-1, Math.min(1, (pxMm - panelCenterX) / Math.max(1e-3, smoothHalfW)));
           const flareRatio = Math.max(0, (smoothHalfW - halfWaistMm) * 0.001);
           const skirtFlare = Math.max(0, (1 - v) * 0.045 + flareRatio * 0.35);
-          const theta = centerTheta + (isBack ? -normX : normX) * maxSideRad;
+          // Turning the back panel 180° around Y: centerTheta + normX * maxSideRad maps
+          // back.left (normX = -1) -> +X (meeting front.right!) and back.right -> -X (meeting front.left!)
+          const theta = centerTheta + normX * maxSideRad;
           const [wx, _sy, wz] = sampleOffsetMannequinPoint(slice, theta, offsetM + skirtFlare);
           return [wx, y, wz];
         });
@@ -520,8 +522,9 @@ export function buildScenePanelMeshes(
         const dxMm = pxMm - panelCenterX;
         const absDxMm = Math.abs(dxMm);
         const signX = dxMm >= 0 ? 1 : -1;
-        // Both front (theta = +alpha) and back (theta = PI - alpha) have sin(theta) with the same sign as dxMm
-        const worldSignX = signX;
+        // Back panel is turned 180° around Y (right-side-out facing -Z), so 2D left (-X) maps
+        // to world +X (meeting front's 2D right side_right & shoulder_right cleanly!).
+        const worldSignX = isBack ? -signX : signX;
         const yRaw = yWaist + v * torsoSpanY;
 
         // Base cylindrical wrap from waist through bust/underarm
@@ -529,7 +532,7 @@ export function buildScenePanelMeshes(
           v <= armholeV
             ? Math.max(-1, Math.min(1, dxMm / rowHalfW))
             : Math.max(-1, Math.min(1, dxMm / panelHalfW));
-        const theta = centerTheta + (isBack ? -normX : normX) * sideHalfRad;
+        const theta = centerTheta + normX * sideHalfRad;
         const baseSliceY = Math.max(yWaist - 0.01, Math.min(yShoulder, yRaw));
         const baseSlice = sliceAtY(slices, baseSliceY);
         let [wx, _sy, wz] = sampleOffsetMannequinPoint(baseSlice, theta, offsetM);

@@ -10,6 +10,7 @@ import {
   type GuardedProposal,
   type LunarPluginFlags,
 } from '@lunarstitch/plugin-dsh';
+import type { BagArrangementPreference } from '@lunarstitch/plugin-mannequin';
 import type { MesherConfig } from '@lunarstitch/plugin-mesher';
 import type { VfsStat } from '@lunarstitch/vfs';
 import { STUDIO_EXAMPLES } from './examples.ts';
@@ -83,6 +84,7 @@ export function App() {
     physics: true,
   });
   const [mesherRev, setMesherRev] = useState(0);
+  const [sceneRev, setSceneRev] = useState(0);
 
   // Guarded Overlay Proposal demo state
   const [proposals, setProposals] = useState<GuardedProposal[]>([]);
@@ -203,6 +205,38 @@ export function App() {
     await refreshAll();
   };
 
+  const handleChangeBagArrangement = useCallback(
+    (mode: BagArrangementPreference) => {
+      runtime.mannequin?.setBagArrangement(mode);
+      setSceneRev((r) => r + 1);
+      void (async () => {
+        setVfsFiles(await runtime.vfs.walk('/'));
+      })();
+    },
+    [runtime],
+  );
+
+  const handleToggleSupportForms = useCallback(() => {
+    const cur = runtime.mannequin?.isSupportFormsEnabled() ?? true;
+    runtime.mannequin?.setSupportFormsEnabled(!cur);
+    setSceneRev((r) => r + 1);
+    void (async () => {
+      setVfsFiles(await runtime.vfs.walk('/'));
+    })();
+  }, [runtime]);
+
+  const handleLoadStlFile = useCallback(
+    (file: File) => {
+      void (async () => {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        await runtime.vfs.writeBytes(`/assets/${file.name}`, buf);
+        runtime.mannequin?.loadCustomStlForm(buf, file.name);
+        setSceneRev((r) => r + 1);
+        setVfsFiles(await runtime.vfs.walk('/'));
+      })();
+    },
+    [runtime],
+  );
   const handleUpdateMesherConfig = useCallback(
     (patch: Partial<MesherConfig>) => {
       runtime.mesher?.setConfig(patch);
@@ -263,12 +297,19 @@ export function App() {
 
   const ir = compileResult?.ok ? compileResult.ir : null;
   void mesherRev;
+  void sceneRev;
   const mannequin = runtime.mannequin?.getPrimaryMannequin() ?? null;
+  const supportForms = runtime.mannequin?.getActiveSupportForms() ?? [];
+  const allSupportForms = runtime.mannequin?.getCompiledSupportForms() ?? [];
+  const supportFormsEnabled = runtime.mannequin?.isSupportFormsEnabled() ?? true;
+  const arrangementMode = runtime.mannequin?.getArrangementMode() ?? 'flat-sheet';
+  const bagArrangement = runtime.mannequin?.getBagArrangement() ?? '3d';
   const panelMeshes = runtime.mannequin?.getPanelMeshes() ?? [];
   const collisionAudit = runtime.mannequin?.getCollisionAudit() ?? null;
   const strainFields = runtime.mannequin?.getStrainFields() ?? {};
   const strainAudit = runtime.mannequin?.getStrainAudit() ?? null;
   const fitAudit = runtime.mannequin?.getFitAudit() ?? null;
+  const seamAudit = runtime.mannequin?.getSeamAudit() ?? null;
   const meshQuality = runtime.mesher?.getQualityAudit() ?? null;
   const mesherConfig = runtime.mesher?.getConfig() ?? null;
   const activeVfs = runtime.ctx.get('vfs');
@@ -715,6 +756,28 @@ export function App() {
                   </div>
                 )}
 
+                {seamAudit && seamAudit.totalSeams > 0 && (
+                  <div className="plugin-card">
+                    <div className="plugin-card-head">
+                      <strong>3D Seam Residual Audit</strong>
+                      <button
+                        style={{ padding: '2px 6px', fontSize: 10.5 }}
+                        onClick={() => void handleSelectVfsFile('/scene/seam-audit.json')}
+                      >
+                        JSON
+                      </button>
+                    </div>
+                    <div className="kv-grid">
+                      <span>Seams Tracked</span>
+                      <span>{seamAudit.totalSeams}</span>
+                      <span>Mean 3D Gap</span>
+                      <span>{seamAudit.globalMeanGapMm.toFixed(1)} mm</span>
+                      <span>Max 3D Gap</span>
+                      <span>{seamAudit.globalMaxGapMm.toFixed(1)} mm</span>
+                    </div>
+                  </div>
+                )}
+
                 {strainAudit && (
                   <div className="plugin-card">
                     <div className="plugin-card-head">
@@ -859,11 +922,18 @@ export function App() {
         <main className="center-stage">
           <Viewport3D
             ir={ir}
+            projectKey={exampleId}
             mannequin={mannequin}
+            supportForms={supportForms}
+            hasAnySupportForms={allSupportForms.length > 0}
+            supportFormsEnabled={supportFormsEnabled}
+            arrangementMode={arrangementMode}
+            bagArrangement={bagArrangement}
             panelMeshes={panelMeshes}
             collisionAudit={collisionAudit}
             strainFields={strainFields}
             strainAudit={strainAudit}
+            seamAudit={seamAudit}
             meshQuality={meshQuality}
             mesherConfig={mesherConfig}
             selectedPanel={selectedPanel}
@@ -872,6 +942,9 @@ export function App() {
             onSelectPanel={setSelectedPanel}
             onHoverSurface={setHoveredSurface}
             onUpdateMesherConfig={handleUpdateMesherConfig}
+            onChangeBagArrangement={handleChangeBagArrangement}
+            onToggleSupportForms={handleToggleSupportForms}
+            onLoadStlFile={handleLoadStlFile}
           />
           <PatternView2D
             svgText={svgText}

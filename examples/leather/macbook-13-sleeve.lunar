@@ -12,6 +12,17 @@ project "MacBook 13 Leather Sleeve" {
   param panel_gap = 24mm;
   param cutting_gap = 4mm;
 
+  // Optional inner payload rigid form (toggleable IN / OUT or replaceable with any .stl)
+  form macbook_13 {
+    shape = rounded_box;
+    label = "MacBook 13 Payload";
+    width = device_width;
+    height = device_height;
+    depth = device_depth;
+    radius = 10mm;
+    base_y = 14mm;
+  }
+
   material veg_tan {
     profile = medium;
     thickness = 1.8mm;

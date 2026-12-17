@@ -1,11 +1,18 @@
 import { Context, Service } from '@deepseek-ai/cordis';
 import {
+  nonNegativeLengthMm,
   positiveLengthMm,
+  type CompiledSupportForm,
   type PanelMesh3D,
   type ResolvedPropertyValue,
+  type SceneSeamAudit,
+  type SimMesh2D,
+  type SolverIR,
 } from '@lunarstitch/core';
 import { VirtualComputedMount } from '@lunarstitch/vfs';
+import { buildSeamGraphFoldedMeshes } from './bag-arrangement.ts';
 import { auditMannequinCollisions, type SceneCollisionAudit } from './collision.ts';
+import { generateRoundedBoxForm, generateTaperedBoxForm, parseStlForm } from './forms.ts';
 import {
   generateParametricMannequin,
   MANNEQUIN_PRESETS,
@@ -13,6 +20,8 @@ import {
   type MannequinMeasurementsMm,
 } from './parametric.ts';
 import { buildScenePanelMeshes } from './placement.ts';
+import { evaluateSupportFormSdf } from './sdf.ts';
+import { buildSolverIrAndSeamAudit } from './solver-ir.ts';
 import {
   auditMannequinFit,
   computePanelStrainFields,
@@ -27,8 +36,82 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
+export type BagArrangementPreference = '3d' | 'flat';
+
+function auditSupportFormCollisions(
+  forms: CompiledSupportForm[],
+  panelMeshes: PanelMesh3D[],
+): SceneCollisionAudit | null {
+  if (forms.length === 0) return null;
+  let totalPenetratingVertices = 0;
+  let minClearanceMm = Number.POSITIVE_INFINITY;
+  const panels: SceneCollisionAudit['panels'] = [];
+
+  for (const pm of panelMeshes) {
+    const vCount = Math.floor(pm.positions.length / 3);
+    let penVerts = 0;
+    let panelMinMm = Number.POSITIVE_INFINITY;
+    let panelMaxMm = Number.NEGATIVE_INFINITY;
+    let sumMm = 0;
+    for (let i = 0; i < vCount; i += 1) {
+      const x = pm.positions[i * 3];
+      const y = pm.positions[i * 3 + 1];
+      const z = pm.positions[i * 3 + 2];
+      let dMin = Number.POSITIVE_INFINITY;
+      for (const form of forms) {
+        const s = evaluateSupportFormSdf(form, x, y, z);
+        if (s.distanceM < dMin) dMin = s.distanceM;
+      }
+      const dMm = dMin * 1000;
+      if (dMm < panelMinMm) panelMinMm = dMm;
+      if (dMm > panelMaxMm) panelMaxMm = dMm;
+      sumMm += dMm;
+      if (dMm < 0) penVerts += 1;
+    }
+    totalPenetratingVertices += penVerts;
+    if (panelMinMm < minClearanceMm) minClearanceMm = panelMinMm;
+    panels.push({
+      panelName: pm.panelName,
+      vertexCount: vCount,
+      triangleCount: Math.floor(pm.indices.length / 3),
+      penetratingVertexCount: penVerts,
+      intersectingTriangleCount: 0,
+      minClearanceMm: Number((Number.isFinite(panelMinMm) ? panelMinMm : 0).toFixed(2)),
+      maxClearanceMm: Number((Number.isFinite(panelMaxMm) ? panelMaxMm : 0).toFixed(2)),
+      meanClearanceMm: Number((vCount > 0 ? sumMm / vCount : 0).toFixed(2)),
+      worstVertices: [],
+    });
+  }
+
+  const safeMin = Number.isFinite(minClearanceMm) ? minClearanceMm : 0;
+  return {
+    mannequinName: forms[0].name,
+    collisionFree: totalPenetratingVertices === 0,
+    totalPenetratingVertices,
+    totalIntersectingTriangles: 0,
+    minClearanceMm: Number(safeMin.toFixed(2)),
+    panels,
+  };
+}
+
 export class MannequinService extends Service {
   static inject = ['vfs', 'lunar'];
+
+  private bagArrangement: BagArrangementPreference = '3d';
+  private supportFormsEnabled = true;
+  private customStlForm: CompiledSupportForm | null = null;
+  private stateVersion = 0;
+
+  private cachedAuditIr: unknown = null;
+  private cachedMeshSignature = '';
+  private cachedPanelMeshes: PanelMesh3D[] = [];
+  private cachedArrangementMode: 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet' = 'flat-sheet';
+  private cachedSimMeshes: Record<string, SimMesh2D> | null = null;
+  private cachedAudit: SceneCollisionAudit | null = null;
+  private cachedStrain: { fields: Record<string, PanelStrainField>; audit: SceneStrainAudit } | null =
+    null;
+  private cachedFit: SceneFitAudit | null = null;
+  private cachedSolverBundle: { solverIr: SolverIR; seamAudit: SceneSeamAudit } | null = null;
 
   constructor(ctx: Context) {
     super(ctx, 'mannequin');
@@ -73,7 +156,81 @@ export class MannequinService extends Service {
       ctx,
     );
 
-    // 2. Register `mannequin_drape` fixture kind
+    // 2. Register unified `form` block compiler (parametric bag payloads / molds / STL inserts)
+    ctx.lunar.registerBlockCompiler(
+      'form',
+      {
+        phase: 'pre-panel',
+        domain: 'form',
+        compile(blocks, state) {
+          const forms: Record<string, CompiledSupportForm> = {};
+          for (const block of blocks) {
+            const props = block.properties;
+            const shape = String(props.shape ?? 'rounded_box');
+            const label = props.label !== undefined ? String(props.label) : undefined;
+            const baseY =
+              props.base_y !== undefined
+                ? nonNegativeLengthMm(props.base_y, `${block.name}.base_y`) * 0.001
+                : undefined;
+
+            if (shape === 'tapered_box') {
+              const widthMm = positiveLengthMm(props.width, `${block.name}.width`);
+              const heightMm = positiveLengthMm(props.height, `${block.name}.height`);
+              const bottomDepthMm = positiveLengthMm(
+                props.bottom_depth ?? props.depth,
+                `${block.name}.bottom_depth`,
+              );
+              const topDepthMm =
+                props.top_depth !== undefined
+                  ? positiveLengthMm(props.top_depth, `${block.name}.top_depth`)
+                  : bottomDepthMm;
+              const radiusMm =
+                props.radius !== undefined
+                  ? nonNegativeLengthMm(props.radius, `${block.name}.radius`)
+                  : 8;
+              forms[block.name] = generateTaperedBoxForm({
+                name: block.name,
+                label,
+                widthMm,
+                heightMm,
+                bottomDepthMm,
+                topDepthMm,
+                radiusMm,
+                baseY,
+              });
+            } else {
+              const widthMm = positiveLengthMm(props.width ?? { value: 260, dimension: 'length' }, `${block.name}.width`);
+              const heightMm = positiveLengthMm(props.height ?? { value: 190, dimension: 'length' }, `${block.name}.height`);
+              const depthMm = positiveLengthMm(props.depth ?? { value: 16, dimension: 'length' }, `${block.name}.depth`);
+              const radiusMm =
+                props.radius !== undefined
+                  ? nonNegativeLengthMm(props.radius, `${block.name}.radius`)
+                  : 10;
+              const form = generateRoundedBoxForm({
+                name: block.name,
+                label,
+                widthMm,
+                heightMm,
+                depthMm,
+                radiusMm,
+                baseY,
+              });
+              if (props.source !== undefined) {
+                form.externalAsset = { vfsPath: String(props.source), format: 'stl' };
+              }
+              forms[block.name] = form;
+            }
+          }
+          state.extensions.mannequin = {
+            ...(state.extensions.mannequin ?? {}),
+            forms,
+          };
+        },
+      },
+      ctx,
+    );
+
+    // 3. Register `mannequin_drape` fixture kind
     ctx.lunar.registerFixtureKind(
       {
         kind: 'mannequin_drape',
@@ -83,7 +240,8 @@ export class MannequinService extends Service {
       ctx,
     );
 
-    // 3. Mount `/scene` virtual directory exposing mannequin, landmarks, 3D placements & solver status
+    // 4. Mount `/scene` virtual directory exposing mannequins, support forms, placements,
+    //    collision/strain/fit/seam audits, and canonical `solver-ir.json`
     ctx.vfs.mount(
       '/scene',
       new VirtualComputedMount(() => {
@@ -105,25 +263,33 @@ export class MannequinService extends Service {
         if (!ir) return files;
 
         const bodies = this.getMannequins();
+        const forms = this.getActiveSupportForms();
         const panelMeshes = this.getPanelMeshes();
         const collisionAudit = this.getCollisionAudit();
         const strainAudit = this.getStrainAudit();
         const fitAudit = this.getFitAudit();
+        const seamAudit = this.getSeamAudit();
+        const solverIr = this.getSolverIr();
+
         files['placements.json'] =
           JSON.stringify(
-            panelMeshes.map((m) => ({
-              panelName: m.panelName,
-              partName: m.partName,
-              materialName: m.materialName,
-              mesherId: m.mesherId ?? 'scanline-fallback',
-              vertexCount: m.positions.length / 3,
-              triangleCount: m.indices.length / 3,
-              dartSlitCount: m.dartSlits?.length ?? 0,
-              centerMeters: m.center,
-            })),
+            {
+              arrangementMode: this.cachedArrangementMode,
+              panels: panelMeshes.map((m) => ({
+                panelName: m.panelName,
+                partName: m.partName,
+                materialName: m.materialName,
+                mesherId: m.mesherId ?? 'scanline-fallback',
+                vertexCount: m.positions.length / 3,
+                triangleCount: m.indices.length / 3,
+                dartSlitCount: m.dartSlits?.length ?? 0,
+                centerMeters: m.center,
+              })),
+            },
             null,
             2,
           ) + '\n';
+
         if (collisionAudit) {
           files['collision-audit.json'] = JSON.stringify(collisionAudit, null, 2) + '\n';
         }
@@ -132,6 +298,13 @@ export class MannequinService extends Service {
         }
         if (fitAudit) {
           files['fit-audit.json'] = JSON.stringify(fitAudit, null, 2) + '\n';
+        }
+        if (seamAudit) {
+          files['seam-audit.json'] = JSON.stringify(seamAudit, null, 2) + '\n';
+        }
+        if (solverIr) {
+          // Compact summary + full arrays for external Warp / DiffCloth / C-IPC bridges
+          files['solver-ir.json'] = JSON.stringify(solverIr, null, 2) + '\n';
         }
 
         for (const [bodyName, body] of Object.entries(bodies)) {
@@ -154,10 +327,83 @@ export class MannequinService extends Service {
           files[`mannequins/${bodyName}.landmarks.json`] =
             JSON.stringify(body.landmarks, null, 2) + '\n';
         }
+
+        for (const form of forms) {
+          files[`forms/${form.name}.json`] =
+            JSON.stringify(
+              {
+                name: form.name,
+                label: form.label,
+                kind: form.kind,
+                sourceMode: form.sourceMode,
+                dimensionsMm: form.dimensionsMm,
+                externalAsset: form.externalAsset ?? null,
+                collider: form.collider,
+              },
+              null,
+              2,
+            ) + '\n';
+        }
         return files;
       }),
       ctx,
     );
+  }
+
+  getBagArrangement(): BagArrangementPreference {
+    return this.bagArrangement;
+  }
+
+  setBagArrangement(mode: BagArrangementPreference): void {
+    if (this.bagArrangement === mode) return;
+    this.bagArrangement = mode;
+    this.stateVersion += 1;
+    this.invalidateCaches();
+  }
+
+  isSupportFormsEnabled(): boolean {
+    return this.supportFormsEnabled;
+  }
+
+  setSupportFormsEnabled(enabled: boolean): void {
+    if (this.supportFormsEnabled === enabled) return;
+    this.supportFormsEnabled = enabled;
+    this.stateVersion += 1;
+    this.invalidateCaches();
+  }
+
+  loadCustomStlForm(bytes: Uint8Array, fileName = 'custom_payload.stl'): CompiledSupportForm {
+    const cleanName = fileName.replace(/\.stl$/i, '').replace(/[^a-zA-Z0-9_-]+/g, '_') || 'stl_form';
+    const form = parseStlForm(bytes, {
+      name: cleanName,
+      vfsPath: `/assets/${fileName}`,
+      label: `${cleanName} (STL)`,
+      baseY: 0.01,
+    });
+    this.customStlForm = form;
+    this.supportFormsEnabled = true;
+    this.stateVersion += 1;
+    this.invalidateCaches();
+    return form;
+  }
+
+  clearCustomStlForm(): void {
+    if (!this.customStlForm) return;
+    this.customStlForm = null;
+    this.stateVersion += 1;
+    this.invalidateCaches();
+  }
+
+  getCustomStlForm(): CompiledSupportForm | null {
+    return this.customStlForm;
+  }
+
+  private invalidateCaches(): void {
+    this.cachedPanelMeshes = [];
+    this.cachedAudit = null;
+    this.cachedStrain = null;
+    this.cachedFit = null;
+    this.cachedSolverBundle = null;
   }
 
   listPresets() {
@@ -181,27 +427,39 @@ export class MannequinService extends Service {
     return bodies[0] ?? null;
   }
 
-  private cachedAuditIr: unknown = null;
-  private cachedMeshSignature = '';
-  private cachedPanelMeshes: PanelMesh3D[] = [];
-  private cachedAudit: SceneCollisionAudit | null = null;
-  private cachedStrain: { fields: Record<string, PanelStrainField>; audit: SceneStrainAudit } | null =
-    null;
-  private cachedFit: SceneFitAudit | null = null;
+  getCompiledSupportForms(): CompiledSupportForm[] {
+    const ir = this.ctx.lunar.getActiveIr();
+    const compiled = Object.values(
+      (ir?.extensions.mannequin?.forms as Record<string, CompiledSupportForm> | undefined) ?? {},
+    );
+    return this.customStlForm ? [this.customStlForm, ...compiled] : compiled;
+  }
+
+  getActiveSupportForms(): CompiledSupportForm[] {
+    if (!this.supportFormsEnabled) return [];
+    return this.getCompiledSupportForms();
+  }
+
+  getArrangementMode(): 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet' {
+    this.getPanelMeshes();
+    return this.cachedArrangementMode;
+  }
 
   getPanelMeshes(): PanelMesh3D[] {
     const ir = this.ctx.lunar.getActiveIr();
     if (!ir) return [];
     const mesher = this.ctx.lunar.getMesher();
     const simMeshes = mesher ? mesher.meshIr(ir) : null;
-    const meshSignature = simMeshes
-      ? Object.values(simMeshes)
-          .map(
-            (m) =>
-              `${m.mesherId}:${m.panelName}:${m.quality.vertexCount}:${m.quality.triangleCount}:${m.quality.dartSlitCount}:${m.targetSpacingMm}`,
-          )
-          .join('|')
-      : 'scanline-fallback';
+    const meshSignature =
+      `${this.stateVersion}:${this.bagArrangement}:${this.supportFormsEnabled}:` +
+      (simMeshes
+        ? Object.values(simMeshes)
+            .map(
+              (m) =>
+                `${m.mesherId}:${m.panelName}:${m.quality.vertexCount}:${m.quality.triangleCount}:${m.quality.dartSlitCount}:${m.targetSpacingMm}`,
+            )
+            .join('|')
+        : 'scanline-fallback');
 
     if (
       this.cachedAuditIr === ir &&
@@ -210,25 +468,61 @@ export class MannequinService extends Service {
     ) {
       return this.cachedPanelMeshes;
     }
+
+    const mannequins = this.getMannequins();
+    const hasMannequin = Object.keys(mannequins).length > 0;
+    const activeForms = this.getActiveSupportForms();
+
+    let panelMeshes: PanelMesh3D[];
+    let mode: 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet';
+
+    if (hasMannequin) {
+      panelMeshes = buildScenePanelMeshes(ir, mannequins, simMeshes);
+      mode = 'mannequin-wrap';
+    } else if (this.bagArrangement === '3d') {
+      const folded = buildSeamGraphFoldedMeshes(ir, simMeshes, activeForms);
+      if (folded) {
+        panelMeshes = folded;
+        mode = 'seam-graph-fold';
+      } else {
+        panelMeshes = buildScenePanelMeshes(ir, {}, simMeshes);
+        mode = 'flat-sheet';
+      }
+    } else {
+      panelMeshes = buildScenePanelMeshes(ir, {}, simMeshes);
+      mode = 'flat-sheet';
+    }
+
     this.cachedAuditIr = ir;
     this.cachedMeshSignature = meshSignature;
-    this.cachedPanelMeshes = buildScenePanelMeshes(ir, this.getMannequins(), simMeshes);
+    this.cachedPanelMeshes = panelMeshes;
+    this.cachedArrangementMode = mode;
+    this.cachedSimMeshes = simMeshes;
     this.cachedAudit = null;
     this.cachedStrain = null;
     this.cachedFit = null;
+    this.cachedSolverBundle = null;
     return this.cachedPanelMeshes;
   }
 
   getCollisionAudit(): SceneCollisionAudit | null {
     const ir = this.ctx.lunar.getActiveIr();
-    const mannequin = this.getPrimaryMannequin();
-    if (!ir || !mannequin) return null;
+    if (!ir) return null;
     const meshes = this.getPanelMeshes();
     if (this.cachedAuditIr === ir && this.cachedAudit) {
       return this.cachedAudit;
     }
-    this.cachedAudit = auditMannequinCollisions(mannequin, meshes);
-    return this.cachedAudit;
+    const mannequin = this.getPrimaryMannequin();
+    if (mannequin) {
+      this.cachedAudit = auditMannequinCollisions(mannequin, meshes);
+      return this.cachedAudit;
+    }
+    const forms = this.getActiveSupportForms();
+    if (forms.length > 0 && this.cachedArrangementMode === 'seam-graph-fold') {
+      this.cachedAudit = auditSupportFormCollisions(forms, meshes);
+      return this.cachedAudit;
+    }
+    return null;
   }
 
   getStrainFields(): Record<string, PanelStrainField> {
@@ -259,6 +553,32 @@ export class MannequinService extends Service {
     }
     this.cachedFit = auditMannequinFit(ir, mannequin);
     return this.cachedFit;
+  }
+
+  private ensureSolverBundle(): { solverIr: SolverIR; seamAudit: SceneSeamAudit } | null {
+    const ir = this.ctx.lunar.getActiveIr();
+    if (!ir) return null;
+    const panelMeshes = this.getPanelMeshes();
+    if (this.cachedAuditIr === ir && this.cachedSolverBundle) {
+      return this.cachedSolverBundle;
+    }
+    this.cachedSolverBundle = buildSolverIrAndSeamAudit({
+      ir,
+      panelMeshes,
+      simMeshes: this.cachedSimMeshes,
+      arrangementMode: this.cachedArrangementMode,
+      mannequinNames: Object.keys(this.getMannequins()),
+      supportForms: this.getActiveSupportForms(),
+    });
+    return this.cachedSolverBundle;
+  }
+
+  getSolverIr(): SolverIR | null {
+    return this.ensureSolverBundle()?.solverIr ?? null;
+  }
+
+  getSeamAudit(): SceneSeamAudit | null {
+    return this.ensureSolverBundle()?.seamAudit ?? null;
   }
 }
 
@@ -298,5 +618,9 @@ export function apply(ctx: Context): void {
 
 export * from './parametric.ts';
 export * from './placement.ts';
+export * from './bag-arrangement.ts';
+export * from './forms.ts';
+export * from './sdf.ts';
+export * from './solver-ir.ts';
 export * from './collision.ts';
 export * from './strain.ts';

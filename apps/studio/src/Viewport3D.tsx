@@ -5,10 +5,13 @@ import {
   buildPhysicalMaterialUvs,
   resolveMaterialTintGain,
   resolvePanelAppearance,
+  type CompiledSupportForm,
   type LunarIr,
   type PanelMesh3D,
+  type SceneSeamAudit,
 } from '@lunarstitch/core';
 import type {
+  BagArrangementPreference,
   CompiledMannequin,
   PanelStrainField,
   SceneCollisionAudit,
@@ -28,11 +31,18 @@ type CameraPreset = '3/4' | 'front' | 'side' | 'back' | 'top';
 
 interface Viewport3DProps {
   ir: LunarIr | null;
+  projectKey: string;
   mannequin: CompiledMannequin | null;
+  supportForms: CompiledSupportForm[];
+  hasAnySupportForms: boolean;
+  supportFormsEnabled: boolean;
+  arrangementMode: 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet';
+  bagArrangement: BagArrangementPreference;
   panelMeshes: PanelMesh3D[];
   collisionAudit: SceneCollisionAudit | null;
   strainFields: Record<string, PanelStrainField>;
   strainAudit: SceneStrainAudit | null;
+  seamAudit: SceneSeamAudit | null;
   meshQuality: SceneMeshQualityAudit | null;
   mesherConfig: MesherConfig | null;
   selectedPanel: string | null;
@@ -41,6 +51,9 @@ interface Viewport3DProps {
   onSelectPanel: (panelName: string | null) => void;
   onHoverSurface: (surface: LinkedSurfacePoint | null) => void;
   onUpdateMesherConfig: (patch: Partial<MesherConfig>) => void;
+  onChangeBagArrangement: (mode: BagArrangementPreference) => void;
+  onToggleSupportForms: () => void;
+  onLoadStlFile: (file: File) => void;
 }
 
 const STRAIN_STOPS = {
@@ -191,11 +204,18 @@ function createLinkedSurfaceMarker(): {
 
 export function Viewport3D({
   ir,
+  projectKey,
   mannequin,
+  supportForms,
+  hasAnySupportForms,
+  supportFormsEnabled,
+  arrangementMode,
+  bagArrangement,
   panelMeshes,
   collisionAudit,
   strainFields,
   strainAudit,
+  seamAudit,
   meshQuality,
   mesherConfig,
   selectedPanel,
@@ -204,8 +224,12 @@ export function Viewport3D({
   onSelectPanel,
   onHoverSurface,
   onUpdateMesherConfig,
+  onChangeBagArrangement,
+  onToggleSupportForms,
+  onLoadStlFile,
 }: Viewport3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const stlInputRef = useRef<HTMLInputElement | null>(null);
   const [showLandmarks, setShowLandmarks] = useState(true);
   const [displayMode, setDisplayMode] = useState<ViewportDisplayMode>('material');
   const [pbrSurfaceSummary, setPbrSurfaceSummary] = useState<string>('Scalar');
@@ -218,7 +242,7 @@ export function Viewport3D({
   const panelObjectMapRef = useRef<Map<string, THREE.Mesh>>(new Map());
   const panelMeshDataMapRef = useRef<Map<string, PanelMesh3D>>(new Map());
   const linkedMarkerRef = useRef<ReturnType<typeof createLinkedSurfaceMarker> | null>(null);
-  const lastModeRef = useRef<'mannequin' | 'flat' | null>(null);
+  const lastCameraKeyRef = useRef<string | null>(null);
 
   const latestRef = useRef({
     ir,
@@ -250,6 +274,47 @@ export function Viewport3D({
         } else {
           camera.position.set(0.76, targetY + 0.14, 1.38);
         }
+      } else if (arrangementMode === 'seam-graph-fold') {
+        // Compute tight bounding sphere around folded 3D bag + forms
+        let minX = Number.POSITIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let minZ = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        let maxZ = Number.NEGATIVE_INFINITY;
+        for (const pm of panelMeshes) {
+          for (let i = 0; i < pm.positions.length; i += 3) {
+            const x = pm.positions[i];
+            const y = pm.positions[i + 1];
+            const z = pm.positions[i + 2];
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (z < minZ) minZ = z;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+            if (z > maxZ) maxZ = z;
+          }
+        }
+        const cx = Number.isFinite(minX) ? (minX + maxX) * 0.5 : 0;
+        const cy = Number.isFinite(minY) ? (minY + maxY) * 0.5 : 0.14;
+        const cz = Number.isFinite(minZ) ? (minZ + maxZ) * 0.5 : 0;
+        const span = Number.isFinite(minX)
+          ? Math.max(maxX - minX, maxY - minY, maxZ - minZ, 0.25)
+          : 0.35;
+        const dist = span * 1.95;
+
+        controls.target.set(cx, cy, cz);
+        if (preset === 'front') {
+          camera.position.set(cx, cy + span * 0.12, cz + dist);
+        } else if (preset === 'side') {
+          camera.position.set(cx + dist, cy + span * 0.12, cz + 0.01);
+        } else if (preset === 'back') {
+          camera.position.set(cx, cy + span * 0.12, cz - dist);
+        } else if (preset === 'top') {
+          camera.position.set(cx, cy + dist * 1.1, cz + 0.08);
+        } else {
+          camera.position.set(cx + dist * 0.68, cy + dist * 0.42, cz + dist * 0.82);
+        }
       } else {
         controls.target.set(0, 0.01, 0);
         if (preset === 'top') {
@@ -266,7 +331,7 @@ export function Viewport3D({
       }
       controls.update();
     },
-    [mannequin],
+    [mannequin, arrangementMode, panelMeshes],
   );
 
   // Initialize Three.js renderer, linked 3D reticle marker, and pointer listeners once
@@ -535,6 +600,26 @@ export function Viewport3D({
       }
     }
 
+    // 1b. Render unified Support Forms (parametric bag payloads like MacBook 13 or loaded .STL inserts)
+    if (arrangementMode !== 'flat-sheet' && supportForms.length > 0) {
+      for (const form of supportForms) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(form.mesh.positions, 3));
+        geo.setAttribute('normal', new THREE.Float32BufferAttribute(form.mesh.normals, 3));
+        geo.setIndex(form.mesh.indices);
+
+        const isMetalPayload = form.kind === 'rounded_box';
+        const formMat = new THREE.MeshStandardMaterial({
+          color: isMetalPayload ? 0xb8c3cf : 0xcbbba4,
+          metalness: isMetalPayload ? 0.55 : 0.12,
+          roughness: isMetalPayload ? 0.28 : 0.72,
+          transparent: displayMode === 'mesh',
+          opacity: displayMode === 'mesh' ? 0.55 : 1,
+        });
+        group.add(new THREE.Mesh(geo, formMat));
+      }
+    }
+
     // 2. Render 3D panel meshes with physical-mm UVs + PBR material correspondence or Strain Heatmap
     const activeSurfaces = new Set<string>();
     const pendingTextures: Array<Promise<void>> = [];
@@ -708,16 +793,27 @@ export function Viewport3D({
       setPbrSurfaceSummary('PBR: Scalar');
     }
 
-    const mode = mannequin ? 'mannequin' : 'flat';
-    if (lastModeRef.current !== mode) {
-      lastModeRef.current = mode;
+    const cameraKey = `${projectKey}:${arrangementMode}`;
+    if (lastCameraKeyRef.current !== cameraKey) {
+      lastCameraKeyRef.current = cameraKey;
       applyCameraPreset('3/4');
     }
 
     return () => {
       cancelled = true;
     };
-  }, [ir, mannequin, panelMeshes, strainFields, showLandmarks, displayMode, applyCameraPreset]);
+  }, [
+    ir,
+    projectKey,
+    mannequin,
+    supportForms,
+    arrangementMode,
+    panelMeshes,
+    strainFields,
+    showLandmarks,
+    displayMode,
+    applyCameraPreset,
+  ]);
 
   // Lightweight 60fps imperative update for linked 3D surface reticle & hover/selection highlight
   useEffect(() => {
@@ -791,7 +887,13 @@ export function Viewport3D({
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           <div className="pane-chip">
             <strong>3D</strong>
-            <span>{mannequin ? mannequin.preset : 'Flat Sheet'}</span>
+            <span>
+              {mannequin
+                ? mannequin.preset
+                : arrangementMode === 'seam-graph-fold'
+                  ? '3D Bag Fold'
+                  : 'Flat Sheet'}
+            </span>
           </div>
 
           <div className="segmented-control" role="group" aria-label="3D display mode">
@@ -814,6 +916,25 @@ export function Viewport3D({
               Mesh
             </button>
           </div>
+
+          {!mannequin && (
+            <div className="segmented-control" role="group" aria-label="Bag arrangement mode">
+              <button
+                className={bagArrangement === '3d' ? 'active' : ''}
+                onClick={() => onChangeBagArrangement('3d')}
+                title="Automatic 3D folding from seam-adjacency topology"
+              >
+                3D Fold
+              </button>
+              <button
+                className={bagArrangement === 'flat' ? 'active' : ''}
+                onClick={() => onChangeBagArrangement('flat')}
+                title="Flat 2D tabletop preview"
+              >
+                Flat
+              </button>
+            </div>
+          )}
         </div>
 
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -821,6 +942,44 @@ export function Viewport3D({
             <button onClick={() => setShowLandmarks((v) => !v)}>
               {showLandmarks ? 'Landmarks' : 'Landmarks: Off'}
             </button>
+          )}
+          {!mannequin && hasAnySupportForms && (
+            <button
+              className={supportFormsEnabled ? 'primary' : ''}
+              onClick={onToggleSupportForms}
+              title="Insert or remove inner payload / support form"
+            >
+              Form: {supportFormsEnabled ? 'IN' : 'OUT'}
+            </button>
+          )}
+          {!mannequin && (
+            <>
+              <input
+                ref={stlInputRef}
+                type="file"
+                accept=".stl"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) onLoadStlFile(file);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                onClick={() => stlInputRef.current?.click()}
+                title="Load an external .STL mesh as inner bag form / payload"
+              >
+                + STL
+              </button>
+            </>
+          )}
+          {seamAudit && seamAudit.totalSeams > 0 && arrangementMode !== 'flat-sheet' && (
+            <span
+              className="pane-chip"
+              title={`Stage A pre-stitch residual across ${seamAudit.totalSeams} seams (max ${seamAudit.globalMaxGapMm.toFixed(1)}mm)`}
+            >
+              Seams: {seamAudit.globalMeanGapMm.toFixed(1)}mm
+            </span>
           )}
           {collisionAudit && (
             <span

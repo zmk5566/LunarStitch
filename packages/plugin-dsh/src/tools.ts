@@ -274,9 +274,16 @@ export function buildLunarTools(
             landmarkNames: Object.keys((body.landmarks as Record<string, unknown>) ?? {}),
           })),
           meshQuality: mesherSvc?.getQualityAudit() ?? null,
+          supportForms: mannequinSvc?.getActiveSupportForms().map((f) => ({
+            name: f.name,
+            kind: f.kind,
+            label: f.label,
+            dimensionsMm: f.dimensionsMm,
+          })) ?? [],
           collisionAudit: mannequinSvc?.getCollisionAudit() ?? null,
           strainAudit: mannequinSvc?.getStrainAudit() ?? null,
           fitAudit: mannequinSvc?.getFitAudit() ?? null,
+          seamAudit: mannequinSvc?.getSeamAudit() ?? null,
         };
       },
     },
