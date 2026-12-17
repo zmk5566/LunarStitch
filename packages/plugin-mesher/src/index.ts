@@ -150,6 +150,7 @@ export class MesherService extends Service {
   static inject = ['vfs', 'lunar'];
 
   private config: MesherConfig;
+  private hasUserSpacingOverride = false;
   private cachedIr: LunarIr | null = null;
   private cachedConfigKey = '';
   private cachedMeshes: Record<string, SimMesh2D> = {};
@@ -218,6 +219,9 @@ export class MesherService extends Service {
   }
 
   setConfig(patch: Partial<MesherConfig>): MesherConfig {
+    if (patch.targetSpacingMm !== undefined) {
+      this.hasUserSpacingOverride = true;
+    }
     this.config = {
       targetSpacingMm:
         patch.targetSpacingMm !== undefined
@@ -234,13 +238,18 @@ export class MesherService extends Service {
     return this.getConfig();
   }
 
-  meshIr(ir: LunarIr, overrides: PanelMesherOptions = {}): Record<string, SimMesh2D> {
+  private resolveEffectiveSpacing(ir: LunarIr, overrideSpacing?: number): number {
+    if (overrideSpacing !== undefined) return overrideSpacing;
+    if (this.hasUserSpacingOverride) return this.config.targetSpacingMm;
     const simSpacing = (
       ir.simulation as { physicsCage?: { targetSpacingMm?: number | null } } | null
     )?.physicsCage?.targetSpacingMm;
+    return simSpacing ?? this.config.targetSpacingMm;
+  }
 
+  meshIr(ir: LunarIr, overrides: PanelMesherOptions = {}): Record<string, SimMesh2D> {
     const effective: MesherConfig = {
-      targetSpacingMm: overrides.targetSpacingMm ?? simSpacing ?? this.config.targetSpacingMm,
+      targetSpacingMm: this.resolveEffectiveSpacing(ir, overrides.targetSpacingMm),
       cutDarts: overrides.cutDarts ?? this.config.cutDarts,
       smoothingPasses: overrides.smoothingPasses ?? this.config.smoothingPasses,
     };
@@ -283,7 +292,7 @@ export class MesherService extends Service {
     return {
       schemaVersion: 'lunarstitch.mesh-quality/1',
       mesherId: 'cdt-2d',
-      targetSpacingMm: this.config.targetSpacingMm,
+      targetSpacingMm: this.resolveEffectiveSpacing(ir),
       cutDarts: this.config.cutDarts,
       totalVertices,
       totalTriangles,

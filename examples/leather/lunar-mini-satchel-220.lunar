@@ -9,7 +9,7 @@ project "Lunar Mini Satchel 220" {
   // Interactive simulation quality is independent of the authoritative CUT,
   // STITCH, and PUNCH geometry exported for fabrication.
   simulation interactive {
-    physics_spacing = 40mm;
+    physics_spacing = 20mm;
     execution = worker;
     render_subdivisions = 2;
   }

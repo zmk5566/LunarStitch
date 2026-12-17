@@ -43,44 +43,78 @@ declare module '@deepseek-ai/cordis' {
 
 export type BagArrangementPreference = '3d' | 'flat';
 
-function auditSupportFormCollisions(
+export function auditSupportFormCollisions(
   forms: CompiledSupportForm[],
   panelMeshes: PanelMesh3D[],
 ): SceneCollisionAudit | null {
   if (forms.length === 0) return null;
   let totalPenetratingVertices = 0;
+  let totalIntersectingTriangles = 0;
   let minClearanceMm = Number.POSITIVE_INFINITY;
   const panels: SceneCollisionAudit['panels'] = [];
 
+  const minFormDistMm = (x: number, y: number, z: number): number => {
+    let dMin = Number.POSITIVE_INFINITY;
+    for (const form of forms) {
+      const s = evaluateSupportFormSdf(form, x, y, z);
+      if (s.distanceM < dMin) dMin = s.distanceM;
+    }
+    return dMin * 1000;
+  };
+
   for (const pm of panelMeshes) {
     const vCount = Math.floor(pm.positions.length / 3);
+    const tCount = Math.floor(pm.indices.length / 3);
     let penVerts = 0;
+    let penTris = 0;
     let panelMinMm = Number.POSITIVE_INFINITY;
     let panelMaxMm = Number.NEGATIVE_INFINITY;
     let sumMm = 0;
+    const vertDistMm = new Float32Array(vCount);
+
     for (let i = 0; i < vCount; i += 1) {
-      const x = pm.positions[i * 3];
-      const y = pm.positions[i * 3 + 1];
-      const z = pm.positions[i * 3 + 2];
-      let dMin = Number.POSITIVE_INFINITY;
-      for (const form of forms) {
-        const s = evaluateSupportFormSdf(form, x, y, z);
-        if (s.distanceM < dMin) dMin = s.distanceM;
-      }
-      const dMm = dMin * 1000;
+      const dMm = minFormDistMm(pm.positions[i * 3], pm.positions[i * 3 + 1], pm.positions[i * 3 + 2]);
+      vertDistMm[i] = dMm;
       if (dMm < panelMinMm) panelMinMm = dMm;
       if (dMm > panelMaxMm) panelMaxMm = dMm;
       sumMm += dMm;
       if (dMm < 0) penVerts += 1;
     }
+
+    // Also test triangle edge midpoints and centroids to detect chord-slicing through rounded form corners!
+    for (let t = 0; t < tCount; t += 1) {
+      const i0 = pm.indices[t * 3];
+      const i1 = pm.indices[t * 3 + 1];
+      const i2 = pm.indices[t * 3 + 2];
+      let triHit = vertDistMm[i0] < 0 || vertDistMm[i1] < 0 || vertDistMm[i2] < 0;
+      const a3 = i0 * 3, b3 = i1 * 3, c3 = i2 * 3;
+      const ax = pm.positions[a3], ay = pm.positions[a3 + 1], az = pm.positions[a3 + 2];
+      const bx = pm.positions[b3], by = pm.positions[b3 + 1], bz = pm.positions[b3 + 2];
+      const cx = pm.positions[c3], cy = pm.positions[c3 + 1], cz = pm.positions[c3 + 2];
+
+      const samples: Array<[number, number, number]> = [
+        [0.5 * (ax + bx), 0.5 * (ay + by), 0.5 * (az + bz)],
+        [0.5 * (bx + cx), 0.5 * (by + cy), 0.5 * (bz + cz)],
+        [0.5 * (cx + ax), 0.5 * (cy + ay), 0.5 * (cz + az)],
+        [(ax + bx + cx) / 3, (ay + by + cy) / 3, (az + bz + cz) / 3],
+      ];
+      for (const [sx, sy, sz] of samples) {
+        const dMm = minFormDistMm(sx, sy, sz);
+        if (dMm < panelMinMm) panelMinMm = dMm;
+        if (dMm < 0) triHit = true;
+      }
+      if (triHit) penTris += 1;
+    }
+
     totalPenetratingVertices += penVerts;
+    totalIntersectingTriangles += penTris;
     if (panelMinMm < minClearanceMm) minClearanceMm = panelMinMm;
     panels.push({
       panelName: pm.panelName,
       vertexCount: vCount,
-      triangleCount: Math.floor(pm.indices.length / 3),
+      triangleCount: tCount,
       penetratingVertexCount: penVerts,
-      intersectingTriangleCount: 0,
+      intersectingTriangleCount: penTris,
       minClearanceMm: Number((Number.isFinite(panelMinMm) ? panelMinMm : 0).toFixed(2)),
       maxClearanceMm: Number((Number.isFinite(panelMaxMm) ? panelMaxMm : 0).toFixed(2)),
       meanClearanceMm: Number((vCount > 0 ? sumMm / vCount : 0).toFixed(2)),
@@ -91,9 +125,9 @@ function auditSupportFormCollisions(
   const safeMin = Number.isFinite(minClearanceMm) ? minClearanceMm : 0;
   return {
     mannequinName: forms[0].name,
-    collisionFree: totalPenetratingVertices === 0,
+    collisionFree: totalPenetratingVertices === 0 && totalIntersectingTriangles === 0,
     totalPenetratingVertices,
-    totalIntersectingTriangles: 0,
+    totalIntersectingTriangles,
     minClearanceMm: Number(safeMin.toFixed(2)),
     panels,
   };

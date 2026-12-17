@@ -283,6 +283,26 @@ export function App() {
     void runtime.vfs.walk('/').then(setVfsFiles);
   }, [runtime]);
 
+  const startProSolve = useCallback(() => {
+    if (!runtime.physics) return;
+    setSimRunning(false);
+    setGrabMode(false);
+    setSolverMode('pro');
+    runtime.physics.setMode('pro');
+    const initSnap = runtime.physics.initializeFromScene({ mode: 'pro' });
+    if (initSnap) setPhysicsSnapshot(initSnap);
+    setProProgress({
+      frame: 0,
+      maxFrames: 140,
+      percent: 2,
+      phase: 'Initializing AVBD 3×3 Hessian solver…',
+      maxVelocityMs: 0,
+      seamMeanMm: initSnap?.seamGapSummary.meanGapMm ?? 0,
+      kineticEnergyJ: 0,
+    });
+    setProSolving(true);
+  }, [runtime]);
+
   const handleToggleSimRunning = useCallback(() => {
     if (!runtime.physics) return;
     if (solverMode === 'pro') {
@@ -290,20 +310,7 @@ export function App() {
         handleCancelProSolve();
         return;
       }
-      setSimRunning(false);
-      setGrabMode(false);
-      const initSnap = runtime.physics.initializeFromScene({ mode: 'pro' });
-      if (initSnap) setPhysicsSnapshot(initSnap);
-      setProProgress({
-        frame: 0,
-        maxFrames: 140,
-        percent: 2,
-        phase: 'Initializing AVBD 3×3 Hessian solver…',
-        maxVelocityMs: 0,
-        seamMeanMm: initSnap?.seamGapSummary.meanGapMm ?? 0,
-        kineticEnergyJ: 0,
-      });
-      setProSolving(true);
+      startProSolve();
       return;
     }
 
@@ -315,7 +322,7 @@ export function App() {
       }
       return next;
     });
-  }, [runtime, solverMode, proSolving, handleCancelProSolve]);
+  }, [runtime, solverMode, proSolving, handleCancelProSolve, startProSolve]);
 
   const handleResetSim = useCallback(() => {
     stopAndResetPhysics();
@@ -369,6 +376,10 @@ export function App() {
       setReplaceText(firstParam.trim());
     }
     await refreshAll('/src/project.lunar');
+    // Leather bags default to deterministic Pro equilibrium solving on switch
+    if (example.domain === 'leather') {
+      startProSolve();
+    }
   };
 
   const handleEditorChange = async (nextSource: string) => {

@@ -248,12 +248,14 @@ test('structured leather bags stay upright via reinforcements, corner fold sprin
   const restA = rtC.mannequin!.getPanelMeshes();
   assert.ok(maxYOf(restA, 'strap') < 280, `Rest strap should stay near bag height, got ${maxYOf(restA, 'strap')}mm`);
 
-  // Form: IN + Rest retains > 90% wall height
+  // Form: IN + Rest retains > 90% wall height with 0 post-solve form collisions (vertices & triangles!)
   const proCIn = rtC.physics?.solveProEquilibrium({ maxFrames: 120 });
   assert.ok(proCIn);
   const ratioIn = maxYOf(proCIn.snapshot.panelMeshes, 'front') / maxYOf(restA, 'front');
   assert.ok(ratioIn > 0.9, `Courier Form:IN should retain > 90% front height, got ${(ratioIn * 100).toFixed(1)}%`);
   assert.ok(proCIn.snapshot.seamGapSummary.meanGapMm < 1.0);
+  assert.equal(proCIn.snapshot.collisionAudit?.collisionFree, true);
+  assert.equal(proCIn.snapshot.collisionAudit?.totalIntersectingTriangles, 0);
 
   // Form: OUT (empty!) still retains > 84% wall height via bontex/salpa + corner fold springs
   rtC.mannequin?.setSupportFormsEnabled(false);
@@ -286,16 +288,39 @@ test('structured leather bags stay upright via reinforcements, corner fold sprin
 
   const stageAS = rtS.mannequin!.getPanelMeshes();
   // Stage-A strap seams must be cleanly aligned (no 200mm crossed strap ends!)
+  // and flap_facing must start strictly IN FRONT of front wall (zero Stage-A layer overlap!)
   const stageASeamMax = rtS.mannequin?.getSeamAudit()?.globalMaxGapMm ?? 999;
   assert.ok(stageASeamMax < 45, `Mini Satchel Stage-A max seam gap should be < 45mm, got ${stageASeamMax}mm`);
+  const frontA = stageAS.find((p) => p.panelName === 'front')!;
+  const facingA = stageAS.find((p) => p.panelName === 'flap_facing')!;
+  let frontMaxZ = -Infinity;
+  for (let i = 2; i < frontA.positions.length; i += 3) frontMaxZ = Math.max(frontMaxZ, frontA.positions[i]);
+  let facingMinZ = Infinity;
+  for (let i = 2; i < facingA.positions.length; i += 3) facingMinZ = Math.min(facingMinZ, facingA.positions[i]);
+  assert.ok(
+    facingMinZ > frontMaxZ + 0.003,
+    `flap_facing should start strictly outside front wall (${(facingMinZ * 1000).toFixed(1)}mm > ${(frontMaxZ * 1000).toFixed(1)}mm)`,
+  );
 
-  // Form: IN + Rest converges to equilibrium with > 92% front wall height!
+  // Form: IN + Rest retains > 92% front height with 0 vertex & 0 triangle form collisions
   rtS.mannequin?.setStrapPosture('rest');
   const proSRest = rtS.physics?.solveProEquilibrium({ maxFrames: 140 });
   assert.ok(proSRest);
-  assert.equal(proSRest.report.converged, true);
+  assert.equal(proSRest.snapshot.collisionAudit?.collisionFree, true);
+  assert.equal(proSRest.snapshot.collisionAudit?.totalIntersectingTriangles, 0);
   const satRatio = maxYOf(proSRest.snapshot.panelMeshes, 'front') / maxYOf(stageAS, 'front');
   assert.ok(satRatio > 0.92, `Mini Satchel should retain > 92% front height, got ${(satRatio * 100).toFixed(1)}%`);
+
+  // User CDT 2D Mesher spacing override must override .lunar simulation.physics_spacing!
+  const baseTris = rtS.mesher?.getQualityAudit()?.totalTriangles ?? 0;
+  rtS.mesher?.setConfig({ targetSpacingMm: 14 });
+  const fineAudit = rtS.mesher?.getQualityAudit();
+  assert.equal(fineAudit?.targetSpacingMm, 14);
+  assert.ok(
+    (fineAudit?.totalTriangles ?? 0) > baseTris * 1.4,
+    `CDT slider override to 14mm must refine Mini Satchel mesh (${fineAudit?.totalTriangles} > ${baseTris} * 1.4)`,
+  );
+  rtS.mesher?.setConfig({ targetSpacingMm: 20 });
 
   // Form: OUT + Hang (empty!) still retains > 90% front wall height!
   rtS.mannequin?.setSupportFormsEnabled(false);

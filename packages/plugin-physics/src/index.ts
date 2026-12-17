@@ -7,6 +7,7 @@ import type {
 } from '@lunarstitch/core';
 import {
   auditMannequinCollisions,
+  auditSupportFormCollisions,
   computePanelStrainFields,
   type PanelStrainField,
   type SceneCollisionAudit,
@@ -472,9 +473,15 @@ export class PhysicsService extends Service {
 
     let collisionAudit: SceneCollisionAudit | null = this.lastSnapshot?.collisionAudit ?? null;
     if (computeFullCollisionAudit || telemetry.tick % 10 === 0) {
-      const mannequin = this.ctx.get('mannequin')?.getPrimaryMannequin() ?? null;
+      const mannequinSvc = this.ctx.get('mannequin');
+      const mannequin = mannequinSvc?.getPrimaryMannequin() ?? null;
       if (mannequin) {
         collisionAudit = auditMannequinCollisions(mannequin, panelMeshes);
+      } else if (mannequinSvc) {
+        const forms = mannequinSvc.getActiveSupportForms();
+        if (forms.length > 0 && mannequinSvc.getArrangementMode() === 'seam-graph-fold') {
+          collisionAudit = auditSupportFormCollisions(forms, panelMeshes);
+        }
       }
     }
 
@@ -535,7 +542,11 @@ export {
 export {
   buildFastMannequinCollider,
   buildFastSupportFormCollider,
+  closestPointOnTriangle3D,
   SpatialHashContact,
+  TriangleSpatialHash,
+  type ClosestTriPointOut,
   type ContactQueryResult as ColliderQueryResult,
   type FastCollider,
+  type VertexTriangleContact,
 } from './contact.ts';

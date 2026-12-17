@@ -538,9 +538,540 @@ export function applyCoulombFriction(
   pos[i3 + 2] -= tz * damping;
 }
 
+export interface ClosestTriPointOut {
+  qx: number;
+  qy: number;
+  qz: number;
+  w0: number;
+  w1: number;
+  w2: number;
+  distSq: number;
+}
+
 /**
- * Fast spatial-hash thickness-aware vertex-vertex repulsion preventing non-adjacent
- * panels or folded layers from interpenetrating.
+ * Exact, allocation-free closest point on triangle `(a, b, c)` to query point `p`
+ * with barycentric weights `(w0, w1, w2)` (Christer Ericson, RTCD Sec. 5.1.5).
+ */
+export function closestPointOnTriangle3D(
+  px: number,
+  py: number,
+  pz: number,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  out: ClosestTriPointOut,
+): void {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const abz = bz - az;
+  const acx = cx - ax;
+  const acy = cy - ay;
+  const acz = cz - az;
+  const apx = px - ax;
+  const apy = py - ay;
+  const apz = pz - az;
+
+  const d1 = abx * apx + aby * apy + abz * apz;
+  const d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) {
+    out.qx = ax;
+    out.qy = ay;
+    out.qz = az;
+    out.w0 = 1;
+    out.w1 = 0;
+    out.w2 = 0;
+    out.distSq = apx * apx + apy * apy + apz * apz;
+    return;
+  }
+
+  const bpx = px - bx;
+  const bpy = py - by;
+  const bpz = pz - bz;
+  const d3 = abx * bpx + aby * bpy + abz * bpz;
+  const d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) {
+    out.qx = bx;
+    out.qy = by;
+    out.qz = bz;
+    out.w0 = 0;
+    out.w1 = 1;
+    out.w2 = 0;
+    out.distSq = bpx * bpx + bpy * bpy + bpz * bpz;
+    return;
+  }
+
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / Math.max(1e-18, d1 - d3);
+    const qx = ax + v * abx;
+    const qy = ay + v * aby;
+    const qz = az + v * abz;
+    out.qx = qx;
+    out.qy = qy;
+    out.qz = qz;
+    out.w0 = 1 - v;
+    out.w1 = v;
+    out.w2 = 0;
+    out.distSq = (px - qx) ** 2 + (py - qy) ** 2 + (pz - qz) ** 2;
+    return;
+  }
+
+  const cpx = px - cx;
+  const cpy = py - cy;
+  const cpz = pz - cz;
+  const d5 = abx * cpx + aby * cpy + abz * cpz;
+  const d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) {
+    out.qx = cx;
+    out.qy = cy;
+    out.qz = cz;
+    out.w0 = 0;
+    out.w1 = 0;
+    out.w2 = 1;
+    out.distSq = cpx * cpx + cpy * cpy + cpz * cpz;
+    return;
+  }
+
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / Math.max(1e-18, d2 - d6);
+    const qx = ax + w * acx;
+    const qy = ay + w * acy;
+    const qz = az + w * acz;
+    out.qx = qx;
+    out.qy = qy;
+    out.qz = qz;
+    out.w0 = 1 - w;
+    out.w1 = 0;
+    out.w2 = w;
+    out.distSq = (px - qx) ** 2 + (py - qy) ** 2 + (pz - qz) ** 2;
+    return;
+  }
+
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const denom = d4 - d3 + (d5 - d6);
+    const w = (d4 - d3) / Math.max(1e-18, denom);
+    const qx = bx + w * (cx - bx);
+    const qy = by + w * (cy - by);
+    const qz = bz + w * (cz - bz);
+    out.qx = qx;
+    out.qy = qy;
+    out.qz = qz;
+    out.w0 = 0;
+    out.w1 = 1 - w;
+    out.w2 = w;
+    out.distSq = (px - qx) ** 2 + (py - qy) ** 2 + (pz - qz) ** 2;
+    return;
+  }
+
+  const denom = 1 / Math.max(1e-18, va + vb + vc);
+  const v = vb * denom;
+  const w = vc * denom;
+  const u = 1 - v - w;
+  const qx = ax + abx * v + acx * w;
+  const qy = ay + aby * v + acy * w;
+  const qz = az + abz * v + acz * w;
+  out.qx = qx;
+  out.qy = qy;
+  out.qz = qz;
+  out.w0 = u;
+  out.w1 = v;
+  out.w2 = w;
+  out.distSq = (px - qx) ** 2 + (py - qy) ** 2 + (pz - qz) ** 2;
+}
+
+export interface VertexTriangleContact {
+  v: number;
+  a: number;
+  b: number;
+  c: number;
+  w0: number;
+  w1: number;
+  w2: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  minDist: number;
+  kVt: number;
+  sepPrev: number;
+}
+
+/**
+ * Spatial-hash broad-phase + exact Vertex-Triangle (Point-Triangle) thickness
+ * contact detector with `prevPos` side-memory anti-tunneling.
+ *
+ * Eliminates the blind spot of vertex-vertex ball repulsion where a vertex from
+ * panel A punches straight through the interior of a 20–40 mm triangle on panel B!
+ */
+export class TriangleSpatialHash {
+  private readonly invCell: number;
+  private readonly buckets = new Map<number, number[]>();
+  private readonly bucketPool: number[][] = [];
+  private visitedStamp = new Int32Array(0);
+  private curStamp = 0;
+  private readonly cpOut: ClosestTriPointOut = {
+    qx: 0,
+    qy: 0,
+    qz: 0,
+    w0: 0,
+    w1: 0,
+    w2: 0,
+    distSq: 0,
+  };
+
+  constructor(cellSizeM = 0.025) {
+    this.invCell = 1 / cellSizeM;
+  }
+
+  private hash(cx: number, cy: number, cz: number): number {
+    return ((cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791)) | 0;
+  }
+
+  private resetBuckets(): void {
+    for (const arr of this.buckets.values()) {
+      arr.length = 0;
+      this.bucketPool.push(arr);
+    }
+    this.buckets.clear();
+  }
+
+  build(
+    pos: Float64Array,
+    triV0: Int32Array,
+    triV1: Int32Array,
+    triV2: Int32Array,
+    triCount: number,
+    padM: number,
+  ): void {
+    this.resetBuckets();
+    if (this.visitedStamp.length < triCount) {
+      this.visitedStamp = new Int32Array(triCount);
+      this.curStamp = 0;
+    }
+    const inv = this.invCell;
+    const maxSpan = 6;
+
+    for (let t = 0; t < triCount; t += 1) {
+      const i0 = triV0[t] * 3;
+      const i1 = triV1[t] * 3;
+      const i2 = triV2[t] * 3;
+      const minX = Math.min(pos[i0], pos[i1], pos[i2]) - padM;
+      const maxX = Math.max(pos[i0], pos[i1], pos[i2]) + padM;
+      const minY = Math.min(pos[i0 + 1], pos[i1 + 1], pos[i2 + 1]) - padM;
+      const maxY = Math.max(pos[i0 + 1], pos[i1 + 1], pos[i2 + 1]) + padM;
+      const minZ = Math.min(pos[i0 + 2], pos[i1 + 2], pos[i2 + 2]) - padM;
+      const maxZ = Math.max(pos[i0 + 2], pos[i1 + 2], pos[i2 + 2]) + padM;
+
+      const cx0 = Math.floor(minX * inv);
+      const cx1 = Math.min(cx0 + maxSpan, Math.floor(maxX * inv));
+      const cy0 = Math.floor(minY * inv);
+      const cy1 = Math.min(cy0 + maxSpan, Math.floor(maxY * inv));
+      const cz0 = Math.floor(minZ * inv);
+      const cz1 = Math.min(cz0 + maxSpan, Math.floor(maxZ * inv));
+
+      for (let cz = cz0; cz <= cz1; cz += 1) {
+        for (let cy = cy0; cy <= cy1; cy += 1) {
+          for (let cx = cx0; cx <= cx1; cx += 1) {
+            const key = this.hash(cx, cy, cz);
+            let list = this.buckets.get(key);
+            if (!list) {
+              list = this.bucketPool.length > 0 ? this.bucketPool.pop()! : [];
+              this.buckets.set(key, list);
+            }
+            list.push(t);
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Detects active Vertex-Triangle thickness barriers into `out` (reusing array entries),
+   * keeping up to 2 closest triangles per vertex for smooth, well-conditioned AVBD solves.
+   */
+  detectContacts(params: {
+    pos: Float64Array;
+    prevPos: Float64Array;
+    invMass: Float64Array;
+    panelIdOfVertex: Int32Array;
+    thicknessOfVertex: Float32Array;
+    contactStiffOfVertex: Float64Array;
+    isSeamVertex: Uint8Array;
+    seamConnectedPanels: Set<number>;
+    pinnedVertices: Map<number, [number, number, number]>;
+    triV0: Int32Array;
+    triV1: Int32Array;
+    triV2: Int32Array;
+    triPanel: Int32Array;
+    triThickness: Float32Array;
+    triHasSeamVert: Uint8Array;
+    triCount: number;
+    vertexCount: number;
+    samePanelNbrOff: Int32Array;
+    samePanelNbrIdx: Int32Array;
+    out: VertexTriangleContact[];
+  }): number {
+    const {
+      pos,
+      prevPos,
+      invMass,
+      panelIdOfVertex,
+      thicknessOfVertex,
+      contactStiffOfVertex,
+      isSeamVertex,
+      seamConnectedPanels,
+      pinnedVertices,
+      triV0,
+      triV1,
+      triV2,
+      triPanel,
+      triThickness,
+      triHasSeamVert,
+      triCount,
+      vertexCount,
+      samePanelNbrOff,
+      samePanelNbrIdx,
+      out,
+    } = params;
+
+    const captureExtraM = 0.004; // 4mm broad capture band beyond thickness margin
+    const maxPadM = 0.009;
+    this.build(pos, triV0, triV1, triV2, triCount, maxPadM);
+
+    const inv = this.invCell;
+    const cp = this.cpOut;
+    let count = 0;
+
+    const isAdjacentOnSamePanel = (v: number, u: number): boolean => {
+      const start = samePanelNbrOff[v];
+      const end = samePanelNbrOff[v + 1];
+      for (let p = start; p < end; p += 1) {
+        if (samePanelNbrIdx[p] === u) return true;
+      }
+      return false;
+    };
+
+    const writeContact = (
+      v: number,
+      a: number,
+      b: number,
+      c: number,
+      w0: number,
+      w1: number,
+      w2: number,
+      nx: number,
+      ny: number,
+      nz: number,
+      minDist: number,
+      kVt: number,
+      sepPrev: number,
+    ): void => {
+      if (count < out.length) {
+        const entry = out[count];
+        entry.v = v;
+        entry.a = a;
+        entry.b = b;
+        entry.c = c;
+        entry.w0 = w0;
+        entry.w1 = w1;
+        entry.w2 = w2;
+        entry.nx = nx;
+        entry.ny = ny;
+        entry.nz = nz;
+        entry.minDist = minDist;
+        entry.kVt = kVt;
+        entry.sepPrev = sepPrev;
+      } else {
+        out.push({ v, a, b, c, w0, w1, w2, nx, ny, nz, minDist, kVt, sepPrev });
+      }
+      count += 1;
+    };
+
+    for (let v = 0; v < vertexCount; v += 1) {
+      if (invMass[v] === 0 || pinnedVertices.has(v)) continue;
+      const v3 = v * 3;
+      const vx = pos[v3];
+      const vy = pos[v3 + 1];
+      const vz = pos[v3 + 2];
+      const list = this.buckets.get(this.hash(Math.floor(vx * inv), Math.floor(vy * inv), Math.floor(vz * inv)));
+      if (!list || list.length === 0) continue;
+
+      this.curStamp += 1;
+      if (this.curStamp >= 0x7ffffff0) {
+        this.visitedStamp.fill(0);
+        this.curStamp = 1;
+      }
+      const stamp = this.curStamp;
+
+      const pV = panelIdOfVertex[v];
+      const tV = thicknessOfVertex[v];
+      const seamV = isSeamVertex[v] === 1;
+
+      // Track best 1-2 closest active triangles for vertex `v` (ranked strictly by Euclidean distance!)
+      let best0Dist = Number.POSITIVE_INFINITY;
+      let best0Sep = 0;
+      let best0Tri = -1;
+      let b0w0 = 0, b0w1 = 0, b0w2 = 0, b0nx = 0, b0ny = 1, b0nz = 0, b0minD = 0;
+
+      let best1Dist = Number.POSITIVE_INFINITY;
+      let best1Sep = 0;
+      let best1Tri = -1;
+      let b1w0 = 0, b1w1 = 0, b1w2 = 0, b1nx = 0, b1ny = 1, b1nz = 0, b1minD = 0;
+
+      for (let k = 0; k < list.length; k += 1) {
+        const t = list[k];
+        if (this.visitedStamp[t] === stamp) continue;
+        this.visitedStamp[t] = stamp;
+
+        const a = triV0[t];
+        const b = triV1[t];
+        const c = triV2[t];
+        if (v === a || v === b || v === c) continue;
+
+        const pT = triPanel[t];
+        if (pV === pT) continue; // Focus V-T barriers on inter-panel layer separation (zero same-panel fold artifacts!)
+
+        let minDist: number;
+        const pairKey = pV < pT ? pV * 1024 + pT : pT * 1024 + pV;
+        const seamJoined = seamConnectedPanels.has(pairKey);
+        if (seamJoined) {
+          // Never fight seam zippers right along a stitched boundary, AND keep minDist strictly
+          // below lap targetGapM = 0.55*(tA+tB) so stacked layers prevent crossing without tug-of-war!
+          if (seamV || triHasSeamVert[t] === 1) continue;
+          minDist = (tV + triThickness[t]) * 0.42;
+        } else {
+          // Non-connected panels (e.g., flap vs front, strap vs body, inner pocket vs exterior wall):
+          // include extra margin to keep Viewport3D's -t/2 suede back-shell cleanly separated too!
+          minDist = (tV + triThickness[t]) * 0.5 + 0.0018;
+        }
+
+        const captureD = minDist + captureExtraM;
+        const a3 = a * 3;
+        const b3 = b * 3;
+        const c3 = c * 3;
+
+        // Fast AABB reject before exact closest-point computation
+        const ax = pos[a3], ay = pos[a3 + 1], az = pos[a3 + 2];
+        const bx = pos[b3], by = pos[b3 + 1], bz = pos[b3 + 2];
+        const cx = pos[c3], cy = pos[c3 + 1], cz = pos[c3 + 2];
+        if (
+          vx < Math.min(ax, bx, cx) - captureD ||
+          vx > Math.max(ax, bx, cx) + captureD ||
+          vy < Math.min(ay, by, cy) - captureD ||
+          vy > Math.max(ay, by, cy) + captureD ||
+          vz < Math.min(az, bz, cz) - captureD ||
+          vz > Math.max(az, bz, cz) + captureD
+        ) {
+          continue;
+        }
+
+        closestPointOnTriangle3D(vx, vy, vz, ax, ay, az, bx, by, bz, cx, cy, cz, cp);
+        if (cp.distSq >= captureD * captureD) continue;
+
+        // Triangle geometric normal (unit)
+        const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+        const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+        let tnx = e1y * e2z - e1z * e2y;
+        let tny = e1z * e2x - e1x * e2z;
+        let tnz = e1x * e2y - e1y * e2x;
+        const nLen = Math.hypot(tnx, tny, tnz);
+        if (nLen < 1e-10) continue;
+        tnx /= nLen;
+        tny /= nLen;
+        tnz /= nLen;
+
+        // Side-memory orientation from start-of-substep `prevPos`:
+        // prevents tunneling by always pushing `v` back to the side it approached from!
+        const prevQx = cp.w0 * prevPos[a3] + cp.w1 * prevPos[b3] + cp.w2 * prevPos[c3];
+        const prevQy = cp.w0 * prevPos[a3 + 1] + cp.w1 * prevPos[b3 + 1] + cp.w2 * prevPos[c3 + 1];
+        const prevQz = cp.w0 * prevPos[a3 + 2] + cp.w1 * prevPos[b3 + 2] + cp.w2 * prevPos[c3 + 2];
+        const prevDot =
+          (prevPos[v3] - prevQx) * tnx +
+          (prevPos[v3 + 1] - prevQy) * tny +
+          (prevPos[v3 + 2] - prevQz) * tnz;
+
+        const dx = vx - cp.qx;
+        const dy = vy - cp.qy;
+        const dz = vz - cp.qz;
+        const dist = Math.sqrt(cp.distSq);
+
+        let nx: number;
+        let ny: number;
+        let nz: number;
+        const onInterior = cp.w0 > 0.02 && cp.w1 > 0.02 && cp.w2 > 0.02;
+        if (onInterior && Math.abs(prevDot) > 1e-5) {
+          // Projecting cleanly onto the triangle interior: orient exact face normal using prevPos side memory
+          const sign = prevDot >= 0 ? 1 : -1;
+          nx = sign * tnx;
+          ny = sign * tny;
+          nz = sign * tnz;
+        } else if (dist > 1e-6) {
+          // Near triangle edge/corner: smooth radial unit vector (zero sign-flipping across adjacent triangles!)
+          nx = dx / dist;
+          ny = dy / dist;
+          nz = dz / dist;
+        } else {
+          nx = tnx;
+          ny = tny;
+          nz = tnz;
+        }
+
+        const sepCur = dx * nx + dy * ny + dz * nz;
+        if (dist < best0Dist) {
+          if (best0Tri >= 0 && triPanel[t] !== triPanel[best0Tri]) {
+            best1Dist = best0Dist;
+            best1Sep = best0Sep;
+            best1Tri = best0Tri;
+            b1w0 = b0w0; b1w1 = b0w1; b1w2 = b0w2;
+            b1nx = b0nx; b1ny = b0ny; b1nz = b0nz;
+            b1minD = b0minD;
+          }
+          best0Dist = dist;
+          best0Sep = sepCur;
+          best0Tri = t;
+          b0w0 = cp.w0; b0w1 = cp.w1; b0w2 = cp.w2;
+          b0nx = nx; b0ny = ny; b0nz = nz;
+          b0minD = minDist;
+        } else if (dist < best1Dist && triPanel[t] !== triPanel[best0Tri]) {
+          best1Dist = dist;
+          best1Sep = sepCur;
+          best1Tri = t;
+          b1w0 = cp.w0; b1w1 = cp.w1; b1w2 = cp.w2;
+          b1nx = nx; b1ny = ny; b1nz = nz;
+          b1minD = minDist;
+        }
+      }
+
+      if (best0Tri >= 0) {
+        const a = triV0[best0Tri];
+        const b = triV1[best0Tri];
+        const c = triV2[best0Tri];
+        const kVt = Math.min(2200, 0.35 * 0.5 * (contactStiffOfVertex[v] + contactStiffOfVertex[a]));
+        writeContact(v, a, b, c, b0w0, b0w1, b0w2, b0nx, b0ny, b0nz, b0minD, kVt, best0Sep);
+      }
+      if (best1Tri >= 0) {
+        const a = triV0[best1Tri];
+        const b = triV1[best1Tri];
+        const c = triV2[best1Tri];
+        const kVt = Math.min(2200, 0.35 * 0.5 * (contactStiffOfVertex[v] + contactStiffOfVertex[a]));
+        writeContact(v, a, b, c, b1w0, b1w1, b1w2, b1nx, b1ny, b1nz, b1minD, kVt, best1Sep);
+      }
+    }
+
+    return count;
+  }
+}
+
+/**
+ * Legacy fast spatial-hash thickness-aware vertex-vertex repulsion (kept exported
+ * for backward compatibility; AVBD now uses `TriangleSpatialHash` V-T barriers).
  */
 export class SpatialHashContact {
   private readonly cellSize: number;

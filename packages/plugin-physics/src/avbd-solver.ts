@@ -3,9 +3,10 @@ import type { CompiledMannequin } from '@lunarstitch/plugin-mannequin';
 import {
   buildFastMannequinCollider,
   buildFastSupportFormCollider,
-  SpatialHashContact,
+  TriangleSpatialHash,
   type ColliderQueryResult,
   type FastCollider,
+  type VertexTriangleContact,
 } from './contact.ts';
 
 export type SolverMode = 'interactive' | 'pro';
@@ -153,6 +154,20 @@ interface SeamFoldSpring {
   cPrev: number;
 }
 
+interface RigidFaceContact {
+  v0: number;
+  v1: number;
+  v2: number; // -1 for edge midpoint
+  w0: number;
+  w1: number;
+  w2: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  offset: number;
+  kc: number;
+}
+
 interface ActiveGrab {
   vertexIndex: number;
   target: [number, number, number];
@@ -259,6 +274,7 @@ export class UnifiedAvbdThinShellSolver {
   // Per-substep linearized convex contact half-spaces (SIGGRAPH 2024 VBD Sec 3.5):
   // detected ONCE per substep so all inner VBD iterations minimize an exact convex quadratic!
   private readonly contactActive: Uint8Array;
+  private readonly contactVertDist: Float32Array;
   private readonly contactPlaneNx: Float64Array;
   private readonly contactPlaneNy: Float64Array;
   private readonly contactPlaneNz: Float64Array;
@@ -294,9 +310,47 @@ export class UnifiedAvbdThinShellSolver {
   private vFoldSide!: Uint8Array; // 0 = vA, 1 = vB
 
   private readonly colliders: FastCollider[] = [];
-  private readonly spatialHash = new SpatialHashContact(0.015);
+  private readonly triSpatialHash = new TriangleSpatialHash(0.025);
   private readonly queryOut: ColliderQueryResult = { distanceM: 0, nx: 0, ny: 1, nz: 0 };
   private readonly dxScratch = new Float64Array(3);
+
+  // Precomputed welded triangle & unique edge tables for Vertex-Triangle self-contact
+  // and Edge-Midpoint / Triangle-Centroid rigid SDF contact (zero allocations per substep!)
+  private triV0!: Int32Array;
+  private triV1!: Int32Array;
+  private triV2!: Int32Array;
+  private triPanel!: Int32Array;
+  private triThickness!: Float32Array;
+  private triContactK!: Float64Array;
+  private triHasSeamVert!: Uint8Array;
+  private triCount = 0;
+
+  private edgeV0!: Int32Array;
+  private edgeV1!: Int32Array;
+  private edgeThickness!: Float32Array;
+  private edgeContactK!: Float64Array;
+  private edgeCount = 0;
+
+  private samePanelNbrOff!: Int32Array;
+  private samePanelNbrIdx!: Int32Array;
+
+  // Dynamic per-substep Vertex-Triangle self-contact pools & per-vertex linked list
+  private readonly vtContacts: VertexTriangleContact[] = [];
+  private activeVtCount = 0;
+  private vtHead!: Int32Array;
+  private vtNext = new Int32Array(0);
+  private vtRefIdx = new Int32Array(0);
+  private vtRefRole = new Uint8Array(0); // 0=v, 1=a, 2=b, 3=c
+  private vtRefCount = 0;
+
+  // Dynamic per-substep Edge-Midpoint & Triangle-Centroid rigid SDF contact pools
+  private readonly rigidFaceContacts: RigidFaceContact[] = [];
+  private activeRigidFaceCount = 0;
+  private rfHead!: Int32Array;
+  private rfNext = new Int32Array(0);
+  private rfRefIdx = new Int32Array(0);
+  private rfRefWeight = new Float64Array(0);
+  private rfRefCount = 0;
 
   private activeGrab: ActiveGrab | null = null;
   private readonly grabWeightByVertex = new Map<number, number>();
@@ -379,6 +433,7 @@ export class UnifiedAvbdThinShellSolver {
     this.contactStiffOfVertex = new Float64Array(this.vertexCount);
     this.isSeamVertex = new Uint8Array(this.vertexCount);
     this.contactActive = new Uint8Array(this.vertexCount);
+    this.contactVertDist = new Float32Array(this.vertexCount);
     this.contactPlaneNx = new Float64Array(this.vertexCount);
     this.contactPlaneNy = new Float64Array(this.vertexCount);
     this.contactPlaneNz = new Float64Array(this.vertexCount);
@@ -393,6 +448,7 @@ export class UnifiedAvbdThinShellSolver {
 
     this.compileConstraints();
     this.buildAdjacencyCsr();
+    this.buildContactTopology();
 
     // Ensure welded t=0 midpoints start strictly outside any curved collider (mannequin/form)
     if (hasWeld && (this.colliders.length > 0 || this.enableGroundPlane)) {
@@ -1121,12 +1177,152 @@ export class UnifiedAvbdThinShellSolver {
     }
   }
 
+  /**
+   * Precomputes welded triangle arrays, unique welded edges, and same-panel 1-ring
+   * neighbor CSR once at initialization so Vertex-Triangle self-contact and
+   * Edge/Centroid rigid SDF contacts run allocation-free every substep.
+   */
+  private buildContactTopology(): void {
+    const ir = this.solverIr;
+    const nV = this.vertexCount;
+    const rawTriCount = ir.totalTriangles;
+    const tv0: number[] = [];
+    const tv1: number[] = [];
+    const tv2: number[] = [];
+    const tPanel: number[] = [];
+    const tThick: number[] = [];
+    const tK: number[] = [];
+    const tSeam: number[] = [];
+
+    const edgeSet = new Map<number, [number, number]>();
+    const nbrSets: Array<Set<number>> = Array.from({ length: nV }, () => new Set<number>());
+
+    ir.panels.forEach((p, pIdx) => {
+      const tStart = p.triangleOffset;
+      const tEnd = tStart + p.triangleCount;
+      for (let t = tStart; t < tEnd; t += 1) {
+        const i0 = this.dofOfVertex[ir.triangles[t * 3]];
+        const i1 = this.dofOfVertex[ir.triangles[t * 3 + 1]];
+        const i2 = this.dofOfVertex[ir.triangles[t * 3 + 2]];
+        if (i0 === i1 || i1 === i2 || i2 === i0) continue;
+
+        tv0.push(i0);
+        tv1.push(i1);
+        tv2.push(i2);
+        tPanel.push(pIdx);
+        tThick.push(p.mechanics.thicknessM);
+        tK.push(
+          Math.max(
+            this.contactStiffOfVertex[i0],
+            this.contactStiffOfVertex[i1],
+            this.contactStiffOfVertex[i2],
+          ),
+        );
+        tSeam.push(this.isSeamVertex[i0] || this.isSeamVertex[i1] || this.isSeamVertex[i2] ? 1 : 0);
+
+        nbrSets[i0].add(i1);
+        nbrSets[i0].add(i2);
+        nbrSets[i1].add(i0);
+        nbrSets[i1].add(i2);
+        nbrSets[i2].add(i0);
+        nbrSets[i2].add(i1);
+
+        const addEdge = (u: number, v: number) => {
+          const lo = u < v ? u : v;
+          const hi = u < v ? v : u;
+          const key = lo * 1048576 + hi;
+          if (!edgeSet.has(key)) edgeSet.set(key, [lo, hi]);
+        };
+        addEdge(i0, i1);
+        addEdge(i1, i2);
+        addEdge(i2, i0);
+      }
+    });
+
+    this.triCount = tv0.length;
+    this.triV0 = Int32Array.from(tv0);
+    this.triV1 = Int32Array.from(tv1);
+    this.triV2 = Int32Array.from(tv2);
+    this.triPanel = Int32Array.from(tPanel);
+    this.triThickness = Float32Array.from(tThick);
+    this.triContactK = Float64Array.from(tK);
+    this.triHasSeamVert = Uint8Array.from(tSeam);
+
+    this.edgeCount = edgeSet.size;
+    this.edgeV0 = new Int32Array(this.edgeCount);
+    this.edgeV1 = new Int32Array(this.edgeCount);
+    this.edgeThickness = new Float32Array(this.edgeCount);
+    this.edgeContactK = new Float64Array(this.edgeCount);
+    let eIdx = 0;
+    for (const [u, v] of edgeSet.values()) {
+      this.edgeV0[eIdx] = u;
+      this.edgeV1[eIdx] = v;
+      this.edgeThickness[eIdx] = 0.5 * (this.thicknessOfVertex[u] + this.thicknessOfVertex[v]);
+      this.edgeContactK[eIdx] = 0.5 * (this.contactStiffOfVertex[u] + this.contactStiffOfVertex[v]);
+      eIdx += 1;
+    }
+
+    this.samePanelNbrOff = new Int32Array(nV + 1);
+    for (let i = 0; i < nV; i += 1) {
+      this.samePanelNbrOff[i + 1] = this.samePanelNbrOff[i] + nbrSets[i].size;
+    }
+    this.samePanelNbrIdx = new Int32Array(this.samePanelNbrOff[nV]);
+    let ptr = 0;
+    for (let i = 0; i < nV; i += 1) {
+      for (const nb of nbrSets[i]) {
+        this.samePanelNbrIdx[ptr++] = nb;
+      }
+    }
+
+    this.vtHead = new Int32Array(nV);
+    this.vtHead.fill(-1);
+    this.rfHead = new Int32Array(nV);
+    this.rfHead.fill(-1);
+    void rawTriCount;
+  }
+
+  private ensureVtRefCapacity(needed: number): void {
+    if (this.vtNext.length >= needed) return;
+    const cap = Math.max(needed, Math.max(1024, this.vtNext.length * 2));
+    const next = new Int32Array(cap);
+    const refIdx = new Int32Array(cap);
+    const refRole = new Uint8Array(cap);
+    if (this.vtRefCount > 0) {
+      next.set(this.vtNext.subarray(0, this.vtRefCount));
+      refIdx.set(this.vtRefIdx.subarray(0, this.vtRefCount));
+      refRole.set(this.vtRefRole.subarray(0, this.vtRefCount));
+    }
+    this.vtNext = next;
+    this.vtRefIdx = refIdx;
+    this.vtRefRole = refRole;
+  }
+
+  private ensureRfRefCapacity(needed: number): void {
+    if (this.rfNext.length >= needed) return;
+    const cap = Math.max(needed, Math.max(1024, this.rfNext.length * 2));
+    const next = new Int32Array(cap);
+    const refIdx = new Int32Array(cap);
+    const refWeight = new Float64Array(cap);
+    if (this.rfRefCount > 0) {
+      next.set(this.rfNext.subarray(0, this.rfRefCount));
+      refIdx.set(this.rfRefIdx.subarray(0, this.rfRefCount));
+      refWeight.set(this.rfRefWeight.subarray(0, this.rfRefCount));
+    }
+    this.rfNext = next;
+    this.rfRefIdx = refIdx;
+    this.rfRefWeight = refWeight;
+  }
+
   reset(): void {
     this.pos.set(this.restPos3d);
     this.prevPos.set(this.restPos3d);
     this.inertiaTarget.set(this.restPos3d);
     this.vel.fill(0);
     this.contactActive.fill(0);
+    this.activeVtCount = 0;
+    this.activeRigidFaceCount = 0;
+    this.vtHead.fill(-1);
+    this.rfHead.fill(-1);
     for (const dp of this.dartPairs) {
       dp.mu = dp.baseMu;
       dp.lx = 0;
@@ -1229,6 +1425,14 @@ export class UnifiedAvbdThinShellSolver {
     return this.pinnedVertices.size;
   }
 
+  getActiveVtContactCount(): number {
+    return this.activeVtCount;
+  }
+
+  getActiveRigidFaceContactCount(): number {
+    return this.activeRigidFaceCount;
+  }
+
   /**
    * Snapshots start-of-substep membrane strains & hinge dihedral angles for
    * rigid-motion-invariant Rayleigh strain-rate damping.
@@ -1273,53 +1477,247 @@ export class UnifiedAvbdThinShellSolver {
   }
 
   /**
-   * Detects active rigid contact half-spaces ONCE per substep (SIGGRAPH 2024 VBD Sec 3.5):
-   * Any vertex within `margin + 12mm` of a rigid collider receives a fixed convex plane
-   * `(n, offset)` so every inner VBD iteration minimizes an exact C1 convex quadratic with
-   * zero normal-discontinuity chatter and 6-12x fewer SDF queries!
+   * Detects active rigid contact half-spaces (vertices + edge midpoints + triangle centroids)
+   * AND active Vertex-Triangle inter-panel/self-contact thickness barriers ONCE per substep
+   * (SIGGRAPH 2024 VBD Sec 3.5) so all inner VBD iterations minimize an exact C1 convex quadratic!
    */
   private detectSubstepContacts(): void {
     const nVerts = this.vertexCount;
     this.contactActive.fill(0);
-    if (this.colliders.length === 0) return;
+    this.activeRigidFaceCount = 0;
+    this.rfHead.fill(-1);
+    this.rfRefCount = 0;
+    this.activeVtCount = 0;
+    this.vtHead.fill(-1);
+    this.vtRefCount = 0;
+
     const pos = this.pos;
     const out = this.queryOut;
     const detectBand = 0.014; // 14mm broad capture band around margin
 
-    for (let i = 0; i < nVerts; i += 1) {
-      if (this.invMass[i] === 0 || this.pinnedVertices.has(i)) continue;
-      const i3 = i * 3;
-      const px = pos[i3];
-      const py = pos[i3 + 1];
-      const pz = pos[i3 + 2];
-      const margin = this.thicknessOfVertex[i] * 0.5 + 0.0036;
+    if (this.colliders.length > 0) {
+      this.contactVertDist.fill(1.0);
+      // 1a. Per-vertex rigid collider half-spaces
+      for (let i = 0; i < nVerts; i += 1) {
+        if (this.invMass[i] === 0 || this.pinnedVertices.has(i)) continue;
+        const i3 = i * 3;
+        const px = pos[i3];
+        const py = pos[i3 + 1];
+        const pz = pos[i3 + 2];
+        const margin = this.thicknessOfVertex[i] * 0.5 + 0.0036;
 
-      let bestDist = margin + detectBand;
-      let hit = false;
-      let bNx = 0;
-      let bNy = 1;
-      let bNz = 0;
-      for (let c = 0; c < this.colliders.length; c += 1) {
-        if (!this.colliders[c].query(px, py, pz, out)) continue;
-        if (out.distanceM < bestDist) {
-          bestDist = out.distanceM;
-          bNx = out.nx;
-          bNy = out.ny;
-          bNz = out.nz;
-          hit = true;
+        let bestDist = margin + detectBand;
+        let hit = false;
+        let bNx = 0;
+        let bNy = 1;
+        let bNz = 0;
+        for (let c = 0; c < this.colliders.length; c += 1) {
+          if (!this.colliders[c].query(px, py, pz, out)) continue;
+          if (out.distanceM < bestDist) {
+            bestDist = out.distanceM;
+            bNx = out.nx;
+            bNy = out.ny;
+            bNz = out.nz;
+            hit = true;
+          }
+        }
+        if (hit) {
+          this.contactVertDist[i] = bestDist;
+          // Curvature-aware ridge margin: smoothly lifts upward-sloping curved ridges
+          // (e.g., shoulder cap where ny > 0.15) so CDT triangle chords clear convex ridges cleanly,
+          // while keeping vertical waist/bust clearance razor-tight!
+          const ridgeBoost = bNy > 0.06 ? (bNy - 0.06) * 0.0098 : 0;
+          const effMargin = margin + ridgeBoost;
+          this.contactActive[i] = 1;
+          this.contactPlaneNx[i] = bNx;
+          this.contactPlaneNy[i] = bNy;
+          this.contactPlaneNz[i] = bNz;
+          this.contactPlaneOffset[i] = bNx * px + bNy * py + bNz * pz - bestDist + effMargin;
         }
       }
-      if (hit) {
-        // Curvature-aware ridge margin: smoothly lifts upward-sloping curved ridges
-        // (e.g., shoulder cap where ny > 0.15) so 20mm CDT triangle chords clear the convex ridge cleanly,
-        // while keeping vertical waist/bust clearance razor-tight!
-        const ridgeBoost = bNy > 0.06 ? (bNy - 0.06) * 0.0098 : 0;
-        const effMargin = margin + ridgeBoost;
-        this.contactActive[i] = 1;
-        this.contactPlaneNx[i] = bNx;
-        this.contactPlaneNy[i] = bNy;
-        this.contactPlaneNz[i] = bNz;
-        this.contactPlaneOffset[i] = bNx * px + bNy * py + bNz * pz - bestDist + effMargin;
+
+      const pushRigidFace = (
+        v0: number,
+        v1: number,
+        v2: number,
+        w0: number,
+        w1: number,
+        w2: number,
+        nx: number,
+        ny: number,
+        nz: number,
+        offset: number,
+        kc: number,
+      ): void => {
+        const idx = this.activeRigidFaceCount++;
+        if (idx < this.rigidFaceContacts.length) {
+          const entry = this.rigidFaceContacts[idx];
+          entry.v0 = v0;
+          entry.v1 = v1;
+          entry.v2 = v2;
+          entry.w0 = w0;
+          entry.w1 = w1;
+          entry.w2 = w2;
+          entry.nx = nx;
+          entry.ny = ny;
+          entry.nz = nz;
+          entry.offset = offset;
+          entry.kc = kc;
+        } else {
+          this.rigidFaceContacts.push({ v0, v1, v2, w0, w1, w2, nx, ny, nz, offset, kc });
+        }
+        const slots = v2 >= 0 ? 3 : 2;
+        this.ensureRfRefCapacity(this.rfRefCount + slots);
+        const link = (v: number, w: number) => {
+          const r = this.rfRefCount++;
+          this.rfRefIdx[r] = idx;
+          this.rfRefWeight[r] = w;
+          this.rfNext[r] = this.rfHead[v];
+          this.rfHead[v] = r;
+        };
+        link(v0, w0);
+        link(v1, w1);
+        if (v2 >= 0) link(v2, w2);
+      };
+
+      const faceDetectBand = 0.0016; // Only catch genuine chord-slicing (< ~3.2mm), zero chatter on smooth regions!
+      const vertCloseGate = 0.011;
+
+      // 1b. Unique edge-midpoint rigid SDF contacts (only on edges very close to a collider)
+      for (let e = 0; e < this.edgeCount; e += 1) {
+        const a = this.edgeV0[e];
+        const b = this.edgeV1[e];
+        if (this.contactVertDist[a] > vertCloseGate && this.contactVertDist[b] > vertCloseGate) {
+          continue;
+        }
+        if (this.pinnedVertices.has(a) && this.pinnedVertices.has(b)) continue;
+        const a3 = a * 3;
+        const b3 = b * 3;
+        const mx = 0.5 * (pos[a3] + pos[b3]);
+        const my = 0.5 * (pos[a3 + 1] + pos[b3 + 1]);
+        const mz = 0.5 * (pos[a3 + 2] + pos[b3 + 2]);
+        const effMargin = this.edgeThickness[e] * 0.5 + 0.0014;
+
+        let bestDist = effMargin + faceDetectBand;
+        let hit = false;
+        let bNx = 0, bNy = 1, bNz = 0;
+        for (let c = 0; c < this.colliders.length; c += 1) {
+          if (!this.colliders[c].query(mx, my, mz, out)) continue;
+          if (out.distanceM < bestDist) {
+            bestDist = out.distanceM;
+            bNx = out.nx;
+            bNy = out.ny;
+            bNz = out.nz;
+            hit = true;
+          }
+        }
+        if (hit) {
+          pushRigidFace(
+            a,
+            b,
+            -1,
+            0.5,
+            0.5,
+            0,
+            bNx,
+            bNy,
+            bNz,
+            bNx * mx + bNy * my + bNz * mz - bestDist + effMargin,
+            this.edgeContactK[e] * 0.5,
+          );
+        }
+      }
+
+      // 1c. Triangle-centroid rigid SDF contacts (only on triangles very close to a collider)
+      for (let t = 0; t < this.triCount; t += 1) {
+        const i0 = this.triV0[t];
+        const i1 = this.triV1[t];
+        const i2 = this.triV2[t];
+        if (
+          this.contactVertDist[i0] > vertCloseGate &&
+          this.contactVertDist[i1] > vertCloseGate &&
+          this.contactVertDist[i2] > vertCloseGate
+        ) {
+          continue;
+        }
+        const a3 = i0 * 3;
+        const b3 = i1 * 3;
+        const c3 = i2 * 3;
+        const cx = (pos[a3] + pos[b3] + pos[c3]) / 3;
+        const cy = (pos[a3 + 1] + pos[b3 + 1] + pos[c3 + 1]) / 3;
+        const cz = (pos[a3 + 2] + pos[b3 + 2] + pos[c3 + 2]) / 3;
+        const effMargin = this.triThickness[t] * 0.5 + 0.0014;
+
+        let bestDist = effMargin + faceDetectBand;
+        let hit = false;
+        let bNx = 0, bNy = 1, bNz = 0;
+        for (let c = 0; c < this.colliders.length; c += 1) {
+          if (!this.colliders[c].query(cx, cy, cz, out)) continue;
+          if (out.distanceM < bestDist) {
+            bestDist = out.distanceM;
+            bNx = out.nx;
+            bNy = out.ny;
+            bNz = out.nz;
+            hit = true;
+          }
+        }
+        if (hit) {
+          pushRigidFace(
+            i0,
+            i1,
+            i2,
+            1 / 3,
+            1 / 3,
+            1 / 3,
+            bNx,
+            bNy,
+            bNz,
+            bNx * cx + bNy * cy + bNz * cz - bestDist + effMargin,
+            this.triContactK[t] * 0.5,
+          );
+        }
+      }
+    }
+
+    // 2. Coupled Vertex-Triangle inter-panel & self-contact thickness barriers
+    if (this.enableSelfContact && this.triCount > 0) {
+      this.activeVtCount = this.triSpatialHash.detectContacts({
+        pos,
+        prevPos: this.prevPos,
+        invMass: this.invMass,
+        panelIdOfVertex: this.panelIdOfVertex,
+        thicknessOfVertex: this.thicknessOfVertex,
+        contactStiffOfVertex: this.contactStiffOfVertex,
+        isSeamVertex: this.isSeamVertex,
+        seamConnectedPanels: this.seamConnectedPanels,
+        pinnedVertices: this.pinnedVertices,
+        triV0: this.triV0,
+        triV1: this.triV1,
+        triV2: this.triV2,
+        triPanel: this.triPanel,
+        triThickness: this.triThickness,
+        triHasSeamVert: this.triHasSeamVert,
+        triCount: this.triCount,
+        vertexCount: nVerts,
+        samePanelNbrOff: this.samePanelNbrOff,
+        samePanelNbrIdx: this.samePanelNbrIdx,
+        out: this.vtContacts,
+      });
+
+      this.ensureVtRefCapacity(this.activeVtCount * 4);
+      const linkVt = (v: number, cIdx: number, role: number) => {
+        const r = this.vtRefCount++;
+        this.vtRefIdx[r] = cIdx;
+        this.vtRefRole[r] = role;
+        this.vtNext[r] = this.vtHead[v];
+        this.vtHead[v] = r;
+      };
+      for (let k = 0; k < this.activeVtCount; k += 1) {
+        const c = this.vtContacts[k];
+        linkVt(c.v, k, 0);
+        if (c.w0 > 1e-4) linkVt(c.a, k, 1);
+        if (c.w1 > 1e-4) linkVt(c.b, k, 2);
+        if (c.w2 > 1e-4) linkVt(c.c, k, 3);
       }
     }
   }
@@ -1743,6 +2141,78 @@ export class UnifiedAvbdThinShellSolver {
       }
     }
 
+    // 6b. Incident Edge-Midpoint & Triangle-Centroid Rigid SDF Contacts (zero chord slicing!)
+    for (let ptr = this.rfHead[vi]; ptr >= 0; ptr = this.rfNext[ptr]) {
+      const rc = this.rigidFaceContacts[this.rfRefIdx[ptr]];
+      const w = this.rfRefWeight[ptr];
+      const a3 = rc.v0 * 3;
+      const b3 = rc.v1 * 3;
+      let cx = rc.w0 * pos[a3] + rc.w1 * pos[b3];
+      let cy = rc.w0 * pos[a3 + 1] + rc.w1 * pos[b3 + 1];
+      let cz = rc.w0 * pos[a3 + 2] + rc.w1 * pos[b3 + 2];
+      if (rc.v2 >= 0) {
+        const c3 = rc.v2 * 3;
+        cx += rc.w2 * pos[c3];
+        cy += rc.w2 * pos[c3 + 1];
+        cz += rc.w2 * pos[c3 + 2];
+      }
+      const phi = rc.offset - (rc.nx * cx + rc.ny * cy + rc.nz * cz);
+      if (phi > 0) {
+        inContact = true;
+        const wFn = w * rc.kc * phi;
+        gx -= wFn * rc.nx;
+        gy -= wFn * rc.ny;
+        gz -= wFn * rc.nz;
+        const w2Kc = w * w * rc.kc;
+        h00 += w2Kc * rc.nx * rc.nx;
+        h01 += w2Kc * rc.nx * rc.ny;
+        h02 += w2Kc * rc.nx * rc.nz;
+        h11 += w2Kc * rc.ny * rc.ny;
+        h12 += w2Kc * rc.ny * rc.nz;
+        h22 += w2Kc * rc.nz * rc.nz;
+      }
+    }
+
+    // 6c. Incident Coupled Vertex-Triangle Inter-Panel / Self-Contact Thickness Barriers
+    // Exact Newton's 3rd Law action-reaction + normal Rayleigh damping inside the 3x3 Cholesky block!
+    const vtRamp = 0.25 + 0.75 * stitchProgress;
+    const betaVt = 0.0045 * this.dampingScale;
+    for (let ptr = this.vtHead[vi]; ptr >= 0; ptr = this.vtNext[ptr]) {
+      const vc = this.vtContacts[this.vtRefIdx[ptr]];
+      const role = this.vtRefRole[ptr];
+      const vPos3 = vc.v * 3;
+      const a3 = vc.a * 3;
+      const b3 = vc.b * 3;
+      const c3 = vc.c * 3;
+      const qx = vc.w0 * pos[a3] + vc.w1 * pos[b3] + vc.w2 * pos[c3];
+      const qy = vc.w0 * pos[a3 + 1] + vc.w1 * pos[b3 + 1] + vc.w2 * pos[c3 + 1];
+      const qz = vc.w0 * pos[a3 + 2] + vc.w1 * pos[b3 + 2] + vc.w2 * pos[c3 + 2];
+      const sep = vc.nx * (pos[vPos3] - qx) + vc.ny * (pos[vPos3 + 1] - qy) + vc.nz * (pos[vPos3 + 2] - qz);
+      const phi = vc.minDist - sep;
+      if (phi > 0) {
+        inContact = true;
+        // Signed weight: -1 on vertex `v` (pushes along +n), +w_r on triangle corners (pushes along -n)
+        const sW = role === 0 ? -1 : role === 1 ? vc.w0 : role === 2 ? vc.w1 : vc.w2;
+        const kEff = vc.kVt * vtRamp;
+        const damp = betaVt * invH;
+        // Unilateral damped normal repulsion with trust-region cap on deep overlap (smooth untangling)
+        const phiClamped = phi > 0.008 ? 0.008 : phi;
+        const fnRaw = kEff * (phiClamped + damp * (vc.sepPrev - sep));
+        const fn = fnRaw > 0 ? fnRaw : 0;
+        const gScale = sW * fn;
+        gx += gScale * vc.nx;
+        gy += gScale * vc.ny;
+        gz += gScale * vc.nz;
+        const hScale = sW * sW * kEff * (1 + damp);
+        h00 += hScale * vc.nx * vc.nx;
+        h01 += hScale * vc.nx * vc.ny;
+        h02 += hScale * vc.nx * vc.nz;
+        h11 += hScale * vc.ny * vc.ny;
+        h12 += hScale * vc.ny * vc.nz;
+        h22 += hScale * vc.nz * vc.nz;
+      }
+    }
+
     // 7. Soft Interactive 3D Mouse Grab Spring (directly inside variational solve!)
     if (this.activeGrab) {
       const gw = this.grabWeightByVertex.get(vi);
@@ -1863,8 +2333,8 @@ export class UnifiedAvbdThinShellSolver {
   }
 
   /**
-   * Emergency safety floor strictly below the C1 contact margin (1.4mm vs 2.4mm),
-   * so equilibrium vertices rest naturally on the C1 contact surface without ever triggering chatter.
+   * Emergency safety floor strictly below the C1 contact margin (1.6mm vs 3.6mm),
+   * covering vertices, edge midpoints, and triangle centroids so curved chords never slice rigid forms.
    */
   private enforceStrictColliderClearance(): void {
     const pos = this.pos;
@@ -1887,6 +2357,63 @@ export class UnifiedAvbdThinShellSolver {
       if (this.enableGroundPlane) {
         const floorY = this.groundY + this.thicknessOfVertex[i] * 0.5;
         if (pos[i3 + 1] < floorY) pos[i3 + 1] = floorY;
+      }
+    }
+
+    // Strict edge-midpoint & triangle-centroid clearance floor against rigid colliders
+    if (this.colliders.length > 0) {
+      for (let k = 0; k < this.activeRigidFaceCount; k += 1) {
+        const rc = this.rigidFaceContacts[k];
+        const a3 = rc.v0 * 3;
+        const b3 = rc.v1 * 3;
+        let cx = rc.w0 * pos[a3] + rc.w1 * pos[b3];
+        let cy = rc.w0 * pos[a3 + 1] + rc.w1 * pos[b3 + 1];
+        let cz = rc.w0 * pos[a3 + 2] + rc.w1 * pos[b3 + 2];
+        if (rc.v2 >= 0) {
+          const c3 = rc.v2 * 3;
+          cx += rc.w2 * pos[c3];
+          cy += rc.w2 * pos[c3 + 1];
+          cz += rc.w2 * pos[c3 + 2];
+        }
+        const halfT =
+          rc.v2 >= 0
+            ? (this.thicknessOfVertex[rc.v0] +
+                this.thicknessOfVertex[rc.v1] +
+                this.thicknessOfVertex[rc.v2]) /
+              6
+            : 0.25 * (this.thicknessOfVertex[rc.v0] + this.thicknessOfVertex[rc.v1]);
+        const floorMargin = halfT + 0.0005;
+        for (let c = 0; c < this.colliders.length; c += 1) {
+          if (!this.colliders[c].query(cx, cy, cz, out)) continue;
+          const effFloor = floorMargin;
+          if (out.distanceM < effFloor) {
+            const push = effFloor - out.distanceM;
+            const wa = this.pinnedVertices.has(rc.v0) ? 0 : this.invMass[rc.v0] * rc.w0;
+            const wb = this.pinnedVertices.has(rc.v1) ? 0 : this.invMass[rc.v1] * rc.w1;
+            const wc =
+              rc.v2 >= 0 && !this.pinnedVertices.has(rc.v2) ? this.invMass[rc.v2] * rc.w2 : 0;
+            const denom = wa * rc.w0 + wb * rc.w1 + (rc.v2 >= 0 ? wc * rc.w2 : 0);
+            if (denom > 1e-12) {
+              const s = push / denom;
+              if (wa > 0) {
+                pos[a3] += out.nx * s * wa;
+                pos[a3 + 1] += out.ny * s * wa;
+                pos[a3 + 2] += out.nz * s * wa;
+              }
+              if (wb > 0) {
+                pos[b3] += out.nx * s * wb;
+                pos[b3 + 1] += out.ny * s * wb;
+                pos[b3 + 2] += out.nz * s * wb;
+              }
+              if (wc > 0 && rc.v2 >= 0) {
+                const c3 = rc.v2 * 3;
+                pos[c3] += out.nx * s * wc;
+                pos[c3 + 1] += out.ny * s * wc;
+                pos[c3 + 2] += out.nz * s * wc;
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -2023,18 +2550,8 @@ export class UnifiedAvbdThinShellSolver {
         if (isLastIter) lastContacts = contactsThisIter;
       }
 
-      // 3. Inter-panel thickness repulsion (skips seam-edge vertices so never fights seams)
-      if (this.enableSelfContact) {
-        this.spatialHash.resolve(
-          pos,
-          this.invMass,
-          this.panelIdOfVertex,
-          this.thicknessOfVertex,
-          this.isSeamVertex,
-          this.seamConnectedPanels,
-          nVerts,
-        );
-      }
+      // 3. Coupled V-T barriers are solved monotonically inside VBD Step 2 (6c) with Rayleigh damping
+      //    (no post-step hard position jump -> zero artificial velocity spikes!).
 
       // 4. Update AVBD dual multipliers & adaptive penalties
       this.updateAvbdDuals(stitchProgress);

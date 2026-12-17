@@ -1625,15 +1625,15 @@ export function Viewport3D({
           {mesherConfig && (
             <div className="mesher-hud-controls">
               <label>
-                Spacing <span className="mono-val">{mesherConfig.targetSpacingMm}mm</span>
+                Spacing <span className="mono-val">{meshQuality?.targetSpacingMm ?? mesherConfig.targetSpacingMm}mm</span>
               </label>
               <input
                 type="range"
-                min={12}
+                min={10}
                 max={38}
                 step={2}
                 aria-label="CDT mesh target spacing"
-                value={mesherConfig.targetSpacingMm}
+                value={meshQuality?.targetSpacingMm ?? mesherConfig.targetSpacingMm}
                 onChange={(e) =>
                   onUpdateMesherConfig({ targetSpacingMm: Number(e.target.value) })
                 }

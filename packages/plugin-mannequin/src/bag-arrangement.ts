@@ -404,12 +404,15 @@ function buildOverTopFlapMapper(
   frontTopZ: number,
   attachAtBottomOfFlap: boolean,
   flapAttachOffsetMm: number,
+  frontClearanceM = 0.008,
 ): PanelPointMapper {
-  const depth = Math.max(0.025, Math.abs(frontTopZ - backTopZ) + 0.012);
+  const dirZ = frontTopZ >= backTopZ ? 1 : -1;
+  const backRollZ = backTopZ - dirZ * 0.004;
+  const frontRollZ = frontTopZ + dirZ * frontClearanceM;
+  const depth = Math.max(0.025, Math.abs(frontRollZ - backRollZ));
   const radius = depth / 2;
   const arcLen = Math.PI * radius; // smooth 180-deg semi-cylindrical roll over top opening
-  const zMid = (backTopZ + frontTopZ) * 0.5;
-  const dirZ = frontTopZ >= backTopZ ? 1 : -1;
+  const zMid = (backRollZ + frontRollZ) * 0.5;
   const halfW = panel.width * 0.5 * 0.001;
   const climbLen = Math.max(0, bagTopY - hingeStartY);
   const attachOffsetM = flapAttachOffsetMm * 0.001;
@@ -980,6 +983,16 @@ export function buildSeamGraphFoldedMeshes(
         const endZ = hostIsBack ? bagFrontTopZ : bagBackTopZ;
         const hingeStartY = Math.min(bagTopY, hostAnchor3d[1]);
         const rollTopY = bagTopY + 0.003;
+        // If this flap carries a separate interior facing layer (e.g. `flap_facing`), give extra outer
+        // clearance outside the front wall so the facing sits strictly IN FRONT of the bag front wall!
+        const hasInnerFacing = incident.some((l) => {
+          const otherName = l.panelA === panel.name ? l.panelB : l.panelA;
+          const otherPanel = ir.panels[otherName];
+          return Boolean(
+            otherPanel && otherName !== flapAnchor.other && isInteriorLikeLayer(otherPanel.layer),
+          );
+        });
+        const frontClearanceM = hasInnerFacing ? 0.011 : 0.007;
         const mapper = buildOverTopFlapMapper(
           panel,
           hingeStartY,
@@ -988,15 +1001,18 @@ export function buildSeamGraphFoldedMeshes(
           endZ,
           attachAtBottom,
           flapAttachOffsetMm,
+          frontClearanceM,
         );
         mappers.set(panel.name, mapper);
         // Record exact front-draped planar frame matching buildOverTopFlapMapper's downward front drop
         // so interior facings (e.g. `flap_facing`) align right-side-up with zero seam inversion!
-        const depth = Math.max(0.025, Math.abs(endZ - startZ) + 0.012);
+        const dirZ = endZ >= startZ ? 1 : -1;
+        const backRollZ = startZ - dirZ * 0.004;
+        const frontRollZ = endZ + dirZ * frontClearanceM;
+        const depth = Math.max(0.025, Math.abs(frontRollZ - backRollZ));
         const arcLen = Math.PI * (depth * 0.5);
         const climbLen = Math.max(0, rollTopY - hingeStartY);
-        const dirZ = endZ >= startZ ? 1 : -1;
-        const zFront = (startZ + endZ) * 0.5 + dirZ * (depth * 0.5);
+        const zFront = (backRollZ + frontRollZ) * 0.5 + dirZ * (depth * 0.5);
         const frontDropOriginY = rollTopY + climbLen + arcLen + flapAttachOffsetMm * 0.001;
         frames.set(
           panel.name,
@@ -1054,7 +1070,12 @@ export function buildSeamGraphFoldedMeshes(
         const hp = ir.panels[hostLink.other];
         const depthIdx = (layerDepth.get(hostLink.other) ?? 0) + 1;
         const sign = isInteriorLikeLayer(panel.layer) ? -1 : 1;
-        const offsetM = sign * (0.004 + (depthIdx - 1) * 0.005);
+        // Direct lap-sewn facing against a flap or wall stays tight (4.5mm), preventing inner facings
+        // from overshooting inward through an underlying bag wall!
+        const offsetM =
+          hostLink.link.seam.construction === 'lap'
+            ? sign * 0.0045
+            : sign * (0.006 + (depthIdx - 1) * 0.004);
         const hostMid = localPathMidpoint(hostLink.otherPath, hp);
         const myMid = localPathMidpoint(hostLink.myPath, panel);
         const dxAlign = (hostMid.x - myMid.x) * 0.001;
@@ -1075,20 +1096,36 @@ export function buildSeamGraphFoldedMeshes(
   }
 
   // Place any unlinked orphan panel (e.g. unsewn internal foam pad `laptop_pad` with no explicit seam)
-  // cleanly parallel inside the nearest same-part or back panel, or gently beside the bag on table
+  // cleanly centered between parallel same-part pocket walls, or parallel inside its same-part host
   let orphanIdx = 0;
   for (const panel of panels) {
     if (mappers.has(panel.name)) continue;
-    const samePartHost = panels.find(
+    const samePartHosts = panels.filter(
       (other) => other.name !== panel.name && other.part === panel.part && frames.has(other.name),
     );
-    if (samePartHost) {
+    if (samePartHosts.length >= 2) {
+      const h0 = frames.get(samePartHosts[0].name)!;
+      const h1 = frames.get(samePartHosts[1].name)!;
+      const p0 = samePartHosts[0];
+      const dxCenter = (p0.width - panel.width) * 0.5 * 0.001;
+      const dyCenter = (p0.height - panel.height) * 0.5 * 0.001;
+      const midOrigin: Vec3 = [
+        0.5 * (h0.origin[0] + h1.origin[0]),
+        0.5 * (h0.origin[1] + h1.origin[1]),
+        0.5 * (h0.origin[2] + h1.origin[2]),
+      ];
+      const nextOrigin = add3(midOrigin, add3(scale3(h0.uAxis, dxCenter), scale3(h0.vAxis, dyCenter)));
+      const nf = makePlanarFrame(nextOrigin, h0.uAxis, h0.vAxis, h0.normal);
+      frames.set(panel.name, nf);
+      mappers.set(panel.name, nf.mapper);
+    } else if (samePartHosts.length === 1) {
+      const samePartHost = samePartHosts[0];
       const hf = frames.get(samePartHost.name)!;
       const dxCenter = (samePartHost.width - panel.width) * 0.5 * 0.001;
       const dyCenter = (samePartHost.height - panel.height) * 0.5 * 0.001;
       const nextOrigin = add3(
         add3(hf.origin, add3(scale3(hf.uAxis, dxCenter), scale3(hf.vAxis, dyCenter))),
-        scale3(hf.normal, -0.012),
+        scale3(hf.normal, -0.006),
       );
       const nf = makePlanarFrame(nextOrigin, hf.uAxis, hf.vAxis, hf.normal);
       frames.set(panel.name, nf);
