@@ -4,6 +4,7 @@ import {
   type LunarIr,
   type PanelMesh3D,
   type Point2D,
+  type SimMesh2D,
 } from '@lunarstitch/core';
 import { enforceMannequinClearance } from './collision.ts';
 import {
@@ -282,6 +283,88 @@ function buildScanlinePanelMesh(
     uvs,
     panelCoordsMm,
     center: { x: sx / count, y: sy / count, z: sz / count },
+    mesherId: 'scanline-fallback',
+  };
+}
+
+/**
+ * Embeds a 2D CDT `SimMesh2D` (from `@lunarstitch/plugin-mesher`) into 3D using
+ * the exact same Stage A surface map while preserving physical dart V-slits,
+ * isotropic triangle connectivity, and authoritative `panelCoordsMm`.
+ */
+function embedSimMesh2D(
+  panel: CompiledPanel,
+  simMesh: SimMesh2D,
+  mapPoint: (
+    u: number,
+    v: number,
+    pxMm: number,
+    pyMm: number,
+    rowSpan: { xMin: number; xMax: number; intervalCount: number },
+  ) => [number, number, number],
+): PanelMesh3D {
+  const poly = panel.sewOutline ?? panel.outline;
+  const b = boundsOfPointSets([poly]);
+  const w = Math.max(1e-3, b.maxX - b.minX);
+  const h = Math.max(1e-3, b.maxY - b.minY);
+  const eps = Math.min(0.25, h * 0.001);
+
+  const spanCache = new Map<number, { xMin: number; xMax: number; intervalCount: number }>();
+  const rowSpanAtY = (pyMm: number) => {
+    const clampedY = Math.max(b.minY + eps, Math.min(b.maxY - eps, pyMm));
+    const key = Math.round(clampedY * 4);
+    const cached = spanCache.get(key);
+    if (cached) return cached;
+    const ints = scanlineIntervals(poly, clampedY);
+    const span =
+      ints.length > 0
+        ? {
+            xMin: ints[0].x0,
+            xMax: ints[ints.length - 1].x1,
+            intervalCount: ints.length,
+          }
+        : { xMin: b.minX, xMax: b.maxX, intervalCount: 1 };
+    spanCache.set(key, span);
+    return span;
+  };
+
+  const vCount = Math.floor(simMesh.panelCoordsMm.length / 2);
+  const positions = new Array<number>(vCount * 3);
+  const uvs = new Array<number>(vCount * 2);
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
+
+  for (let i = 0; i < vCount; i += 1) {
+    const lx = simMesh.panelCoordsMm[i * 2];
+    const ly = simMesh.panelCoordsMm[i * 2 + 1];
+    const pxMm = panel.x + lx;
+    const pyMm = panel.y + ly;
+    const u = Math.max(0, Math.min(1, (pxMm - b.minX) / w));
+    const v = Math.max(0, Math.min(1, (pyMm - b.minY) / h));
+    const [wx, wy, wz] = mapPoint(u, v, pxMm, pyMm, rowSpanAtY(pyMm));
+    positions[i * 3] = wx;
+    positions[i * 3 + 1] = wy;
+    positions[i * 3 + 2] = wz;
+    uvs[i * 2] = u;
+    uvs[i * 2 + 1] = v;
+    sx += wx;
+    sy += wy;
+    sz += wz;
+  }
+
+  const denom = vCount || 1;
+  return {
+    panelName: panel.name,
+    partName: panel.part,
+    materialName: panel.material,
+    positions,
+    indices: [...simMesh.indices],
+    uvs,
+    panelCoordsMm: [...simMesh.panelCoordsMm],
+    center: { x: sx / denom, y: sy / denom, z: sz / denom },
+    mesherId: simMesh.mesherId,
+    dartSlits: simMesh.dartSlits,
   };
 }
 
@@ -313,6 +396,7 @@ function sampleOffsetMannequinPoint(
 export function buildScenePanelMeshes(
   ir: LunarIr,
   mannequins: Record<string, CompiledMannequin>,
+  simMeshes?: Record<string, SimMesh2D> | null,
 ): PanelMesh3D[] {
   const defaultMannequin = Object.values(mannequins)[0] ?? null;
   const panels = Object.values(ir.panels);
@@ -321,6 +405,22 @@ export function buildScenePanelMeshes(
   const sheetCenterY = (allBounds.minY + allBounds.maxY) / 2;
 
   return panels.map((panel) => {
+    const simMesh = simMeshes?.[panel.name] ?? null;
+    const buildMesh = (
+      rows: number,
+      cols: number,
+      mapPoint: (
+        u: number,
+        v: number,
+        pxMm: number,
+        pyMm: number,
+        rowSpan: { xMin: number; xMax: number; intervalCount: number },
+      ) => [number, number, number],
+    ): PanelMesh3D =>
+      simMesh && simMesh.indices.length > 0
+        ? embedSimMesh2D(panel, simMesh, mapPoint)
+        : buildScanlinePanelMesh(panel, rows, cols, mapPoint);
+
     const bp = panel.bodyPlacement;
     const mannequin = bp?.mannequin ? mannequins[bp.mannequin] ?? defaultMannequin : defaultMannequin;
 
@@ -351,7 +451,7 @@ export function buildScenePanelMeshes(
         const shoulder = isLeft ? mannequin.landmarks.shoulder_l.position : mannequin.landmarks.shoulder_r.position;
         const sign = isLeft ? 1 : -1;
         const armRadius = Math.max(0.05, widthM / (2 * Math.PI));
-        const raw = buildScanlinePanelMesh(panel, 32, 20, (u, v) => {
+        const raw = buildMesh(32, 20, (u, v) => {
           const angle = (u - 0.5) * Math.PI * 1.92;
           const along = (1 - v) * heightM;
           const r = armRadius * (0.72 + 0.28 * v) + offsetM;
@@ -371,12 +471,20 @@ export function buildScenePanelMeshes(
       if (isSkirt) {
         const yBottom = yWaist - heightM;
         const maxSideRad = Math.PI / 2;
-        const raw = buildScanlinePanelMesh(panel, 44, 24, (_u, v, pxMm, _pyMm, rowSpan) => {
+        const meta = (panel.metadata ?? {}) as Record<string, number | undefined>;
+        const halfWaistMm = (meta.waistWidth ?? panel.width * 0.62) / 2;
+        const halfHipMm = (meta.hipWidth ?? Math.max(halfWaistMm * 2.48, panel.width * 0.82)) / 2;
+        const hipV = Math.max(0.15, Math.min(0.85, 1 - 195 / Math.max(250, panel.height)));
+        const raw = buildMesh(44, 24, (_u, v, pxMm) => {
           const y = yBottom + v * heightM;
           const slice = sliceAtY(slices, Math.max(yHip - 0.14, y));
-          const rowHalfW = Math.max(1e-3, (rowSpan.xMax - rowSpan.xMin) / 2);
-          const normX = Math.max(-1, Math.min(1, (pxMm - panelCenterX) / rowHalfW));
-          const flareRatio = Math.max(0, (rowHalfW - panelHalfW * 0.62) * 0.001);
+          // Smooth monotone skirt half-width across hem -> hip -> waist (immune to curved hem/waist smile dips!)
+          const smoothHalfW =
+            v <= hipV
+              ? panelHalfW + (halfHipMm - panelHalfW) * smoothstep(v / hipV)
+              : halfHipMm + (halfWaistMm - halfHipMm) * smoothstep((v - hipV) / (1 - hipV));
+          const normX = Math.max(-1, Math.min(1, (pxMm - panelCenterX) / Math.max(1e-3, smoothHalfW)));
+          const flareRatio = Math.max(0, (smoothHalfW - halfWaistMm) * 0.001);
           const skirtFlare = Math.max(0, (1 - v) * 0.045 + flareRatio * 0.35);
           const theta = centerTheta + (isBack ? -normX : normX) * maxSideRad;
           const [wx, _sy, wz] = sampleOffsetMannequinPoint(slice, theta, offsetM + skirtFlare);
@@ -407,7 +515,7 @@ export function buildScenePanelMeshes(
       const shoulderHalfM = shoulderSlice.rx;
       const collarRadiusX = neckHalfWidth + offsetM * 1.1;
 
-      const raw = buildScanlinePanelMesh(panel, 56, 28, (_u, v, pxMm, pyMm, rowSpan) => {
+      const raw = buildMesh(56, 28, (_u, v, pxMm, pyMm, rowSpan) => {
         const rowHalfW = Math.max(1e-3, (rowSpan.xMax - rowSpan.xMin) / 2);
         const dxMm = pxMm - panelCenterX;
         const absDxMm = Math.abs(dxMm);
@@ -481,7 +589,7 @@ export function buildScenePanelMeshes(
     }
 
     // Flat sheet tabletop preview for non-mannequin projects (e.g. leathercraft)
-    return buildScanlinePanelMesh(panel, 20, 20, (_u, _v, pxMm, pyMm) => {
+    return buildMesh(20, 20, (_u, _v, pxMm, pyMm) => {
       const wx = (pxMm - sheetCenterX) * 0.001;
       const wz = -(pyMm - sheetCenterY) * 0.001;
       const wy = 0.015 + (panel.layer === 'lining' ? 0.004 : 0);

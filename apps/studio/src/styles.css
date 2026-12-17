@@ -125,9 +125,13 @@ button.danger {
 
 .studio-body {
   display: grid;
-  grid-template-columns: 296px 1fr 360px;
+  grid-template-columns: 296px 1fr;
   min-height: 0;
   overflow: hidden;
+}
+
+.studio-body.with-inspector {
+  grid-template-columns: 296px 1fr 360px;
 }
 
 .sidebar,
@@ -464,6 +468,67 @@ button.danger {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.mesher-hud {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 5;
+  background: rgba(24, 27, 33, 0.92);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 340px;
+}
+
+.mesher-hud-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+.mesher-hud-head span {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.mesher-hud-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.mesher-hud-controls label {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.mesher-hud-controls input[type='range'] {
+  width: 82px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  accent-color: var(--accent);
+}
+
+.mesher-hud-controls button {
+  padding: 2px 7px;
+  font-size: 10.5px;
+}
+
+.mesher-hud-controls button.active-chip {
+  border-color: rgba(232, 121, 249, 0.65);
+  color: #e879f9;
+  background: rgba(232, 121, 249, 0.14);
 }
 
 .viewport-bottom-right {

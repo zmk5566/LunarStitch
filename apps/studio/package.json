@@ -15,6 +15,7 @@
     "@lunarstitch/plugin-dsl-lunar": "0.1.0",
     "@lunarstitch/plugin-leather": "0.1.0",
     "@lunarstitch/plugin-apparel": "0.1.0",
+    "@lunarstitch/plugin-mesher": "0.1.0",
     "@lunarstitch/plugin-mannequin": "0.1.0",
     "@lunarstitch/plugin-fabrication": "0.1.0",
     "@lunarstitch/plugin-physics": "0.1.0",

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   resolvePanelAppearance,
   type CompileResult,
@@ -10,6 +10,7 @@ import {
   type GuardedProposal,
   type LunarPluginFlags,
 } from '@lunarstitch/plugin-dsh';
+import type { MesherConfig } from '@lunarstitch/plugin-mesher';
 import type { VfsStat } from '@lunarstitch/vfs';
 import { STUDIO_EXAMPLES } from './examples.ts';
 import { PatternView2D } from './PatternView2D.tsx';
@@ -35,6 +36,11 @@ const PLUGIN_CATALOG: Array<{
     desc: 'Curved garment slopers (bodice/skirt/sleeve), darts, notches, grainlines, seam allowance, woven/knit fabrics.',
   },
   {
+    id: 'mesher',
+    title: '@lunarstitch/plugin-mesher',
+    desc: 'Standalone 2D Constrained Delaunay Triangulation (isotropic hex Steiner grid, physical dart V-slits, hinges, /mesher mount).',
+  },
+  {
     id: 'mannequin',
     title: '@lunarstitch/plugin-mannequin',
     desc: 'Parametric dressform mesh, ASTM size presets, anatomical landmarks, 3D wrap placement, strain/fit audits, /scene mount.',
@@ -53,8 +59,11 @@ const PLUGIN_CATALOG: Array<{
 
 export function App() {
   const [exampleId, setExampleId] = useState(STUDIO_EXAMPLES[0].id);
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('vfs');
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('materials');
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [selectedVfsPath, setSelectedVfsPath] = useState('/src/project.lunar');
+  const selectedVfsPathRef = useRef(selectedVfsPath);
+  selectedVfsPathRef.current = selectedVfsPath;
   const [selectedPanel, setSelectedPanel] = useState<string | null>(null);
   const [hoveredSurface, setHoveredSurface] = useState<LinkedSurfacePoint | null>(null);
   const [hoveredSidebarPanel, setHoveredSidebarPanel] = useState<string | null>(null);
@@ -68,10 +77,12 @@ export function App() {
   const [pluginState, setPluginState] = useState<Record<keyof LunarPluginFlags, boolean>>({
     leather: true,
     apparel: true,
+    mesher: true,
     mannequin: true,
     fabrication: true,
     physics: true,
   });
+  const [mesherRev, setMesherRev] = useState(0);
 
   // Guarded Overlay Proposal demo state
   const [proposals, setProposals] = useState<GuardedProposal[]>([]);
@@ -92,7 +103,7 @@ export function App() {
   const refreshAll = useCallback(
     async (pathToInspect?: string) => {
       await runtime.ready;
-      const targetPath = pathToInspect ?? selectedVfsPath;
+      const targetPath = pathToInspect ?? selectedVfsPathRef.current;
       const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
       setCompileResult(compiled);
       setCapabilities(runtime.lunar.listCapabilities());
@@ -112,7 +123,7 @@ export function App() {
       setViewerContent(await runtime.vfs.readText(readablePath));
       setProposals(proposalManager.list());
     },
-    [runtime, proposalManager, selectedVfsPath],
+    [runtime, proposalManager],
   );
 
   useEffect(() => {
@@ -181,14 +192,32 @@ export function App() {
     setSelectedVfsPath(path);
     setViewerReadOnly(runtime.vfs.isReadOnlyPath(path));
     setViewerContent(await runtime.vfs.readText(path));
+    setInspectorOpen(true);
   };
 
   const handleTogglePlugin = async (id: keyof LunarPluginFlags) => {
     const nextEnabled = !pluginState[id];
     await runtime.togglePlugin(id, nextEnabled);
     setPluginState((prev) => ({ ...prev, [id]: nextEnabled }));
+    setMesherRev((r) => r + 1);
     await refreshAll();
   };
+
+  const handleUpdateMesherConfig = useCallback(
+    (patch: Partial<MesherConfig>) => {
+      runtime.mesher?.setConfig(patch);
+      setMesherRev((r) => r + 1);
+      void (async () => {
+        setVfsFiles(await runtime.vfs.walk('/'));
+        if (selectedVfsPath.startsWith('/mesher') || selectedVfsPath.startsWith('/scene')) {
+          if (await runtime.vfs.exists(selectedVfsPath)) {
+            setViewerContent(await runtime.vfs.readText(selectedVfsPath));
+          }
+        }
+      })();
+    },
+    [runtime, selectedVfsPath],
+  );
 
   const handleDownloadVfsFile = async (vfsPath: string, filename: string) => {
     if (!(await runtime.vfs.exists(vfsPath))) return;
@@ -233,12 +262,15 @@ export function App() {
   };
 
   const ir = compileResult?.ok ? compileResult.ir : null;
+  void mesherRev;
   const mannequin = runtime.mannequin?.getPrimaryMannequin() ?? null;
   const panelMeshes = runtime.mannequin?.getPanelMeshes() ?? [];
   const collisionAudit = runtime.mannequin?.getCollisionAudit() ?? null;
   const strainFields = runtime.mannequin?.getStrainFields() ?? {};
   const strainAudit = runtime.mannequin?.getStrainAudit() ?? null;
   const fitAudit = runtime.mannequin?.getFitAudit() ?? null;
+  const meshQuality = runtime.mesher?.getQualityAudit() ?? null;
+  const mesherConfig = runtime.mesher?.getConfig() ?? null;
   const activeVfs = runtime.ctx.get('vfs');
 
   const panelNames = ir ? Object.keys(ir.panels) : [];
@@ -296,10 +328,17 @@ export function App() {
           <button onClick={() => void handleDownloadVfsFile('/out/project.dxf', `${exampleId}.dxf`)}>
             Export DXF
           </button>
+          <button
+            className={inspectorOpen ? 'primary' : ''}
+            onClick={() => setInspectorOpen((v) => !v)}
+            title="Toggle source code and VFS JSON inspector"
+          >
+            {inspectorOpen ? 'Hide Source / JSON' : 'Source / JSON'}
+          </button>
         </div>
       </header>
 
-      <div className="studio-body">
+      <div className={`studio-body ${inspectorOpen ? 'with-inspector' : ''}`}>
         <aside className="sidebar">
           <div className="tabs">
             <button
@@ -739,6 +778,8 @@ export function App() {
                       <span>
                         {capabilities.exportContributors.map((e) => e.id).join(', ') || 'none'}
                       </span>
+                      <span>2D Meshers</span>
+                      <span>{capabilities.meshers.map((m) => m.id).join(', ') || 'fallback'}</span>
                     </div>
                   </div>
                 )}
@@ -823,11 +864,14 @@ export function App() {
             collisionAudit={collisionAudit}
             strainFields={strainFields}
             strainAudit={strainAudit}
+            meshQuality={meshQuality}
+            mesherConfig={mesherConfig}
             selectedPanel={selectedPanel}
             hoveredPanel={hoveredPanel}
             hoveredSurface={hoveredSurface}
             onSelectPanel={setSelectedPanel}
             onHoverSurface={setHoveredSurface}
+            onUpdateMesherConfig={handleUpdateMesherConfig}
           />
           <PatternView2D
             svgText={svgText}
@@ -842,36 +886,59 @@ export function App() {
           />
         </main>
 
-        <section className="inspector">
-          <div
-            className="tabs"
-            style={{ justifyContent: 'space-between', alignItems: 'center', padding: '7px 12px' }}
-          >
-            <span style={{ fontFamily: 'var(--mono)', fontSize: 11.5 }}>{selectedVfsPath}</span>
-            <span className="status-pill">{viewerReadOnly ? 'Virtual · Read-Only' : 'Editable'}</span>
-          </div>
-
-          {!viewerReadOnly && selectedVfsPath === '/src/project.lunar' ? (
-            <textarea
-              className="code-editor"
-              spellCheck={false}
-              value={viewerContent}
-              onChange={(e) => void handleEditorChange(e.target.value)}
-            />
-          ) : (
-            <pre className="readonly-pre">{viewerContent}</pre>
-          )}
-
-          {compileResult && compileResult.diagnostics.length > 0 && (
-            <div className="diag-box">
-              {compileResult.diagnostics.map((d, idx) => (
-                <div key={idx} className={d.severity === 'error' ? 'diag-err' : 'diag-warn'}>
-                  [{d.severity.toUpperCase()}] {d.message}
-                </div>
-              ))}
+        {inspectorOpen && (
+          <section className="inspector">
+            <div
+              className="tabs"
+              style={{ justifyContent: 'space-between', alignItems: 'center', padding: '7px 10px' }}
+            >
+              <span
+                style={{
+                  fontFamily: 'var(--mono)',
+                  fontSize: 11.5,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {selectedVfsPath}
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <span className="status-pill">
+                  {viewerReadOnly ? 'Virtual · Read-Only' : 'Editable'}
+                </span>
+                <button
+                  aria-label="Close source inspector"
+                  onClick={() => setInspectorOpen(false)}
+                  style={{ padding: '2px 7px', lineHeight: 1.2 }}
+                >
+                  ×
+                </button>
+              </div>
             </div>
-          )}
-        </section>
+
+            {!viewerReadOnly && selectedVfsPath === '/src/project.lunar' ? (
+              <textarea
+                className="code-editor"
+                spellCheck={false}
+                value={viewerContent}
+                onChange={(e) => void handleEditorChange(e.target.value)}
+              />
+            ) : (
+              <pre className="readonly-pre">{viewerContent}</pre>
+            )}
+
+            {compileResult && compileResult.diagnostics.length > 0 && (
+              <div className="diag-box">
+                {compileResult.diagnostics.map((d, idx) => (
+                  <div key={idx} className={d.severity === 'error' ? 'diag-err' : 'diag-warn'}>
+                    [{d.severity.toUpperCase()}] {d.message}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
       </div>
     </div>
   );

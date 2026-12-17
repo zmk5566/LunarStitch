@@ -398,6 +398,100 @@ export interface ExportLayerContribution {
   }>;
 }
 
+export interface DartSlitBinding {
+  dartName: string;
+  panelName: string;
+  /** Shared vertex index at the dart apex. */
+  apexVertex: number;
+  /** Ordered vertex indices from apex -> mouth along the left leg. */
+  leftLegVertices: number[];
+  /** Ordered vertex indices from apex -> mouth along the right leg (matched 1:1). */
+  rightLegVertices: number[];
+  widthMm: number;
+  lengthMm: number;
+}
+
+export interface BoundaryPathSample {
+  /** Normalized arc-length parameter s in [0, 1] along the compiled path. */
+  s: number;
+  /** Triangle index in SimMesh2D containing this sample. */
+  triangleIndex: number;
+  /** Barycentric weights [w0, w1, w2] within that triangle. */
+  barycentric: [number, number, number];
+  /** Exact panel-local 2D coordinates in mm. */
+  localMm: [number, number];
+}
+
+export interface SeamChainBinding {
+  pathName: string;
+  panelName: string;
+  lengthMm: number;
+  /** Arc-length sampled barycentric bindings for seam stitching constraints. */
+  samples: BoundaryPathSample[];
+}
+
+export interface DihedralHinge {
+  /** Shared interior edge endpoints [v0, v1]. */
+  edge: [number, number];
+  /** Opposite vertices [vOppA, vOppB] of the two incident triangles. */
+  opposite: [number, number];
+  /** Adjacent triangle indices [triA, triB]. */
+  triangles: [number, number];
+  /** Rest edge length in mm. */
+  edgeLengthMm: number;
+  /** Rest dihedral angle in radians (0 for flat panel, non-zero for pre-creased folds). */
+  restAngleRad: number;
+  /** Whether this hinge lies along an authored fold/crease line. */
+  isCrease: boolean;
+}
+
+export interface PanelMesh2DQuality {
+  panelName: string;
+  mesherId: string;
+  targetSpacingMm: number;
+  vertexCount: number;
+  triangleCount: number;
+  minAngleDeg: number;
+  p05AngleDeg: number;
+  maxAspectRatio: number;
+  meanEdgeLengthMm: number;
+  area2dMm2: number;
+  dartSlitCount: number;
+  constrainedEdgeCount: number;
+  hingeCount: number;
+}
+
+export interface SimMesh2D {
+  panelName: string;
+  partName: string;
+  materialName: string;
+  mesherId: string;
+  targetSpacingMm: number;
+  /** Authoritative panel-local 2D coordinates [x0, y0, x1, y1, ...] in mm relative to panel origin. */
+  panelCoordsMm: number[];
+  /** Flat CCW triangle indices [i0, i1, i2, ...] in 2D panel-mm space. */
+  indices: number[];
+  /** Physical dart slit vertex pairs for dart closure constraints. */
+  dartSlits: DartSlitBinding[];
+  /** Path bindings along panel boundary/internal paths for seam stitching. */
+  seamChains: SeamChainBinding[];
+  /** Interior edge hinges for Grinspun Discrete Shells dihedral bending. */
+  hinges: DihedralHinge[];
+  quality: PanelMesh2DQuality;
+}
+
+export interface PanelMesherOptions {
+  targetSpacingMm?: number;
+  cutDarts?: boolean;
+  smoothingPasses?: number;
+}
+
+export interface PanelMesherPlugin {
+  id: string;
+  label: string;
+  meshIr(ir: LunarIr, options?: PanelMesherOptions): Record<string, SimMesh2D>;
+}
+
 export interface PanelMesh3D {
   panelName: string;
   partName: string;
@@ -408,6 +502,10 @@ export interface PanelMesh3D {
   /** Authoritative 2D panel-local coordinates [x0, y0, x1, y1, ...] in mm relative to panel origin. */
   panelCoordsMm: number[];
   center: Point3D;
+  /** Mesher id used to generate the 2D discretization (e.g. 'cdt-2d' or 'scanline-fallback'). */
+  mesherId?: string;
+  /** Dart slit vertex bindings carried through from SimMesh2D for visualization & physics. */
+  dartSlits?: DartSlitBinding[];
 }
 
 export interface SolverStatus {

@@ -14,6 +14,7 @@ import type {
   SceneCollisionAudit,
   SceneStrainAudit,
 } from '@lunarstitch/plugin-mannequin';
+import type { MesherConfig, SceneMeshQualityAudit } from '@lunarstitch/plugin-mesher';
 import { linearRgbToHex } from './source-patcher.ts';
 import {
   map3dTriangleHitToLinkedSurface,
@@ -32,11 +33,14 @@ interface Viewport3DProps {
   collisionAudit: SceneCollisionAudit | null;
   strainFields: Record<string, PanelStrainField>;
   strainAudit: SceneStrainAudit | null;
+  meshQuality: SceneMeshQualityAudit | null;
+  mesherConfig: MesherConfig | null;
   selectedPanel: string | null;
   hoveredPanel: string | null;
   hoveredSurface: LinkedSurfacePoint | null;
   onSelectPanel: (panelName: string | null) => void;
   onHoverSurface: (surface: LinkedSurfacePoint | null) => void;
+  onUpdateMesherConfig: (patch: Partial<MesherConfig>) => void;
 }
 
 const STRAIN_STOPS = {
@@ -192,11 +196,14 @@ export function Viewport3D({
   collisionAudit,
   strainFields,
   strainAudit,
+  meshQuality,
+  mesherConfig,
   selectedPanel,
   hoveredPanel,
   hoveredSurface,
   onSelectPanel,
   onHoverSurface,
+  onUpdateMesherConfig,
 }: Viewport3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [showLandmarks, setShowLandmarks] = useState(true);
@@ -580,11 +587,63 @@ export function Viewport3D({
         }
         mat = new THREE.MeshStandardMaterial({
           color: col,
-          roughness: 0.75,
-          metalness: 0.05,
+          roughness: 0.82,
+          metalness: 0.04,
           side: THREE.DoubleSide,
-          wireframe: true,
+          transparent: true,
+          opacity: 0.42,
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
         });
+
+        // Crisp triangle wireframe overlay showing isotropic CDT quality clearly
+        const wireMat = new THREE.MeshBasicMaterial({
+          color: 0xe2e8f0,
+          wireframe: true,
+          transparent: true,
+          opacity: 0.72,
+        });
+        const wireOverlay = new THREE.Mesh(geo.clone(), wireMat);
+        wireOverlay.renderOrder = 5;
+        group.add(wireOverlay);
+
+        // Highlight physical dart V-slit leg edges in bright magenta
+        if (pm.dartSlits && pm.dartSlits.length > 0) {
+          const slitPositions: number[] = [];
+          const pushChain = (apex: number, chain: number[]) => {
+            const full = [apex, ...chain];
+            for (let k = 0; k < full.length - 1; k += 1) {
+              const a = full[k] * 3;
+              const b = full[k + 1] * 3;
+              if (a + 2 < pm.positions.length && b + 2 < pm.positions.length) {
+                slitPositions.push(
+                  pm.positions[a],
+                  pm.positions[a + 1],
+                  pm.positions[a + 2],
+                  pm.positions[b],
+                  pm.positions[b + 1],
+                  pm.positions[b + 2],
+                );
+              }
+            }
+          };
+          for (const slit of pm.dartSlits) {
+            pushChain(slit.apexVertex, slit.leftLegVertices);
+            pushChain(slit.apexVertex, slit.rightLegVertices);
+          }
+          if (slitPositions.length > 0) {
+            const slitGeo = new THREE.BufferGeometry();
+            slitGeo.setAttribute('position', new THREE.Float32BufferAttribute(slitPositions, 3));
+            const slitMat = new THREE.LineBasicMaterial({
+              color: 0xe879f9,
+              depthTest: false,
+            });
+            const slitLines = new THREE.LineSegments(slitGeo, slitMat);
+            slitLines.renderOrder = 20;
+            group.add(slitLines);
+          }
+        }
       } else {
         const [r, g, b, a] = appearance?.baseColorFactor ?? [0.65, 0.58, 0.48, 1];
         const physMat = new THREE.MeshPhysicalMaterial({
@@ -804,11 +863,49 @@ export function Viewport3D({
         </div>
       )}
 
-      {displayMode !== 'strain' && (
+      {displayMode === 'material' && (
         <div className="viewport-bottom-left">
           <span className="pane-chip" title="Active 3D material surface status">
             {pbrSurfaceSummary}
           </span>
+        </div>
+      )}
+
+      {displayMode === 'mesh' && (
+        <div className="mesher-hud">
+          <div className="mesher-hud-head">
+            <strong>{meshQuality ? 'CDT 2D Mesher' : 'Scanline Fallback'}</strong>
+            <span className="mono-val">
+              {meshQuality
+                ? `${meshQuality.totalTriangles} tris · min ${meshQuality.globalMinAngleDeg.toFixed(1)}° · ${meshQuality.totalDartSlits} darts`
+                : `${panelMeshes.reduce((s, m) => s + m.indices.length / 3, 0)} tris · plugin-mesher off`}
+            </span>
+          </div>
+          {mesherConfig && (
+            <div className="mesher-hud-controls">
+              <label>
+                Spacing <span className="mono-val">{mesherConfig.targetSpacingMm}mm</span>
+              </label>
+              <input
+                type="range"
+                min={12}
+                max={38}
+                step={2}
+                aria-label="CDT mesh target spacing"
+                value={mesherConfig.targetSpacingMm}
+                onChange={(e) =>
+                  onUpdateMesherConfig({ targetSpacingMm: Number(e.target.value) })
+                }
+              />
+              <button
+                className={mesherConfig.cutDarts ? 'active-chip' : ''}
+                onClick={() => onUpdateMesherConfig({ cutDarts: !mesherConfig.cutDarts })}
+                title="Physically cut open dart V-slits in the 2D CDT mesh"
+              >
+                Dart Slits: {mesherConfig.cutDarts ? 'ON' : 'OFF'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 

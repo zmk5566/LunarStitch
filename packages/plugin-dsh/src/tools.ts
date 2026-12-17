@@ -260,6 +260,7 @@ export function buildLunarTools(
       async execute() {
         const ir = getLunar().getActiveIr();
         const mannequinSvc = ctx.get('mannequin');
+        const mesherSvc = ctx.get('mesher');
         const bodies =
           (ir?.extensions.mannequin?.bodies as Record<string, Record<string, unknown>> | undefined) ??
           {};
@@ -272,6 +273,7 @@ export function buildLunarTools(
             measurementsMm: body.measurementsMm,
             landmarkNames: Object.keys((body.landmarks as Record<string, unknown>) ?? {}),
           })),
+          meshQuality: mesherSvc?.getQualityAudit() ?? null,
           collisionAudit: mannequinSvc?.getCollisionAudit() ?? null,
           strainAudit: mannequinSvc?.getStrainAudit() ?? null,
           fitAudit: mannequinSvc?.getFitAudit() ?? null,

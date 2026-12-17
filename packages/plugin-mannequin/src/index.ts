@@ -115,8 +115,10 @@ export class MannequinService extends Service {
               panelName: m.panelName,
               partName: m.partName,
               materialName: m.materialName,
+              mesherId: m.mesherId ?? 'scanline-fallback',
               vertexCount: m.positions.length / 3,
               triangleCount: m.indices.length / 3,
+              dartSlitCount: m.dartSlits?.length ?? 0,
               centerMeters: m.center,
             })),
             null,
@@ -180,6 +182,7 @@ export class MannequinService extends Service {
   }
 
   private cachedAuditIr: unknown = null;
+  private cachedMeshSignature = '';
   private cachedPanelMeshes: PanelMesh3D[] = [];
   private cachedAudit: SceneCollisionAudit | null = null;
   private cachedStrain: { fields: Record<string, PanelStrainField>; audit: SceneStrainAudit } | null =
@@ -189,11 +192,27 @@ export class MannequinService extends Service {
   getPanelMeshes(): PanelMesh3D[] {
     const ir = this.ctx.lunar.getActiveIr();
     if (!ir) return [];
-    if (this.cachedAuditIr === ir && this.cachedPanelMeshes.length > 0) {
+    const mesher = this.ctx.lunar.getMesher();
+    const simMeshes = mesher ? mesher.meshIr(ir) : null;
+    const meshSignature = simMeshes
+      ? Object.values(simMeshes)
+          .map(
+            (m) =>
+              `${m.mesherId}:${m.panelName}:${m.quality.vertexCount}:${m.quality.triangleCount}:${m.quality.dartSlitCount}:${m.targetSpacingMm}`,
+          )
+          .join('|')
+      : 'scanline-fallback';
+
+    if (
+      this.cachedAuditIr === ir &&
+      this.cachedMeshSignature === meshSignature &&
+      this.cachedPanelMeshes.length > 0
+    ) {
       return this.cachedPanelMeshes;
     }
     this.cachedAuditIr = ir;
-    this.cachedPanelMeshes = buildScenePanelMeshes(ir, this.getMannequins());
+    this.cachedMeshSignature = meshSignature;
+    this.cachedPanelMeshes = buildScenePanelMeshes(ir, this.getMannequins(), simMeshes);
     this.cachedAudit = null;
     this.cachedStrain = null;
     this.cachedFit = null;

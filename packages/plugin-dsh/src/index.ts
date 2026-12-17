@@ -5,6 +5,7 @@ import * as dslLunarPlugin from '@lunarstitch/plugin-dsl-lunar';
 import * as fabricationPlugin from '@lunarstitch/plugin-fabrication';
 import * as leatherPlugin from '@lunarstitch/plugin-leather';
 import * as mannequinPlugin from '@lunarstitch/plugin-mannequin';
+import * as mesherPlugin from '@lunarstitch/plugin-mesher';
 import * as physicsPlugin from '@lunarstitch/plugin-physics';
 import * as vfsPlugin from '@lunarstitch/vfs';
 import { buildLunarTools, GuardedProposalManager, type LunarToolSpec } from './tools.ts';
@@ -44,6 +45,7 @@ export async function apply(ctx: Context, config: LunarDshConfig = {}): Promise<
     await ctx.plugin(dslLunarPlugin, { entryPath: config.entryPath ?? '/src/project.lunar' });
     await ctx.plugin(leatherPlugin);
     await ctx.plugin(apparelPlugin);
+    await ctx.plugin(mesherPlugin);
     await ctx.plugin(mannequinPlugin);
     await ctx.plugin(fabricationPlugin);
     await ctx.plugin(physicsPlugin);

@@ -8,6 +8,8 @@ import type { FabricationService } from '@lunarstitch/plugin-fabrication';
 import * as leatherPlugin from '@lunarstitch/plugin-leather';
 import * as mannequinPlugin from '@lunarstitch/plugin-mannequin';
 import type { MannequinService } from '@lunarstitch/plugin-mannequin';
+import * as mesherPlugin from '@lunarstitch/plugin-mesher';
+import type { MesherService } from '@lunarstitch/plugin-mesher';
 import * as physicsPlugin from '@lunarstitch/plugin-physics';
 import type { PhysicsSolverStubService } from '@lunarstitch/plugin-physics';
 import * as vfsPlugin from '@lunarstitch/vfs';
@@ -16,6 +18,7 @@ import type { VfsService } from '@lunarstitch/vfs';
 export interface LunarPluginFlags {
   leather?: boolean;
   apparel?: boolean;
+  mesher?: boolean;
   mannequin?: boolean;
   fabrication?: boolean;
   physics?: boolean;
@@ -33,6 +36,7 @@ export interface LunarRuntimeHandle {
   readonly ready: Promise<void>;
   readonly vfs: VfsService;
   readonly lunar: LunarService;
+  readonly mesher: MesherService | undefined;
   readonly mannequin: MannequinService | undefined;
   readonly fabrication: FabricationService | undefined;
   readonly physics: PhysicsSolverStubService | undefined;
@@ -45,6 +49,7 @@ export interface LunarRuntimeHandle {
 const OPTIONAL_PLUGINS = {
   leather: leatherPlugin,
   apparel: apparelPlugin,
+  mesher: mesherPlugin,
   mannequin: mannequinPlugin,
   fabrication: fabricationPlugin,
   physics: physicsPlugin,
@@ -62,6 +67,7 @@ export function createLunarRuntime(options: CreateLunarRuntimeOptions = {}): Lun
   const flags: Required<LunarPluginFlags> = {
     leather: options.plugins?.leather ?? true,
     apparel: options.plugins?.apparel ?? true,
+    mesher: options.plugins?.mesher ?? true,
     mannequin: options.plugins?.mannequin ?? true,
     fabrication: options.plugins?.fabrication ?? true,
     physics: options.plugins?.physics ?? true,
@@ -114,6 +120,9 @@ export function createLunarRuntime(options: CreateLunarRuntimeOptions = {}): Lun
       const s = ctx.get('lunar');
       if (!s) throw new Error('LunarService is not active');
       return s;
+    },
+    get mesher(): MesherService | undefined {
+      return ctx.get('mesher');
     },
     get mannequin(): MannequinService | undefined {
       return ctx.get('mannequin');

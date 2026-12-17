@@ -17,6 +17,7 @@ import type {
   ExportLayerContribution,
   LunarIr,
   MaterialProfileDefinition,
+  PanelMesherPlugin,
   ParsedBlock,
   ResolvedMaterial,
   ResolvedPropertyValue,
@@ -145,6 +146,7 @@ export interface LunarCapabilitiesSnapshot {
   exportContributors: Array<{ id: string; domain: string }>;
   fixtureKinds: Array<{ kind: string; domain: string }>;
   compilers: string[];
+  meshers: Array<{ id: string; label: string }>;
   solvers: SolverStatus[];
 }
 
@@ -186,6 +188,7 @@ export class LunarService extends Service {
   private readonly exportContributors = new Map<string, ExportLayerContributor>();
   private readonly fixtureValidators = new Map<string, FixtureValidator>();
   private readonly compilers = new Map<string, SourceCompiler>();
+  private readonly meshers = new Map<string, PanelMesherPlugin>();
   private readonly solvers = new Map<string, PhysicsSolverPlugin>();
 
   private lastResult: CompileResult | null = null;
@@ -499,6 +502,19 @@ export class LunarService extends Service {
     return this.registerMapEntry(this.compilers, languageId, compiler, ownerCtx);
   }
 
+  registerMesher(mesher: PanelMesherPlugin, ownerCtx?: Context): () => void {
+    return this.registerMapEntry(this.meshers, mesher.id, mesher, ownerCtx);
+  }
+
+  getMesher(id?: string): PanelMesherPlugin | undefined {
+    if (id) return this.meshers.get(id);
+    return this.meshers.values().next().value;
+  }
+
+  listMeshers(): PanelMesherPlugin[] {
+    return [...this.meshers.values()];
+  }
+
   registerSolver(solver: PhysicsSolverPlugin, ownerCtx?: Context): () => void {
     return this.registerMapEntry(this.solvers, solver.id, solver, ownerCtx);
   }
@@ -612,6 +628,7 @@ export class LunarService extends Service {
         .map((f) => ({ kind: f.kind, domain: f.domain }))
         .sort((a, b) => a.kind.localeCompare(b.kind)),
       compilers: [...this.compilers.keys()].sort(),
+      meshers: [...this.meshers.values()].map((m) => ({ id: m.id, label: m.label })),
       solvers: [...this.solvers.values()].map((s) => s.status),
     };
   }
