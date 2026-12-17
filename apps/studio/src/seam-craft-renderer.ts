@@ -1,0 +1,1094 @@
+import * as THREE from 'three';
+import {
+  resolvePanelAppearance,
+  type CompiledPanel,
+  type CompiledSeam,
+  type LunarIr,
+  type PanelMesh3D,
+  type Point2D,
+} from '@lunarstitch/core';
+
+export interface BoundSurfacePoint {
+  panelName: string;
+  triV0: number;
+  triV1: number;
+  triV2: number;
+  b0: number;
+  b1: number;
+  b2: number;
+}
+
+export interface BoundStitchInstance {
+  panelName: string;
+  start: BoundSurfacePoint;
+  end: BoundSurfacePoint;
+  /** Diameter of thread in meters (slightly boosted for crisp viewport legibility). */
+  radiusM: number;
+  /** Surface normal lift in meters (e.g. half leather thickness for double-sided saddle stitch). */
+  normalOffsetM: number;
+  /** Whether to mirror the stitch on the opposite face too (authentic saddle stitch passes through both faces). */
+  bothFaces: boolean;
+  /** Slant angle (radians) in tangent plane (e.g. +14 deg European slanted saddle stitch). */
+  slantRad: number;
+  colorHex: number;
+  kind: 'saddle' | 'topstitch' | 'plain' | 'dart';
+}
+
+export interface BoundPunchInstance {
+  panelName: string;
+  point: BoundSurfacePoint;
+  tangentPt: BoundSurfacePoint;
+  radiusM: number;
+  normalOffsetM: number;
+  bothFaces: boolean;
+}
+
+export interface PanelSeamCreaseProfile {
+  /** Per-vertex smooth proximity weight in [0, 1] (1 right at seam/dart edge, 0 beyond 14mm). */
+  weights: Float32Array;
+  /** Per-vertex micro-AO multiplier in [0.78, 1.0] (RGB vertex color factor). */
+  aoColors: Float32Array;
+  /** Per-vertex 2D unit direction (dx, dy) toward nearest seam/dart edge, mapped onto 3D tangent frame. */
+  dir2dX: Float32Array;
+  dir2dY: Float32Array;
+  /** Precomputed tangent-frame reference triangle vertex pair per vertex for O(1) 3D crease tilting. */
+  refTriV0: Int32Array;
+  refTriV1: Int32Array;
+  refTriV2: Int32Array;
+  /** Precomputed 2D inverse basis (a,b,c,d) mapping 2D dir -> linear combo of (v1-v0, v2-v0). */
+  refWeight1: Float32Array;
+  refWeight2: Float32Array;
+  creaseStrength: number;
+}
+
+export interface LeatherEdgeRimSpec {
+  panelName: string;
+  /** Ordered boundary edges [vA0, vB0, vA1, vB1, ...] belonging to outer cut contour. */
+  boundaryEdges: Int32Array;
+  thicknessM: number;
+  edgeColorHex: number;
+}
+
+export interface CompiledCraftVisuals {
+  stitches: BoundStitchInstance[];
+  punches: BoundPunchInstance[];
+  /** Total GPU instances needed for stitches (counting bothFaces as 2). */
+  totalStitchInstances: number;
+  totalPunchInstances: number;
+  creasesByPanel: Map<string, PanelSeamCreaseProfile>;
+  leatherRims: LeatherEdgeRimSpec[];
+}
+
+/**
+ * Finds the exact (or closest clamped) triangle and barycentric weights for a 2D point
+ * `(px, py)` in `pm.panelCoordsMm`. Runs once on topology rebuild.
+ */
+function bindPoint2DToMesh(pm: PanelMesh3D, px: number, py: number): BoundSurfacePoint | null {
+  const coords = pm.panelCoordsMm;
+  const idx = pm.indices;
+  const triCount = idx.length / 3;
+  if (triCount === 0 || coords.length === 0) return null;
+
+  let bestTri = -1;
+  let bestB0 = 1;
+  let bestB1 = 0;
+  let bestB2 = 0;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+
+  for (let t = 0; t < triCount; t += 1) {
+    const v0 = idx[t * 3];
+    const v1 = idx[t * 3 + 1];
+    const v2 = idx[t * 3 + 2];
+    const x0 = coords[v0 * 2];
+    const y0 = coords[v0 * 2 + 1];
+    const x1 = coords[v1 * 2];
+    const y1 = coords[v1 * 2 + 1];
+    const x2 = coords[v2 * 2];
+    const y2 = coords[v2 * 2 + 1];
+
+    // Quick AABB reject when we already have an exact hit or tight candidate
+    const minX = Math.min(x0, x1, x2);
+    const maxX = Math.max(x0, x1, x2);
+    const minY = Math.min(y0, y1, y2);
+    const maxY = Math.max(y0, y1, y2);
+    const dxBox = px < minX ? minX - px : px > maxX ? px - maxX : 0;
+    const dyBox = py < minY ? minY - py : py > maxY ? py - maxY : 0;
+    if (dxBox * dxBox + dyBox * dyBox > bestDistSq) continue;
+
+    const d00 = (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0);
+    const d01 = (x1 - x0) * (x2 - x0) + (y1 - y0) * (y2 - y0);
+    const d11 = (x2 - x0) * (x2 - x0) + (y2 - y0) * (y2 - y0);
+    const d20 = (px - x0) * (x1 - x0) + (py - y0) * (y1 - y0);
+    const d21 = (px - x0) * (x2 - x0) + (py - y0) * (y2 - y0);
+    const denom = d00 * d11 - d01 * d01;
+    if (Math.abs(denom) < 1e-10) continue;
+
+    const b1 = (d11 * d20 - d01 * d21) / denom;
+    const b2 = (d00 * d21 - d01 * d20) / denom;
+    const b0 = 1 - b1 - b2;
+
+    if (b0 >= -1e-4 && b1 >= -1e-4 && b2 >= -1e-4) {
+      const c0 = Math.max(0, b0);
+      const c1 = Math.max(0, b1);
+      const c2 = Math.max(0, b2);
+      const s = c0 + c1 + c2 || 1;
+      return {
+        panelName: pm.panelName,
+        triV0: v0,
+        triV1: v1,
+        triV2: v2,
+        b0: c0 / s,
+        b1: c1 / s,
+        b2: c2 / s,
+      };
+    }
+
+    // Clamped projection onto triangle for boundary points slightly outside due to inset rounding
+    const c0 = Math.max(0, b0);
+    const c1 = Math.max(0, b1);
+    const c2 = Math.max(0, b2);
+    const s = c0 + c1 + c2 || 1;
+    const nb0 = c0 / s;
+    const nb1 = c1 / s;
+    const nb2 = c2 / s;
+    const cx = nb0 * x0 + nb1 * x1 + nb2 * x2;
+    const cy = nb0 * y0 + nb1 * y1 + nb2 * y2;
+    const d2 = (px - cx) * (px - cx) + (py - cy) * (py - cy);
+    if (d2 < bestDistSq) {
+      bestDistSq = d2;
+      bestTri = t;
+      bestB0 = nb0;
+      bestB1 = nb1;
+      bestB2 = nb2;
+    }
+  }
+
+  if (bestTri < 0 || bestDistSq > 144) return null; // > 12mm away -> skip
+  return {
+    panelName: pm.panelName,
+    triV0: idx[bestTri * 3],
+    triV1: idx[bestTri * 3 + 1],
+    triV2: idx[bestTri * 3 + 2],
+    b0: bestB0,
+    b1: bestB1,
+    b2: bestB2,
+  };
+}
+
+/**
+ * Resamples a 2D polyline uniformly at `pitchMm` spacing, trimming `marginMm` from ends.
+ */
+function resamplePolylineMm(pts: Point2D[], pitchMm: number, marginMm: number): Point2D[] {
+  if (pts.length < 2) return [];
+  const cum: number[] = [0];
+  for (let i = 1; i < pts.length; i += 1) {
+    cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  }
+  const totalLen = cum[cum.length - 1];
+  if (totalLen < pitchMm * 1.2) return [];
+
+  const effMargin = Math.min(marginMm, totalLen * 0.12);
+  const usable = Math.max(pitchMm, totalLen - 2 * effMargin);
+  const steps = Math.max(2, Math.round(usable / pitchMm));
+  const stepLen = usable / steps;
+
+  const out: Point2D[] = [];
+  let seg = 0;
+  for (let k = 0; k <= steps; k += 1) {
+    const s = effMargin + k * stepLen;
+    while (seg + 1 < cum.length - 1 && cum[seg + 1] < s) seg += 1;
+    const segLen = Math.max(1e-6, cum[seg + 1] - cum[seg]);
+    const t = Math.max(0, Math.min(1, (s - cum[seg]) / segLen));
+    out.push({
+      x: pts[seg].x + (pts[seg + 1].x - pts[seg].x) * t,
+      y: pts[seg].y + (pts[seg + 1].y - pts[seg].y) * t,
+    });
+  }
+  return out;
+}
+
+/**
+ * Offsets a 2D polyline inward toward the panel centroid by `insetMm` (used to place
+ * topstitch rows & plain-seam stitch lines slightly inside raw cut/sew edges).
+ */
+function offsetPolylineInward(pts: Point2D[], panel: CompiledPanel, insetMm: number): Point2D[] {
+  if (insetMm <= 1e-4 || pts.length < 2) return pts;
+  const poly = panel.sewOutline ?? panel.outline;
+  let cx = 0;
+  let cy = 0;
+  for (const p of poly) {
+    cx += p.x;
+    cy += p.y;
+  }
+  cx /= Math.max(1, poly.length);
+  cy /= Math.max(1, poly.length);
+
+  return pts.map((p, i) => {
+    const prev = pts[Math.max(0, i - 1)];
+    const next = pts[Math.min(pts.length - 1, i + 1)];
+    const tx = next.x - prev.x;
+    const ty = next.y - prev.y;
+    const tLen = Math.hypot(tx, ty) || 1;
+    // Candidate perpendicular normal
+    let nx = -ty / tLen;
+    let ny = tx / tLen;
+    // Orient toward panel interior
+    if (nx * (cx - p.x) + ny * (cy - p.y) < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+    return { x: p.x + nx * insetMm, y: p.y + ny * insetMm };
+  });
+}
+
+function pickCraftThreadColorHex(
+  seam: CompiledSeam,
+  baseRgb: [number, number, number, number],
+  isLeather: boolean,
+  isDenim: boolean,
+): number {
+  const [r, g, b] = baseRgb;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  if (isLeather) {
+    // Classic waxed linen ecru/cream cord on dark veg-tan leather; deep espresso cord on pale natural leather
+    return lum < 0.35 ? 0xe7d3b0 : 0x4c301c;
+  }
+  if (isDenim) {
+    // Iconic golden-copper denim topstitching
+    return 0xd9963c;
+  }
+  // Refined tailored tonal contrast on linen / cotton / wool / silk
+  const c = new THREE.Color().setRGB(r, g, b);
+  const hsl = { h: 0, s: 0, l: 0 };
+  c.getHSL(hsl);
+  const nextL = lum > 0.35 ? Math.max(0.08, hsl.l - 0.16) : Math.min(0.88, hsl.l + 0.22);
+  c.setHSL(hsl.h, Math.min(1, hsl.s * 0.9), nextL);
+  return c.getHex();
+}
+
+function pickBurnishedEdgeColorHex(baseRgb: [number, number, number, number]): number {
+  const c = new THREE.Color().setRGB(
+    Math.max(0.02, baseRgb[0] * 0.34),
+    Math.max(0.015, baseRgb[1] * 0.3),
+    Math.max(0.01, baseRgb[2] * 0.28),
+  );
+  return c.getHex();
+}
+
+function pointToSegment2D(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): { distSq: number; cx: number; cy: number } {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const lenSq = abx * abx + aby * aby;
+  let t = lenSq > 1e-10 ? ((px - ax) * abx + (py - ay) * aby) / lenSq : 0;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  const cx = ax + abx * t;
+  const cy = ay + aby * t;
+  return { distSq: (px - cx) * (px - cx) + (py - cy) * (py - cy), cx, cy };
+}
+
+/**
+ * Computes per-vertex seam/dart proximity, micro-AO vertex colors, and 2D-to-3D crease
+ * normal tilt weights so seams & pressed darts exhibit crisp CLO3D-grade groove shading.
+ */
+function buildPanelCreaseProfile(
+  pm: PanelMesh3D,
+  seamPolylinesMm: Point2D[][],
+  isLeather: boolean,
+): PanelSeamCreaseProfile {
+  const vCount = pm.positions.length / 3;
+  const coords = pm.panelCoordsMm;
+  const weights = new Float32Array(vCount);
+  const aoColors = new Float32Array(vCount * 3);
+  const dir2dX = new Float32Array(vCount);
+  const dir2dY = new Float32Array(vCount);
+  const refTriV0 = new Int32Array(vCount).fill(-1);
+  const refTriV1 = new Int32Array(vCount);
+  const refTriV2 = new Int32Array(vCount);
+  const refWeight1 = new Float32Array(vCount);
+  const refWeight2 = new Float32Array(vCount);
+
+  // Collect all seam polylines + dart slit leg polylines in 2D mm
+  const allLines: Point2D[][] = [...seamPolylinesMm];
+  if (pm.dartSlits) {
+    for (const slit of pm.dartSlits) {
+      const makeLeg = (verts: number[]) =>
+        [slit.apexVertex, ...verts]
+          .filter((v) => v * 2 + 1 < coords.length)
+          .map((v) => ({ x: coords[v * 2], y: coords[v * 2 + 1] }));
+      allLines.push(makeLeg(slit.leftLegVertices));
+      allLines.push(makeLeg(slit.rightLegVertices));
+    }
+  }
+
+  const influenceMm = isLeather ? 10 : 15;
+  const influenceSq = influenceMm * influenceMm;
+  const aoStrength = isLeather ? 0.14 : 0.18;
+  const creaseStrength = isLeather ? 0.22 : 0.42;
+
+  for (let v = 0; v < vCount; v += 1) {
+    const px = coords[v * 2] ?? 0;
+    const py = coords[v * 2 + 1] ?? 0;
+    let bestDistSq = influenceSq;
+    let nearX = px;
+    let nearY = py;
+
+    for (const line of allLines) {
+      for (let i = 0; i + 1 < line.length; i += 1) {
+        const res = pointToSegment2D(px, py, line[i].x, line[i].y, line[i + 1].x, line[i + 1].y);
+        if (res.distSq < bestDistSq) {
+          bestDistSq = res.distSq;
+          nearX = res.cx;
+          nearY = res.cy;
+        }
+      }
+    }
+
+    if (bestDistSq < influenceSq) {
+      const d = Math.sqrt(bestDistSq);
+      const t = 1 - d / influenceMm;
+      const w = t * t;
+      weights[v] = w;
+      const dx = nearX - px;
+      const dy = nearY - py;
+      const dLen = Math.hypot(dx, dy);
+      if (dLen > 1e-4) {
+        dir2dX[v] = dx / dLen;
+        dir2dY[v] = dy / dLen;
+      }
+      // Micro-AO valley darkening right inside the seam/dart groove
+      const ao = 1 - aoStrength * w;
+      aoColors[v * 3] = ao;
+      aoColors[v * 3 + 1] = ao * 0.992;
+      aoColors[v * 3 + 2] = ao * 0.985;
+    } else {
+      aoColors[v * 3] = 1;
+      aoColors[v * 3 + 1] = 1;
+      aoColors[v * 3 + 2] = 1;
+    }
+  }
+
+  // Bind one non-degenerate incident triangle per weighted vertex to map 2D crease dir -> 3D tangent in O(1)
+  const idx = pm.indices;
+  for (let t = 0; t < idx.length; t += 3) {
+    const i0 = idx[t];
+    const i1 = idx[t + 1];
+    const i2 = idx[t + 2];
+    const x0 = coords[i0 * 2];
+    const y0 = coords[i0 * 2 + 1];
+    const ux = coords[i1 * 2] - x0;
+    const uy = coords[i1 * 2 + 1] - y0;
+    const vx = coords[i2 * 2] - x0;
+    const vy = coords[i2 * 2 + 1] - y0;
+    const det = ux * vy - uy * vx;
+    if (Math.abs(det) < 1e-6) continue;
+    const invDet = 1 / det;
+
+    for (const v of [i0, i1, i2]) {
+      if (weights[v] <= 1e-4 || refTriV0[v] !== -1) continue;
+      let dx = dir2dX[v];
+      let dy = dir2dY[v];
+      if (dx === 0 && dy === 0) {
+        // Vertex sits directly on seam edge -> point away from triangle centroid (toward edge exterior)
+        const cx = (x0 + coords[i1 * 2] + coords[i2 * 2]) / 3;
+        const cy = (y0 + coords[i1 * 2 + 1] + coords[i2 * 2 + 1]) / 3;
+        const ox = coords[v * 2] - cx;
+        const oy = coords[v * 2 + 1] - cy;
+        const oLen = Math.hypot(ox, oy) || 1;
+        dx = ox / oLen;
+        dy = oy / oLen;
+      }
+      refTriV0[v] = i0;
+      refTriV1[v] = i1;
+      refTriV2[v] = i2;
+      refWeight1[v] = (dx * vy - dy * vx) * invDet;
+      refWeight2[v] = (ux * dy - uy * dx) * invDet;
+    }
+  }
+
+  return {
+    weights,
+    aoColors,
+    dir2dX,
+    dir2dY,
+    refTriV0,
+    refTriV1,
+    refTriV2,
+    refWeight1,
+    refWeight2,
+    creaseStrength,
+  };
+}
+
+/**
+ * Extracts boundary edges (edges belonging to exactly one triangle) for building
+ * a real physical thickness burnished leather edge rim.
+ */
+function extractBoundaryEdges(indices: number[]): Int32Array {
+  const edgeMap = new Map<string, { a: number; b: number; count: number }>();
+  for (let t = 0; t < indices.length; t += 3) {
+    const tri = [indices[t], indices[t + 1], indices[t + 2]];
+    for (let k = 0; k < 3; k += 1) {
+      const a = tri[k];
+      const b = tri[(k + 1) % 3];
+      const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+      const existing = edgeMap.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        edgeMap.set(key, { a, b, count: 1 });
+      }
+    }
+  }
+  const out: number[] = [];
+  for (const e of edgeMap.values()) {
+    if (e.count === 1) {
+      out.push(e.a, e.b);
+    }
+  }
+  return new Int32Array(out);
+}
+
+/**
+ * Compiles all Layer 1 (3D barycentric stitches + pricking-iron punch holes) and
+ * Layer 2 (seam crease profiles + true-thickness burnished leather edge rims) directly
+ * from `LunarIr` and `PanelMesh3D[]` with zero hardcoded project names.
+ */
+export function compileCraftVisuals(
+  ir: LunarIr | null,
+  panelMeshes: PanelMesh3D[],
+): CompiledCraftVisuals {
+  const stitches: BoundStitchInstance[] = [];
+  const punches: BoundPunchInstance[] = [];
+  const creasesByPanel = new Map<string, PanelSeamCreaseProfile>();
+  const leatherRims: LeatherEdgeRimSpec[] = [];
+
+  if (!ir || panelMeshes.length === 0) {
+    return {
+      stitches,
+      punches,
+      totalStitchInstances: 0,
+      totalPunchInstances: 0,
+      creasesByPanel,
+      leatherRims,
+    };
+  }
+
+  const meshByPanel = new Map(panelMeshes.map((m) => [m.panelName, m]));
+  const seamLinesByPanel = new Map<string, Point2D[][]>();
+  for (const pm of panelMeshes) seamLinesByPanel.set(pm.panelName, []);
+
+  // 1. Compile all IR seams into barycentric-bound 3D stitches (and pricking punches for leather)
+  for (const seam of Object.values(ir.seams)) {
+    const pathA = ir.paths[seam.pathA];
+    const pathB = ir.paths[seam.pathB];
+    const thread = seam.thread ? ir.threads[seam.thread] : null;
+    const isLeatherSeam =
+      seam.craftDomain === 'leather' || seam.type === 'saddle' || seam.type === 'box';
+    const rawPitch = Number(
+      (seam.plan as Record<string, unknown>)?.effectivePitchMm ??
+        (seam.plan as Record<string, unknown>)?.pitchMm ??
+        (isLeatherSeam ? 3.85 : 3.2),
+    );
+    const pitchMm = Math.max(2.6, Math.min(7.5, Number.isFinite(rawPitch) ? rawPitch : 3.6));
+    const endMarginMm = isLeatherSeam ? 3.5 : 3.0;
+    const threadDiaMm = thread?.diameter ?? (isLeatherSeam ? 0.8 : 0.3);
+
+    const processPath = (path: typeof pathA | undefined) => {
+      if (!path || path.points.length < 2) return;
+      const panel = ir.panels[path.panel];
+      const pm = meshByPanel.get(path.panel);
+      if (!panel || !pm) return;
+
+      seamLinesByPanel.get(path.panel)?.push(path.points);
+
+      const mat = ir.materials[panel.material];
+      const appearance = resolvePanelAppearance(ir, panel.name);
+      const isLeather =
+        isLeatherSeam || (mat?.profileRef ?? '').startsWith('leather.') || (mat?.thickness ?? 0) >= 1.1;
+      const isDenim =
+        !isLeather &&
+        ((mat?.profileRef ?? '').includes('denim') ||
+          (mat?.name ?? '').toLowerCase().includes('denim'));
+
+      const threadHex = pickCraftThreadColorHex(
+        seam,
+        appearance.baseColorFactor,
+        isLeather,
+        isDenim,
+      );
+      const halfThickM = ((mat?.thickness ?? (isLeather ? 1.8 : 0.45)) * 0.001) * 0.5;
+
+      // Determine stitch row offsets inward from the path (leather paths are already inset; apparel seams get crisp topstitch rows)
+      const rowOffsetsMm: number[] = isLeather
+        ? [0]
+        : isDenim || seam.type === 'french' || seam.type === 'flat_felled'
+          ? [2.4, 6.2] // Classic twin-needle topstitching!
+          : [1.8];
+
+      // Visual thread radius in meters (slightly boosted for legibility at 1.2m studio camera distance)
+      const radiusM = isLeather
+        ? Math.max(0.00075, threadDiaMm * 0.001 * 0.95)
+        : isDenim
+          ? Math.max(0.00055, threadDiaMm * 0.001 * 1.45)
+          : Math.max(0.00042, threadDiaMm * 0.001 * 1.35);
+
+      const normalOffsetM = isLeather ? halfThickM + radiusM * 0.08 : 0.00032;
+      const slantRad = isLeather ? (14 * Math.PI) / 180 : 0;
+
+      for (const rowOffMm of rowOffsetsMm) {
+        const shifted = offsetPolylineInward(path.points, panel, rowOffMm);
+        const samples = resamplePolylineMm(shifted, pitchMm, endMarginMm);
+        if (samples.length < 2) continue;
+
+        const boundPts = samples.map((pt) => bindPoint2DToMesh(pm, pt.x, pt.y));
+        for (let k = 0; k < boundPts.length - 1; k += 1) {
+          const a = boundPts[k];
+          const b = boundPts[k + 1];
+          if (!a || !b) continue;
+          stitches.push({
+            panelName: panel.name,
+            start: a,
+            end: b,
+            radiusM,
+            normalOffsetM,
+            bothFaces: isLeather,
+            slantRad,
+            colorHex: threadHex,
+            kind: isLeather ? 'saddle' : isDenim || seam.type === 'french' ? 'topstitch' : 'plain',
+          });
+        }
+
+        // Leather French pricking-iron punch holes at each stitch puncture
+        if (isLeather) {
+          for (let k = 0; k < boundPts.length; k += 1) {
+            const p = boundPts[k];
+            const tanPt = boundPts[k + 1] ?? boundPts[k - 1];
+            if (!p || !tanPt) continue;
+            punches.push({
+              panelName: panel.name,
+              point: p,
+              tangentPt: tanPt,
+              radiusM: Math.max(0.0007, radiusM * 0.92),
+              normalOffsetM: halfThickM + 0.00008,
+              bothFaces: true,
+            });
+          }
+        }
+      }
+    };
+
+    processPath(pathA);
+    processPath(pathB);
+  }
+
+  // 2. Compile delicate tailored dart stitching along every cut-open & zipped dart slit
+  for (const pm of panelMeshes) {
+    const panel = ir.panels[pm.panelName];
+    if (!panel || !pm.dartSlits || pm.dartSlits.length === 0) continue;
+    const mat = ir.materials[panel.material];
+    const appearance = resolvePanelAppearance(ir, panel.name);
+    const isDenim =
+      (mat?.profileRef ?? '').includes('denim') || (mat?.name ?? '').toLowerCase().includes('denim');
+    const c = new THREE.Color().setRGB(
+      appearance.baseColorFactor[0],
+      appearance.baseColorFactor[1],
+      appearance.baseColorFactor[2],
+    );
+    const hsl = { h: 0, s: 0, l: 0 };
+    c.getHSL(hsl);
+    c.setHSL(hsl.h, hsl.s * 0.9, Math.max(0.08, hsl.l - 0.14));
+    const dartThreadHex = isDenim ? 0xd9963c : c.getHex();
+
+    for (const slit of pm.dartSlits) {
+      // Stitch along the left leg slightly inward from the fold so once closed it reads as a crisp tailored dart seam
+      const legVerts = [slit.apexVertex, ...slit.leftLegVertices];
+      const legPts: Point2D[] = legVerts
+        .filter((v) => v * 2 + 1 < pm.panelCoordsMm.length)
+        .map((v) => ({ x: pm.panelCoordsMm[v * 2], y: pm.panelCoordsMm[v * 2 + 1] }));
+      const samples = resamplePolylineMm(legPts, 3.4, 2.0);
+      const boundPts = samples.map((pt) => bindPoint2DToMesh(pm, pt.x, pt.y));
+      for (let k = 0; k < boundPts.length - 1; k += 1) {
+        const a = boundPts[k];
+        const b = boundPts[k + 1];
+        if (!a || !b) continue;
+        stitches.push({
+          panelName: panel.name,
+          start: a,
+          end: b,
+          radiusM: isDenim ? 0.0005 : 0.00038,
+          normalOffsetM: 0.00035,
+          bothFaces: false,
+          slantRad: 0,
+          colorHex: dartThreadHex,
+          kind: 'dart',
+        });
+      }
+    }
+  }
+
+  // 3. Build Layer 2 seam crease normal + micro-AO profiles & burnished leather edge rims
+  for (const pm of panelMeshes) {
+    const panel = ir.panels[pm.panelName];
+    if (!panel) continue;
+    const mat = ir.materials[panel.material];
+    const appearance = resolvePanelAppearance(ir, panel.name);
+    const isLeather = (mat?.profileRef ?? '').startsWith('leather.') || (mat?.thickness ?? 0) >= 1.1;
+
+    const lines = seamLinesByPanel.get(pm.panelName) ?? [];
+    if (lines.length > 0 || (pm.dartSlits && pm.dartSlits.length > 0)) {
+      creasesByPanel.set(pm.panelName, buildPanelCreaseProfile(pm, lines, isLeather));
+    }
+
+    if (isLeather && pm.indices.length > 0) {
+      const thicknessM = Math.max(0.0012, (mat?.thickness ?? 1.8) * 0.001);
+      leatherRims.push({
+        panelName: pm.panelName,
+        boundaryEdges: extractBoundaryEdges(pm.indices),
+        thicknessM,
+        edgeColorHex: pickBurnishedEdgeColorHex(appearance.baseColorFactor),
+      });
+    }
+  }
+
+  let totalStitchInstances = 0;
+  for (const s of stitches) totalStitchInstances += s.bothFaces ? 2 : 1;
+  let totalPunchInstances = 0;
+  for (const p of punches) totalPunchInstances += p.bothFaces ? 2 : 1;
+
+  return {
+    stitches,
+    punches,
+    totalStitchInstances,
+    totalPunchInstances,
+    creasesByPanel,
+    leatherRims,
+  };
+}
+
+/**
+ * Applies Layer 2 seam/dart crease normal perturbation directly onto `normals` in-place
+ * (zero heap allocations, runs at 60fps alongside live AVBD simulation).
+ */
+export function applySeamCreaseNormals(
+  positions: number[] | Float32Array,
+  normals: Float32Array,
+  profile: PanelSeamCreaseProfile | undefined,
+): void {
+  if (!profile) return;
+  const vCount = profile.weights.length;
+  const strength = profile.creaseStrength;
+  for (let v = 0; v < vCount; v += 1) {
+    const w = profile.weights[v];
+    if (w <= 1e-4) continue;
+    const i0 = profile.refTriV0[v];
+    if (i0 < 0) continue;
+    const i1 = profile.refTriV1[v];
+    const i2 = profile.refTriV2[v];
+    const rw1 = profile.refWeight1[v];
+    const rw2 = profile.refWeight2[v];
+
+    // Map 2D crease direction into current deformed 3D triangle tangent vector
+    const e1x = positions[i1 * 3] - positions[i0 * 3];
+    const e1y = positions[i1 * 3 + 1] - positions[i0 * 3 + 1];
+    const e1z = positions[i1 * 3 + 2] - positions[i0 * 3 + 2];
+    const e2x = positions[i2 * 3] - positions[i0 * 3];
+    const e2y = positions[i2 * 3 + 1] - positions[i0 * 3 + 1];
+    const e2z = positions[i2 * 3 + 2] - positions[i0 * 3 + 2];
+
+    let tx = rw1 * e1x + rw2 * e2x;
+    let ty = rw1 * e1y + rw2 * e2y;
+    let tz = rw1 * e1z + rw2 * e2z;
+    const tLen = Math.hypot(tx, ty, tz);
+    if (tLen < 1e-8) continue;
+    tx /= tLen;
+    ty /= tLen;
+    tz /= tLen;
+
+    const v3 = v * 3;
+    const tilt = strength * w;
+    const nx = normals[v3] + tx * tilt;
+    const ny = normals[v3 + 1] + ty * tilt;
+    const nz = normals[v3 + 2] + tz * tilt;
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    normals[v3] = nx / nLen;
+    normals[v3 + 1] = ny / nLen;
+    normals[v3 + 2] = nz / nLen;
+  }
+}
+
+/**
+ * Builds a custom arched 3D thread stitch capsule spanning Z in [-0.5, +0.5],
+ * arching smoothly above +Y at midpoint and dipping into the needle holes at both ends.
+ * Normalized to length = 1 along Z and radius = 1 in XY.
+ */
+export function createArchedStitchGeometry(): THREE.BufferGeometry {
+  const segsAlong = 5;
+  const radialSegs = 6;
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= segsAlong; i += 1) {
+    const t = i / segsAlong; // 0..1
+    const z = t - 0.5;
+    // Smooth parabolic arch: dips -0.45 into puncture holes at ends, crowns +0.65 above fabric at midpoint
+    const archY = Math.sin(t * Math.PI) * 1.1 - 0.45;
+    // Slight pinch at entry/exit needle holes
+    const rScale = 0.68 + 0.32 * Math.sin(t * Math.PI);
+    for (let j = 0; j < radialSegs; j += 1) {
+      const ang = (j / radialSegs) * Math.PI * 2;
+      const cx = Math.cos(ang);
+      const cy = Math.sin(ang);
+      positions.push(cx * rScale, archY + cy * rScale, z);
+      normals.push(cx, cy, 0);
+    }
+  }
+
+  for (let i = 0; i < segsAlong; i += 1) {
+    for (let j = 0; j < radialSegs; j += 1) {
+      const jNext = (j + 1) % radialSegs;
+      const a = i * radialSegs + j;
+      const b = i * radialSegs + jNext;
+      const c = (i + 1) * radialSegs + j;
+      const d = (i + 1) * radialSegs + jNext;
+      indices.push(a, b, d, a, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a small recessed slanted oval slit for leather French pricking-iron punch marks.
+ */
+export function createPrickingPunchGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(0.55, 0.55, 0.35, 8);
+  // Elongate along slanted chisel axis (1.6 : 0.65 oval slit)
+  geo.scale(0.65, 1.0, 1.55);
+  return geo;
+}
+
+/**
+ * Creates a reusable BufferGeometry for a panel's true-thickness burnished leather edge rim
+ * (each boundary edge becomes 1 crisp quad = 2 triangles spanning -t/2 to +t/2 along vertex normals).
+ */
+export function createLeatherEdgeRimGeometry(spec: LeatherEdgeRimSpec): THREE.BufferGeometry {
+  const edgeCount = spec.boundaryEdges.length / 2;
+  const positions = new Float32Array(edgeCount * 4 * 3);
+  const normals = new Float32Array(edgeCount * 4 * 3);
+  const indices = new Uint32Array(edgeCount * 6);
+  for (let e = 0; e < edgeCount; e += 1) {
+    const vBase = e * 4;
+    const iBase = e * 6;
+    indices[iBase] = vBase;
+    indices[iBase + 1] = vBase + 1;
+    indices[iBase + 2] = vBase + 2;
+    indices[iBase + 3] = vBase + 1;
+    indices[iBase + 4] = vBase + 3;
+    indices[iBase + 5] = vBase + 2;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  return geo;
+}
+
+/**
+ * Updates a leather panel's burnished edge rim BufferGeometry in-place at 60fps from live positions & normals.
+ */
+export function updateLeatherEdgeRimGeometry(
+  geo: THREE.BufferGeometry,
+  spec: LeatherEdgeRimSpec,
+  positions: number[] | Float32Array,
+  normals: Float32Array,
+): void {
+  const posAttr = geo.getAttribute('position') as THREE.BufferAttribute | undefined;
+  const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
+  if (!posAttr || !normAttr) return;
+  const outP = posAttr.array as Float32Array;
+  const outN = normAttr.array as Float32Array;
+  const halfT = spec.thicknessM * 0.5;
+  const edges = spec.boundaryEdges;
+  const edgeCount = edges.length / 2;
+
+  for (let e = 0; e < edgeCount; e += 1) {
+    const a = edges[e * 2] * 3;
+    const b = edges[e * 2 + 1] * 3;
+    const ax = positions[a];
+    const ay = positions[a + 1];
+    const az = positions[a + 2];
+    const bx = positions[b];
+    const by = positions[b + 1];
+    const bz = positions[b + 2];
+
+    const anx = normals[a];
+    const any = normals[a + 1];
+    const anz = normals[a + 2];
+    const bnx = normals[b];
+    const bny = normals[b + 1];
+    const bnz = normals[b + 2];
+
+    // 4 quad corners: a+, b+, a-, b-
+    const pBase = e * 12;
+    outP[pBase] = ax + anx * halfT;
+    outP[pBase + 1] = ay + any * halfT;
+    outP[pBase + 2] = az + anz * halfT;
+
+    outP[pBase + 3] = bx + bnx * halfT;
+    outP[pBase + 4] = by + bny * halfT;
+    outP[pBase + 5] = bz + bnz * halfT;
+
+    outP[pBase + 6] = ax - anx * halfT;
+    outP[pBase + 7] = ay - any * halfT;
+    outP[pBase + 8] = az - anz * halfT;
+
+    outP[pBase + 9] = bx - bnx * halfT;
+    outP[pBase + 10] = by - bny * halfT;
+    outP[pBase + 11] = bz - bnz * halfT;
+
+    // Edge outward normal = normalize(edgeDir x avgSurfNormal)
+    const ex = bx - ax;
+    const ey = by - ay;
+    const ez = bz - az;
+    const snx = anx + bnx;
+    const sny = any + bny;
+    const snz = anz + bnz;
+    let onx = ey * snz - ez * sny;
+    let ony = ez * snx - ex * snz;
+    let onz = ex * sny - ey * snx;
+    const oLen = Math.hypot(onx, ony, onz) || 1;
+    onx /= oLen;
+    ony /= oLen;
+    onz /= oLen;
+
+    for (let k = 0; k < 4; k += 1) {
+      outN[pBase + k * 3] = onx;
+      outN[pBase + k * 3 + 1] = ony;
+      outN[pBase + k * 3 + 2] = onz;
+    }
+  }
+
+  posAttr.needsUpdate = true;
+  normAttr.needsUpdate = true;
+  geo.computeBoundingSphere();
+}
+
+const _p0 = new THREE.Vector3();
+const _p1 = new THREE.Vector3();
+const _mid = new THREE.Vector3();
+const _n = new THREE.Vector3();
+const _dir = new THREE.Vector3();
+const _side = new THREE.Vector3();
+const _basis = new THREE.Matrix4();
+const _mat = new THREE.Matrix4();
+const _scale = new THREE.Vector3();
+const _quat = new THREE.Quaternion();
+const _color = new THREE.Color();
+
+function evalBoundPoint(
+  bp: BoundSurfacePoint,
+  positions: number[] | Float32Array,
+  normals: Float32Array,
+  outPos: THREE.Vector3,
+  outNorm: THREE.Vector3,
+): void {
+  const i0 = bp.triV0 * 3;
+  const i1 = bp.triV1 * 3;
+  const i2 = bp.triV2 * 3;
+  outPos.set(
+    bp.b0 * positions[i0] + bp.b1 * positions[i1] + bp.b2 * positions[i2],
+    bp.b0 * positions[i0 + 1] + bp.b1 * positions[i1 + 1] + bp.b2 * positions[i2 + 1],
+    bp.b0 * positions[i0 + 2] + bp.b1 * positions[i1 + 2] + bp.b2 * positions[i2 + 2],
+  );
+  outNorm
+    .set(
+      bp.b0 * normals[i0] + bp.b1 * normals[i1] + bp.b2 * normals[i2],
+      bp.b0 * normals[i0 + 1] + bp.b1 * normals[i1 + 1] + bp.b2 * normals[i2 + 1],
+      bp.b0 * normals[i0 + 2] + bp.b1 * normals[i1 + 2] + bp.b2 * normals[i2 + 2],
+    )
+    .normalize();
+}
+
+/**
+ * Updates all 3D InstancedMesh stitches & pricking-iron punch marks in-place at 60fps
+ * directly from live deformed panel positions and normals.
+ */
+export function updateCraftInstancedMeshes(
+  craft: CompiledCraftVisuals,
+  stitchInstMesh: THREE.InstancedMesh | null,
+  punchInstMesh: THREE.InstancedMesh | null,
+  panelMeshesByName: Map<string, PanelMesh3D>,
+  normalsByPanel: Map<string, Float32Array>,
+  mannequinCenterZ: number | null,
+  writeColors = false,
+): void {
+  if (stitchInstMesh && craft.totalStitchInstances > 0) {
+    let idx = 0;
+    const _n0 = new THREE.Vector3();
+    const _n1 = new THREE.Vector3();
+
+    for (let sIdx = 0; sIdx < craft.stitches.length; sIdx += 1) {
+      const s = craft.stitches[sIdx];
+      const pm = panelMeshesByName.get(s.panelName);
+      const norms = normalsByPanel.get(s.panelName);
+      if (!pm || !norms) continue;
+
+      evalBoundPoint(s.start, pm.positions, norms, _p0, _n0);
+      evalBoundPoint(s.end, pm.positions, norms, _p1, _n1);
+      _n.copy(_n0).add(_n1);
+      if (_n.lengthSq() < 1e-10) _n.set(0, 1, 0);
+      else _n.normalize();
+
+      _mid.copy(_p0).add(_p1).multiplyScalar(0.5);
+
+      // For apparel wrapped on a mannequin, guarantee stitch normal points OUTWARD away from torso spine!
+      if (!s.bothFaces && mannequinCenterZ !== null) {
+        const dotOut = _n.x * _mid.x + _n.z * (_mid.z - mannequinCenterZ);
+        if (dotOut < 0) _n.negate();
+      }
+
+      _dir.copy(_p1).sub(_p0);
+      const segLen = _dir.length();
+      if (segLen < 1e-5) {
+        _scale.set(0, 0, 0);
+        _mat.makeScale(0, 0, 0);
+        stitchInstMesh.setMatrixAt(idx++, _mat);
+        if (s.bothFaces) stitchInstMesh.setMatrixAt(idx++, _mat);
+        continue;
+      }
+      _dir.multiplyScalar(1 / segLen);
+      // Orthogonalize tangent against surface normal
+      _dir.addScaledVector(_n, -_dir.dot(_n)).normalize();
+      _side.crossVectors(_n, _dir).normalize();
+
+      // Apply authentic slanted saddle stitch angle (14 deg) in tangent plane
+      if (s.slantRad !== 0) {
+        const cosA = Math.cos(s.slantRad);
+        const sinA = Math.sin(s.slantRad);
+        const dx = _dir.x * cosA + _side.x * sinA;
+        const dy = _dir.y * cosA + _side.y * sinA;
+        const dz = _dir.z * cosA + _side.z * sinA;
+        _dir.set(dx, dy, dz).normalize();
+        _side.crossVectors(_n, _dir).normalize();
+      }
+
+      // Stitch dash fills ~84% of pitch (leaves crisp natural stitch separation!)
+      const dashLen = segLen * (s.kind === 'saddle' ? 0.92 : 0.8);
+      const writeFace = (faceSign: number) => {
+        const fnX = _n.x * faceSign;
+        const fnY = _n.y * faceSign;
+        const fnZ = _n.z * faceSign;
+        const sx = _side.x * faceSign;
+        const sy = _side.y * faceSign;
+        const sz = _side.z * faceSign;
+
+        _basis.set(
+          sx, fnX, _dir.x, 0,
+          sy, fnY, _dir.y, 0,
+          sz, fnZ, _dir.z, 0,
+          0, 0, 0, 1,
+        );
+        _quat.setFromRotationMatrix(_basis);
+        _scale.set(s.radiusM, s.radiusM, dashLen);
+        _mat.compose(
+          _p0.set(
+            _mid.x + fnX * s.normalOffsetM,
+            _mid.y + fnY * s.normalOffsetM,
+            _mid.z + fnZ * s.normalOffsetM,
+          ),
+          _quat,
+          _scale,
+        );
+        stitchInstMesh.setMatrixAt(idx, _mat);
+        if (writeColors) {
+          _color.setHex(s.colorHex);
+          stitchInstMesh.setColorAt(idx, _color);
+        }
+        idx += 1;
+      };
+
+      writeFace(1);
+      if (s.bothFaces) {
+        writeFace(-1);
+      }
+    }
+    stitchInstMesh.instanceMatrix.needsUpdate = true;
+    if (writeColors && stitchInstMesh.instanceColor) {
+      stitchInstMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  if (punchInstMesh && craft.totalPunchInstances > 0) {
+    let idx = 0;
+    const _n0 = new THREE.Vector3();
+    const _n1 = new THREE.Vector3();
+
+    for (let pIdx = 0; pIdx < craft.punches.length; pIdx += 1) {
+      const p = craft.punches[pIdx];
+      const pm = panelMeshesByName.get(p.panelName);
+      const norms = normalsByPanel.get(p.panelName);
+      if (!pm || !norms) continue;
+
+      evalBoundPoint(p.point, pm.positions, norms, _p0, _n0);
+      evalBoundPoint(p.tangentPt, pm.positions, norms, _p1, _n1);
+      _dir.copy(_p1).sub(_p0);
+      if (_dir.lengthSq() < 1e-10) _dir.set(1, 0, 0);
+      else _dir.normalize();
+      _dir.addScaledVector(_n0, -_dir.dot(_n0)).normalize();
+      _side.crossVectors(_n0, _dir).normalize();
+
+      // Rotate chisel slit 32 deg relative to stitch path (authentic French iron angle!)
+      const ang = (32 * Math.PI) / 180;
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
+      const dx = _dir.x * cosA + _side.x * sinA;
+      const dy = _dir.y * cosA + _side.y * sinA;
+      const dz = _dir.z * cosA + _side.z * sinA;
+      _dir.set(dx, dy, dz).normalize();
+      _side.crossVectors(_n0, _dir).normalize();
+
+      const writePunch = (faceSign: number) => {
+        const fnX = _n0.x * faceSign;
+        const fnY = _n0.y * faceSign;
+        const fnZ = _n0.z * faceSign;
+        _basis.set(
+          _side.x * faceSign, fnX, _dir.x, 0,
+          _side.y * faceSign, fnY, _dir.y, 0,
+          _side.z * faceSign, fnZ, _dir.z, 0,
+          0, 0, 0, 1,
+        );
+        _quat.setFromRotationMatrix(_basis);
+        _scale.set(p.radiusM, p.radiusM, p.radiusM);
+        _mat.compose(
+          _mid.set(
+            _p0.x + fnX * p.normalOffsetM,
+            _p0.y + fnY * p.normalOffsetM,
+            _p0.z + fnZ * p.normalOffsetM,
+          ),
+          _quat,
+          _scale,
+        );
+        punchInstMesh.setMatrixAt(idx, _mat);
+        idx += 1;
+      };
+
+      writePunch(1);
+      if (p.bothFaces) writePunch(-1);
+    }
+    punchInstMesh.instanceMatrix.needsUpdate = true;
+  }
+}

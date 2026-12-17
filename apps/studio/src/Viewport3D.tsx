@@ -21,6 +21,17 @@ import type { MesherConfig, SceneMeshQualityAudit } from '@lunarstitch/plugin-me
 import type { PhysicsFrameSnapshot, SolverMode } from '@lunarstitch/plugin-physics';
 import { linearRgbToHex } from './source-patcher.ts';
 import {
+  applySeamCreaseNormals,
+  compileCraftVisuals,
+  createArchedStitchGeometry,
+  createLeatherEdgeRimGeometry,
+  createPrickingPunchGeometry,
+  updateCraftInstancedMeshes,
+  updateLeatherEdgeRimGeometry,
+  type CompiledCraftVisuals,
+  type LeatherEdgeRimSpec,
+} from './seam-craft-renderer.ts';
+import {
   map3dTriangleHitToLinkedSurface,
   strainColorHex,
   type LinkedSurfacePoint,
@@ -272,6 +283,7 @@ export function Viewport3D({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stlInputRef = useRef<HTMLInputElement | null>(null);
   const [showLandmarks, setShowLandmarks] = useState(true);
+  const [showStitches, setShowStitches] = useState(true);
   const [displayMode, setDisplayMode] = useState<ViewportDisplayMode>('material');
   const [pbrSurfaceSummary, setPbrSurfaceSummary] = useState<string>('Scalar');
 
@@ -284,6 +296,11 @@ export function Viewport3D({
   const panelWireMapRef = useRef<Map<string, THREE.Mesh>>(new Map());
   const panelDartLinesRef = useRef<Map<string, THREE.LineSegments>>(new Map());
   const panelMeshDataMapRef = useRef<Map<string, PanelMesh3D>>(new Map());
+  const craftDataRef = useRef<CompiledCraftVisuals | null>(null);
+  const stitchMeshRef = useRef<THREE.InstancedMesh | null>(null);
+  const punchMeshRef = useRef<THREE.InstancedMesh | null>(null);
+  const leatherBackShellMapRef = useRef<Map<string, { mesh: THREE.Mesh; thicknessM: number }>>(new Map());
+  const leatherRimMapRef = useRef<Map<string, { mesh: THREE.Mesh; spec: LeatherEdgeRimSpec }>>(new Map());
   const linkedMarkerRef = useRef<ReturnType<typeof createLinkedSurfaceMarker> | null>(null);
   const lastCameraKeyRef = useRef<string | null>(null);
 
@@ -683,6 +700,11 @@ export function Viewport3D({
     panelWireMapRef.current.clear();
     panelDartLinesRef.current.clear();
     panelMeshDataMapRef.current.clear();
+    leatherBackShellMapRef.current.clear();
+    leatherRimMapRef.current.clear();
+    stitchMeshRef.current = null;
+    punchMeshRef.current = null;
+    craftDataRef.current = null;
 
     // 1. Render parametric mannequin (dressmaker form + stand + tailoring tapes + landmarks)
     if (mannequin) {
@@ -765,18 +787,46 @@ export function Viewport3D({
       }
     }
 
-    // 2. Render 3D panel meshes with physical-mm UVs + PBR material correspondence or Strain Heatmap
+    // 2. Render 3D panel meshes with physical-mm UVs + PBR material correspondence,
+    //    Layer 1 3D barycentric stitches & punch marks, and Layer 2 seam creases + solid leather edges!
     const activeSurfaces = new Set<string>();
     const pendingTextures: Array<Promise<void>> = [];
+    const enableCraft = displayMode === 'material' && showStitches;
+    const craft = enableCraft ? compileCraftVisuals(ir, currentMeshes) : null;
+    craftDataRef.current = craft;
+    const rimByPanel = new Map<string, LeatherEdgeRimSpec>();
+    if (craft) {
+      for (const r of craft.leatherRims) rimByPanel.set(r.panelName, r);
+    }
+    const baseNormalsByPanel = new Map<string, Float32Array>();
 
     for (const pm of currentMeshes) {
       if (pm.indices.length === 0) continue;
       const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(pm.positions, 3));
-      geo.setAttribute(
-        'normal',
-        new THREE.Float32BufferAttribute(computeSmoothNormals(pm.positions, pm.indices), 3),
-      );
+      const baseNormals = computeSmoothNormals(pm.positions, pm.indices);
+      baseNormalsByPanel.set(pm.panelName, baseNormals);
+
+      const creaseProfile = craft?.creasesByPanel.get(pm.panelName);
+      const rimSpec = rimByPanel.get(pm.panelName);
+      const useSolidLeatherShell = Boolean(enableCraft && rimSpec);
+
+      // Copy & apply Layer 2 crease normals onto display normals (keep unperturbed baseNormals for solid thickness & stitch lift)
+      const displayNormals = new Float32Array(baseNormals);
+      if (enableCraft && creaseProfile) {
+        applySeamCreaseNormals(pm.positions, displayNormals, creaseProfile);
+      }
+
+      if (useSolidLeatherShell && rimSpec) {
+        const halfT = rimSpec.thicknessM * 0.5;
+        const frontPos = new Float32Array(pm.positions.length);
+        for (let i = 0; i < pm.positions.length; i += 1) {
+          frontPos[i] = pm.positions[i] + baseNormals[i] * halfT;
+        }
+        geo.setAttribute('position', new THREE.BufferAttribute(frontPos, 3));
+      } else {
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pm.positions, 3));
+      }
+      geo.setAttribute('normal', new THREE.BufferAttribute(displayNormals, 3));
       geo.setIndex(pm.indices);
 
       const appearance =
@@ -878,12 +928,16 @@ export function Viewport3D({
         }
       } else {
         const [r, g, b, a] = appearance?.baseColorFactor ?? [0.65, 0.58, 0.48, 1];
+        if (enableCraft && creaseProfile) {
+          geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(creaseProfile.aoColors), 3));
+        }
         const physMat = new THREE.MeshPhysicalMaterial({
           roughness: appearance?.roughnessFactor ?? 0.78,
           metalness: appearance?.metallicFactor ?? 0,
           clearcoat: appearance?.clearcoatFactor ?? 0,
           clearcoatRoughness: appearance?.clearcoatRoughnessFactor ?? 0.6,
-          side: THREE.DoubleSide,
+          vertexColors: Boolean(enableCraft && creaseProfile),
+          side: useSolidLeatherShell ? THREE.FrontSide : THREE.DoubleSide,
           transparent: a < 1,
           opacity: a,
         });
@@ -920,6 +974,47 @@ export function Viewport3D({
         }
 
         mat = physMat;
+
+        // Layer 2: True-thickness solid leather inner suede shell (-t/2) + burnished edge paint rim
+        if (useSolidLeatherShell && rimSpec) {
+          const halfT = rimSpec.thicknessM * 0.5;
+          const backGeo = new THREE.BufferGeometry();
+          const backPos = new Float32Array(pm.positions.length);
+          for (let i = 0; i < pm.positions.length; i += 1) {
+            backPos[i] = pm.positions[i] - baseNormals[i] * halfT;
+          }
+          backGeo.setAttribute('position', new THREE.BufferAttribute(backPos, 3));
+          backGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(baseNormals), 3));
+          backGeo.setAttribute('uv', new THREE.BufferAttribute(physicalUvs, 2));
+          backGeo.setIndex(pm.indices);
+
+          const suedeMat = new THREE.MeshStandardMaterial({
+            roughness: 0.94,
+            metalness: 0.0,
+            side: THREE.BackSide,
+          });
+          suedeMat.color.setRGB(r * 0.72, g * 0.68, b * 0.64);
+          const backMesh = new THREE.Mesh(backGeo, suedeMat);
+          group.add(backMesh);
+          leatherBackShellMapRef.current.set(pm.panelName, {
+            mesh: backMesh,
+            thicknessM: rimSpec.thicknessM,
+          });
+
+          const rimGeo = createLeatherEdgeRimGeometry(rimSpec);
+          updateLeatherEdgeRimGeometry(rimGeo, rimSpec, pm.positions, baseNormals);
+          const rimMat = new THREE.MeshPhysicalMaterial({
+            color: rimSpec.edgeColorHex,
+            roughness: 0.34,
+            metalness: 0.04,
+            clearcoat: 0.45,
+            clearcoatRoughness: 0.24,
+            side: THREE.DoubleSide,
+          });
+          const rimMesh = new THREE.Mesh(rimGeo, rimMat);
+          group.add(rimMesh);
+          leatherRimMapRef.current.set(pm.panelName, { mesh: rimMesh, spec: rimSpec });
+        }
       }
 
       const mesh = new THREE.Mesh(geo, mat);
@@ -928,6 +1023,50 @@ export function Viewport3D({
       group.add(mesh);
       panelObjectMapRef.current.set(pm.panelName, mesh);
       panelMeshDataMapRef.current.set(pm.panelName, pm);
+    }
+
+    // Layer 1: Single-draw-call 3D InstancedMesh stitches (waxed saddle / denim topstitch / tailored plain & darts)
+    //          + French pricking-iron punch slits bound strictly to live mesh barycentric coordinates!
+    if (craft && craft.totalStitchInstances > 0) {
+      const stitchGeo = createArchedStitchGeometry();
+      const stitchMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.56,
+        metalness: 0.05,
+      });
+      const stitchInst = new THREE.InstancedMesh(stitchGeo, stitchMat, craft.totalStitchInstances);
+      stitchInst.frustumCulled = false;
+      stitchInst.renderOrder = 10;
+      group.add(stitchInst);
+      stitchMeshRef.current = stitchInst;
+
+      let punchInst: THREE.InstancedMesh | null = null;
+      if (craft.totalPunchInstances > 0) {
+        const punchGeo = createPrickingPunchGeometry();
+        const punchMat = new THREE.MeshStandardMaterial({
+          color: 0x160e08,
+          roughness: 0.96,
+          metalness: 0.0,
+        });
+        punchInst = new THREE.InstancedMesh(punchGeo, punchMat, craft.totalPunchInstances);
+        punchInst.frustumCulled = false;
+        punchInst.renderOrder = 9;
+        group.add(punchInst);
+        punchMeshRef.current = punchInst;
+      }
+
+      const manCenterZ = mannequin
+        ? (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5
+        : null;
+      updateCraftInstancedMeshes(
+        craft,
+        stitchInst,
+        punchInst,
+        panelMeshDataMapRef.current,
+        baseNormalsByPanel,
+        manCenterZ,
+        true,
+      );
     }
 
     if (displayMode !== 'material') {
@@ -958,12 +1097,16 @@ export function Viewport3D({
     topologyKey,
     materialKey,
     showLandmarks,
+    showStitches,
     displayMode,
     applyCameraPreset,
   ]);
 
-  // Zero-allocation 60fps in-place GPU vertex, normal, strain-color & dart-slit updater for live physics!
+  // Zero-allocation 60fps in-place GPU vertex, normal, crease, solid leather rim, 3D stitch & strain updater!
   useEffect(() => {
+    const craft = craftDataRef.current;
+    const baseNormalsByPanel = new Map<string, Float32Array>();
+
     for (const pm of panelMeshes) {
       panelMeshDataMapRef.current.set(pm.panelName, pm);
       const mesh = panelObjectMapRef.current.get(pm.panelName);
@@ -972,13 +1115,48 @@ export function Viewport3D({
       const posAttr = geo.getAttribute('position') as THREE.BufferAttribute | undefined;
       if (!posAttr || posAttr.array.length !== pm.positions.length) continue;
 
-      (posAttr.array as Float32Array).set(pm.positions);
+      const baseNormals = computeSmoothNormals(pm.positions, pm.indices);
+      baseNormalsByPanel.set(pm.panelName, baseNormals);
+
+      const backEntry = leatherBackShellMapRef.current.get(pm.panelName);
+      const rimEntry = leatherRimMapRef.current.get(pm.panelName);
+      const posOut = posAttr.array as Float32Array;
+
+      if (backEntry) {
+        const halfT = backEntry.thicknessM * 0.5;
+        for (let i = 0; i < pm.positions.length; i += 1) {
+          posOut[i] = pm.positions[i] + baseNormals[i] * halfT;
+        }
+        const backPosAttr = backEntry.mesh.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+        const backNormAttr = backEntry.mesh.geometry.getAttribute('normal') as THREE.BufferAttribute | undefined;
+        if (backPosAttr && backPosAttr.array.length === pm.positions.length) {
+          const backOut = backPosAttr.array as Float32Array;
+          for (let i = 0; i < pm.positions.length; i += 1) {
+            backOut[i] = pm.positions[i] - baseNormals[i] * halfT;
+          }
+          backPosAttr.needsUpdate = true;
+          backEntry.mesh.geometry.computeBoundingSphere();
+        }
+        if (backNormAttr && backNormAttr.array.length === baseNormals.length) {
+          (backNormAttr.array as Float32Array).set(baseNormals);
+          backNormAttr.needsUpdate = true;
+        }
+      } else {
+        posOut.set(pm.positions);
+      }
       posAttr.needsUpdate = true;
+
+      if (rimEntry) {
+        updateLeatherEdgeRimGeometry(rimEntry.mesh.geometry, rimEntry.spec, pm.positions, baseNormals);
+      }
 
       const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
       if (normAttr && normAttr.array.length === pm.positions.length) {
-        const smooth = computeSmoothNormals(pm.positions, pm.indices);
-        (normAttr.array as Float32Array).set(smooth);
+        const displayNormals = new Float32Array(baseNormals);
+        if (craft && displayMode === 'material') {
+          applySeamCreaseNormals(pm.positions, displayNormals, craft.creasesByPanel.get(pm.panelName));
+        }
+        (normAttr.array as Float32Array).set(displayNormals);
         normAttr.needsUpdate = true;
       }
 
@@ -1025,7 +1203,23 @@ export function Viewport3D({
 
       geo.computeBoundingSphere();
     }
-  }, [panelMeshes, strainFields, displayMode]);
+
+    // Update all 3D barycentric stitches & leather pricking punches in-place at 60fps!
+    if (craft && displayMode === 'material' && showStitches) {
+      const manCenterZ = mannequin
+        ? (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5
+        : null;
+      updateCraftInstancedMeshes(
+        craft,
+        stitchMeshRef.current,
+        punchMeshRef.current,
+        panelMeshDataMapRef.current,
+        baseNormalsByPanel,
+        manCenterZ,
+        false,
+      );
+    }
+  }, [panelMeshes, strainFields, displayMode, showStitches, mannequin]);
 
   // Lightweight 60fps imperative update for linked 3D surface reticle & hover/selection highlight
   useEffect(() => {
@@ -1150,6 +1344,15 @@ export function Viewport3D({
         </div>
 
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          {displayMode === 'material' && (
+            <button
+              className={showStitches ? 'primary' : ''}
+              onClick={() => setShowStitches((v) => !v)}
+              title="Toggle 3D physical stitches, seam crease shadows, and burnished leather edge rims"
+            >
+              {showStitches ? 'Stitches' : 'Stitches: Off'}
+            </button>
+          )}
           {mannequin && (
             <button onClick={() => setShowLandmarks((v) => !v)}>
               {showLandmarks ? 'Landmarks' : 'Landmarks: Off'}
