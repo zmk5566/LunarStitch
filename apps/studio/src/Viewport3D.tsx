@@ -18,7 +18,7 @@ import type {
   SceneStrainAudit,
 } from '@lunarstitch/plugin-mannequin';
 import type { MesherConfig, SceneMeshQualityAudit } from '@lunarstitch/plugin-mesher';
-import type { PhysicsFrameSnapshot } from '@lunarstitch/plugin-physics';
+import type { PhysicsFrameSnapshot, SolverMode } from '@lunarstitch/plugin-physics';
 import { linearRgbToHex } from './source-patcher.ts';
 import {
   map3dTriangleHitToLinkedSurface,
@@ -47,7 +47,9 @@ interface Viewport3DProps {
   meshQuality: SceneMeshQualityAudit | null;
   mesherConfig: MesherConfig | null;
   physicsActive: boolean;
+  solverMode: SolverMode;
   simRunning: boolean;
+  proSolving: boolean;
   physicsSnapshot: PhysicsFrameSnapshot | null;
   grabMode: boolean;
   selectedPanel: string | null;
@@ -59,6 +61,7 @@ interface Viewport3DProps {
   onChangeBagArrangement: (mode: BagArrangementPreference) => void;
   onToggleSupportForms: () => void;
   onLoadStlFile: (file: File) => void;
+  onChangeSolverMode: (mode: SolverMode) => void;
   onToggleSimRunning: () => void;
   onResetSim: () => void;
   onToggleGrabMode: () => void;
@@ -230,7 +233,9 @@ export function Viewport3D({
   meshQuality,
   mesherConfig,
   physicsActive,
+  solverMode,
   simRunning,
+  proSolving,
   physicsSnapshot,
   grabMode,
   selectedPanel,
@@ -242,6 +247,7 @@ export function Viewport3D({
   onChangeBagArrangement,
   onToggleSupportForms,
   onLoadStlFile,
+  onChangeSolverMode,
   onToggleSimRunning,
   onResetSim,
   onToggleGrabMode,
@@ -1264,22 +1270,52 @@ export function Viewport3D({
         </div>
 
         <div className="physics-transport" role="group" aria-label="Physics simulation controls">
+          <div className="segmented-control" role="group" aria-label="Physics solver mode">
+            <button
+              className={solverMode === 'interactive' ? 'active' : ''}
+              onClick={() => onChangeSolverMode('interactive')}
+              title="Interactive 60fps AVBD thin-shell drape with real-time Grab"
+            >
+              Interactive
+            </button>
+            <button
+              className={solverMode === 'pro' ? 'active' : ''}
+              onClick={() => onChangeSolverMode('pro')}
+              title="Deterministic Pro quasi-static AVBD equilibrium convergence"
+            >
+              Pro
+            </button>
+          </div>
           <button
             className={simRunning ? 'sim-running' : 'primary'}
             onClick={onToggleSimRunning}
-            title="Start or pause Interactive XPBD thin-shell physics drape"
+            title={
+              solverMode === 'pro'
+                ? 'Run deterministic Pro AVBD quasi-static equilibrium solver'
+                : 'Start or pause Interactive AVBD thin-shell physics drape'
+            }
           >
-            {simRunning ? '⏸ Pause' : physicsActive ? '▶ Resume' : '▶ Simulate'}
+            {solverMode === 'pro'
+              ? proSolving
+                ? '⏹ Stop Pro'
+                : '▶ Solve Pro'
+              : simRunning
+                ? '⏸ Pause'
+                : physicsActive
+                  ? '▶ Resume'
+                  : '▶ Simulate'}
           </button>
           {physicsActive && (
             <>
-              <button
-                className={grabMode ? 'grab-active' : ''}
-                onClick={onToggleGrabMode}
-                title="Drag directly on the 3D cloth or leather to pull and drape interactively"
-              >
-                {grabMode ? '✋ Grab: ON' : '✋ Grab'}
-              </button>
+              {solverMode === 'interactive' && (
+                <button
+                  className={grabMode ? 'grab-active' : ''}
+                  onClick={onToggleGrabMode}
+                  title="Drag directly on the 3D cloth or leather to pull and drape interactively"
+                >
+                  {grabMode ? '✋ Grab: ON' : '✋ Grab'}
+                </button>
+              )}
               <button onClick={onResetSim} title="Reset back to Stage A Pre-Wrap">
                 ↺ Reset
               </button>
@@ -1289,12 +1325,16 @@ export function Viewport3D({
             className={`pane-chip ${physicsActive ? 'status-pill ok' : 'todo-badge'}`}
             title={
               physicsSnapshot
-                ? `Interactive XPBD · Tick ${physicsSnapshot.tick} · ${physicsSnapshot.stepComputeMs.toFixed(1)}ms/frame · Dart gap ${physicsSnapshot.dartGapSummary.meanGapMm.toFixed(1)}mm`
-                : 'Stage A static preview — click Simulate to run thin-shell physics'
+                ? `${physicsSnapshot.mode === 'pro' ? 'Pro' : 'Interactive'} AVBD · Tick ${physicsSnapshot.tick} · maxV ${physicsSnapshot.maxVelocityMs.toFixed(3)}m/s · KE ${physicsSnapshot.kineticEnergyJ}J · Dart gap ${physicsSnapshot.dartGapSummary.meanGapMm.toFixed(2)}mm`
+                : 'Stage A static preview — click Simulate or Solve Pro to run AVBD thin-shell physics'
             }
           >
             {physicsSnapshot
-              ? `Physics · ${Math.round(physicsSnapshot.stitchProgress * 100)}% · ${physicsSnapshot.stepComputeMs.toFixed(1)}ms`
+              ? physicsSnapshot.mode === 'pro'
+                ? physicsSnapshot.converged
+                  ? `Pro · Converged · ${physicsSnapshot.tick}f`
+                  : `Pro · ${physicsSnapshot.tick}f · ${(physicsSnapshot.maxVelocityMs * 1000).toFixed(0)}mm/s`
+                : `AVBD · ${Math.round(physicsSnapshot.stitchProgress * 100)}% · ${physicsSnapshot.stepComputeMs.toFixed(1)}ms`
               : 'Pre-Wrap'}
           </span>
         </div>

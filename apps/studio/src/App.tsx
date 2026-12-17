@@ -12,7 +12,7 @@ import {
 } from '@lunarstitch/plugin-dsh';
 import type { BagArrangementPreference } from '@lunarstitch/plugin-mannequin';
 import type { MesherConfig } from '@lunarstitch/plugin-mesher';
-import type { PhysicsFrameSnapshot } from '@lunarstitch/plugin-physics';
+import type { PhysicsFrameSnapshot, SolverMode } from '@lunarstitch/plugin-physics';
 import type { VfsStat } from '@lunarstitch/vfs';
 import { STUDIO_EXAMPLES } from './examples.ts';
 import { PatternView2D } from './PatternView2D.tsx';
@@ -55,7 +55,7 @@ const PLUGIN_CATALOG: Array<{
   {
     id: 'physics',
     title: '@lunarstitch/plugin-physics',
-    desc: 'Unified continuum thin-shell solver (orthotropic membrane, Grinspun dihedral bending, dart/seam zippers, SDF friction, /physics telemetry).',
+    desc: 'Unified SIGGRAPH AVBD thin-shell solver (Interactive 60fps + Pro deterministic equilibrium + Warp/C-IPC bridge, /physics mount).',
   },
 ];
 
@@ -86,7 +86,9 @@ export function App() {
   });
   const [mesherRev, setMesherRev] = useState(0);
   const [sceneRev, setSceneRev] = useState(0);
+  const [solverMode, setSolverMode] = useState<SolverMode>('interactive');
   const [simRunning, setSimRunning] = useState(false);
+  const [proSolving, setProSolving] = useState(false);
   const [grabMode, setGrabMode] = useState(false);
   const [physicsSnapshot, setPhysicsSnapshot] = useState<PhysicsFrameSnapshot | null>(null);
 
@@ -138,35 +140,107 @@ export function App() {
 
   const stopAndResetPhysics = useCallback(() => {
     setSimRunning(false);
+    setProSolving(false);
     setGrabMode(false);
     runtime.physics?.reset();
     setPhysicsSnapshot(null);
   }, [runtime]);
 
-  // 60fps interactive physics animation loop
+  // 60fps interactive AVBD animation loop OR chunked deterministic Pro equilibrium loop
   useEffect(() => {
-    if (!simRunning) return;
+    if (!simRunning && !proSolving) return;
     let rafId = 0;
+    let cancelled = false;
+
+    if (proSolving) {
+      const maxProFrames = 140;
+      const tickPro = () => {
+        if (cancelled) return;
+        const svc = runtime.physics;
+        if (!svc) {
+          setProSolving(false);
+          return;
+        }
+        // Step 3 deterministic Pro frames per rAF so 3D viewport animates smoothly without blocking UI
+        let snap: PhysicsFrameSnapshot | null = null;
+        for (let k = 0; k < 3; k += 1) {
+          const isLast = (svc.getLastSnapshot()?.tick ?? 0) + 1 >= maxProFrames;
+          snap = svc.step(1 / 60, isLast || k === 2);
+          if (!snap || snap.converged || snap.tick >= maxProFrames) break;
+        }
+        if (snap) {
+          setPhysicsSnapshot(snap);
+        }
+        if (!snap || snap.converged || snap.tick >= maxProFrames) {
+          // Run final collision audit snapshot on settle & refresh VFS entries
+          if (snap && !snap.collisionAudit) {
+            const finalSnap = svc.step(1 / 60, true);
+            if (finalSnap) setPhysicsSnapshot(finalSnap);
+          }
+          setProSolving(false);
+          void runtime.vfs.walk('/').then(setVfsFiles);
+          return;
+        }
+        rafId = requestAnimationFrame(tickPro);
+      };
+      rafId = requestAnimationFrame(tickPro);
+      return () => {
+        cancelled = true;
+        cancelAnimationFrame(rafId);
+      };
+    }
+
     const tick = () => {
+      if (cancelled) return;
       const snap = runtime.physics?.step(1 / 60);
       if (snap) setPhysicsSnapshot(snap);
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [simRunning, runtime]);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [simRunning, proSolving, runtime]);
+
+  const handleChangeSolverMode = useCallback(
+    (nextMode: SolverMode) => {
+      if (nextMode === solverMode) return;
+      setSimRunning(false);
+      setProSolving(false);
+      setGrabMode(false);
+      setSolverMode(nextMode);
+      runtime.physics?.setMode(nextMode);
+      runtime.physics?.reset();
+      setPhysicsSnapshot(null);
+    },
+    [solverMode, runtime],
+  );
 
   const handleToggleSimRunning = useCallback(() => {
     if (!runtime.physics) return;
+    if (solverMode === 'pro') {
+      if (proSolving) {
+        setProSolving(false);
+        return;
+      }
+      setSimRunning(false);
+      setGrabMode(false);
+      const initSnap = runtime.physics.initializeFromScene({ mode: 'pro' });
+      if (initSnap) setPhysicsSnapshot(initSnap);
+      setProSolving(true);
+      return;
+    }
+
     setSimRunning((prev) => {
       const next = !prev;
       if (next && !runtime.physics?.getLastSnapshot()) {
-        const initSnap = runtime.physics?.initializeFromScene();
+        const initSnap = runtime.physics?.initializeFromScene({ mode: 'interactive' });
         if (initSnap) setPhysicsSnapshot(initSnap);
       }
       return next;
     });
-  }, [runtime]);
+  }, [runtime, solverMode, proSolving]);
 
   const handleResetSim = useCallback(() => {
     stopAndResetPhysics();
@@ -1035,7 +1109,9 @@ export function App() {
             meshQuality={meshQuality}
             mesherConfig={mesherConfig}
             physicsActive={Boolean(physicsSnapshot)}
-            simRunning={simRunning}
+            solverMode={solverMode}
+            simRunning={simRunning || proSolving}
+            proSolving={proSolving}
             physicsSnapshot={physicsSnapshot}
             grabMode={grabMode}
             selectedPanel={selectedPanel}
@@ -1047,6 +1123,7 @@ export function App() {
             onChangeBagArrangement={handleChangeBagArrangement}
             onToggleSupportForms={handleToggleSupportForms}
             onLoadStlFile={handleLoadStlFile}
+            onChangeSolverMode={handleChangeSolverMode}
             onToggleSimRunning={handleToggleSimRunning}
             onResetSim={handleResetSim}
             onToggleGrabMode={handleToggleGrabMode}

@@ -41,6 +41,7 @@ test('plugin-dsh loads directly into a Cordis/DSH host and registers VFS-backed 
     'lunar_inspect_capabilities',
     'lunar_inspect_mannequin',
     'lunar_propose_edit',
+    'lunar_simulate',
     'lunar_vfs_list',
     'lunar_vfs_read',
   ]);
@@ -57,6 +58,15 @@ test('plugin-dsh loads directly into a Cordis/DSH host and registers VFS-backed 
   const mData = JSON.parse(await mannequinTool.execute({}));
   assert.equal(mData.mannequins.length, 1);
   assert.equal(mData.mannequins[0].name, 'dress_form');
+
+  // Execute closed-loop DSH `lunar_simulate` tool in Pro equilibrium mode
+  const simTool = toolsService.registered.find((t) => t.name === 'lunar_simulate')!;
+  const simRes = JSON.parse(await simTool.execute({ mode: 'pro', maxFrames: 90, exportBridgeJob: true }));
+  assert.equal(simRes.mode, 'pro');
+  assert.equal(simRes.converged, true);
+  assert.ok(simRes.dartGapSummary.meanGapMm < 0.5);
+  assert.ok(simRes.seamGapSummary.meanGapMm < 0.8);
+  assert.equal(simRes.proBridgeJob.protocol, 'lunarstitch.pro-bridge@1');
 
   // Unloading the DSH plugin cleanly deregisters tools
   await dshFork.dispose();

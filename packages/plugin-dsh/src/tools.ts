@@ -287,5 +287,99 @@ export function buildLunarTools(
         };
       },
     },
+    {
+      name: 'lunar_simulate',
+      description:
+        'Run the unified AVBD thin-shell continuum physics solver on the active compiled pattern (Interactive step count or deterministic Pro quasi-static equilibrium) and return physical strain, dart closure, seam gap, collision clearance, energy convergence, and /physics VFS paths for closed-loop pattern optimization.',
+      parameters: {
+        mode: {
+          type: 'string',
+          description: 'Solver mode: "pro" (deterministic quasi-static equilibrium, default) or "interactive".',
+        },
+        frames: {
+          type: 'number',
+          description: 'Number of frames to simulate in interactive mode (default 90).',
+        },
+        maxFrames: {
+          type: 'number',
+          description: 'Maximum convergence frames in pro mode (default 140).',
+        },
+        exportBridgeJob: {
+          type: 'boolean',
+          description: 'If true, include summary of /physics/pro-bridge/job.json for external Warp/C-IPC/DiffCloth backends.',
+        },
+      },
+      async execute(args) {
+        const physicsSvc = ctx.get('physics');
+        if (!physicsSvc) {
+          throw new Error('PhysicsService is not active');
+        }
+        const mode = args.mode === 'interactive' ? 'interactive' : 'pro';
+        if (mode === 'pro') {
+          const maxFrames =
+            typeof args.maxFrames === 'number' && args.maxFrames > 0
+              ? Math.min(300, Math.round(args.maxFrames))
+              : 140;
+          const result = physicsSvc.solveProEquilibrium({ maxFrames });
+          if (!result) {
+            throw new Error('Cannot simulate: no active compiled scene.');
+          }
+          const { snapshot, report } = result;
+          return {
+            mode: 'pro',
+            solverId: snapshot.solverId,
+            converged: report.converged,
+            framesExecuted: report.framesExecuted,
+            wallTimeMs: report.wallTimeMs,
+            kineticEnergyJ: snapshot.kineticEnergyJ,
+            potentialEnergyJ: snapshot.potentialEnergyJ,
+            maxVelocityMs: snapshot.maxVelocityMs,
+            rmsVelocityMs: snapshot.rmsVelocityMs,
+            strainAudit: snapshot.strainAudit,
+            seamGapSummary: snapshot.seamGapSummary,
+            dartGapSummary: snapshot.dartGapSummary,
+            collisionAudit: snapshot.collisionAudit,
+            proBridgeJob: args.exportBridgeJob ? physicsSvc.exportProBridgeJob(false) : undefined,
+            vfsOutputs: [
+              '/physics/status.json',
+              '/physics/telemetry.json',
+              '/physics/pro-report.json',
+              '/physics/strain-audit.json',
+              '/physics/seam-audit.json',
+              '/physics/pro-bridge/job.json',
+            ],
+          };
+        }
+
+        const frames =
+          typeof args.frames === 'number' && args.frames > 0
+            ? Math.min(240, Math.round(args.frames))
+            : 90;
+        physicsSvc.reset();
+        const snapshot = physicsSvc.stepMany(frames, 1 / 60, 'interactive');
+        if (!snapshot) {
+          throw new Error('Cannot simulate: no active compiled scene.');
+        }
+        return {
+          mode: 'interactive',
+          solverId: snapshot.solverId,
+          framesExecuted: frames,
+          converged: snapshot.converged,
+          stepComputeMs: snapshot.stepComputeMs,
+          kineticEnergyJ: snapshot.kineticEnergyJ,
+          maxVelocityMs: snapshot.maxVelocityMs,
+          strainAudit: snapshot.strainAudit,
+          seamGapSummary: snapshot.seamGapSummary,
+          dartGapSummary: snapshot.dartGapSummary,
+          collisionAudit: snapshot.collisionAudit,
+          vfsOutputs: [
+            '/physics/status.json',
+            '/physics/telemetry.json',
+            '/physics/strain-audit.json',
+            '/physics/seam-audit.json',
+          ],
+        };
+      },
+    },
   ];
 }
