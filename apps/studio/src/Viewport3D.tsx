@@ -30,6 +30,16 @@ import { StudioSurfaceTextureLibrary } from './surface-textures.ts';
 export type ViewportDisplayMode = 'material' | 'strain' | 'mesh';
 type CameraPreset = '3/4' | 'front' | 'side' | 'back' | 'top';
 
+export interface ProSolveProgress {
+  frame: number;
+  maxFrames: number;
+  percent: number;
+  phase: string;
+  maxVelocityMs: number;
+  seamMeanMm: number;
+  kineticEnergyJ: number;
+}
+
 interface Viewport3DProps {
   ir: LunarIr | null;
   projectKey: string;
@@ -50,6 +60,7 @@ interface Viewport3DProps {
   solverMode: SolverMode;
   simRunning: boolean;
   proSolving: boolean;
+  proProgress: ProSolveProgress | null;
   physicsSnapshot: PhysicsFrameSnapshot | null;
   grabMode: boolean;
   selectedPanel: string | null;
@@ -63,6 +74,7 @@ interface Viewport3DProps {
   onLoadStlFile: (file: File) => void;
   onChangeSolverMode: (mode: SolverMode) => void;
   onToggleSimRunning: () => void;
+  onCancelProSolve: () => void;
   onResetSim: () => void;
   onToggleGrabMode: () => void;
   onBeginGrab: (panelName: string, localVertexIdx: number, target: [number, number, number]) => void;
@@ -236,6 +248,7 @@ export function Viewport3D({
   solverMode,
   simRunning,
   proSolving,
+  proProgress,
   physicsSnapshot,
   grabMode,
   selectedPanel,
@@ -249,6 +262,7 @@ export function Viewport3D({
   onLoadStlFile,
   onChangeSolverMode,
   onToggleSimRunning,
+  onCancelProSolve,
   onResetSim,
   onToggleGrabMode,
   onBeginGrab,
@@ -295,6 +309,12 @@ export function Viewport3D({
     onMoveGrab,
     onEndGrab,
   };
+
+  useEffect(() => {
+    if (controlsRef.current) {
+      controlsRef.current.enabled = !proSolving;
+    }
+  }, [proSolving]);
 
   const applyCameraPreset = useCallback(
     (preset: CameraPreset) => {
@@ -1357,6 +1377,58 @@ export function Viewport3D({
             <span>1.30×</span>
             <span>1.70×</span>
             <span>2.30×+</span>
+          </div>
+        </div>
+      )}
+
+      {proSolving && proProgress && (
+        <div
+          className="pro-solving-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Solving Pro Physics Equilibrium"
+        >
+          <div className="pro-solving-card">
+            <div className="pro-solving-head">
+              <span className="pro-solving-title">
+                <span className="pro-spinner" aria-hidden="true" />
+                <span>Solving Pro Equilibrium</span>
+              </span>
+              <span className="pro-solving-pct">{proProgress.percent}%</span>
+            </div>
+
+            <div
+              className="pro-progress-track"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={proProgress.percent}
+            >
+              <div
+                className="pro-progress-fill"
+                style={{ width: `${proProgress.percent}%` }}
+              />
+            </div>
+
+            <div className="pro-solving-meta">
+              <span>{proProgress.phase}</span>
+              <span className="mono-val">
+                Frame {proProgress.frame} / {proProgress.maxFrames}
+              </span>
+            </div>
+
+            <div className="pro-solving-stats">
+              <span>maxV {(proProgress.maxVelocityMs * 1000).toFixed(0)} mm/s</span>
+              <span>Seams {proProgress.seamMeanMm.toFixed(1)} mm</span>
+              <span>KE {proProgress.kineticEnergyJ} J</span>
+            </div>
+
+            <div className="pro-solving-actions">
+              <span className="pro-solving-hint">Interaction locked until equilibrium settles</span>
+              <button className="danger" onClick={onCancelProSolve}>
+                ⏹ Cancel
+              </button>
+            </div>
           </div>
         </div>
       )}
