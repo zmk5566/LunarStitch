@@ -2,7 +2,6 @@
 import bodiceSource from '../../../examples/apparel/tailored-bodice-block.lunar?raw';
 import skirtSource from '../../../examples/apparel/a-line-skirt.lunar?raw';
 import sleeveSource from '../../../examples/leather/macbook-13-sleeve.lunar?raw';
-import toteSource from '../../../examples/leather/tapered-tote-bag.lunar?raw';
 import courierSource from '../../../examples/leather/lunar-courier-13.lunar?raw';
 import miniSource from '../../../examples/leather/lunar-mini-satchel-220.lunar?raw';
 
@@ -35,13 +34,6 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
     domain: 'leather',
     description: 'Classic v1 leather sleeve compiled through plugin-leather',
     source: sleeveSource,
-  },
-  {
-    id: 'tote',
-    label: 'Tapered Leather Tote',
-    domain: 'leather',
-    description: 'Six-panel dual-material leather tote with paired saddle seams',
-    source: toteSource,
   },
   {
     id: 'courier',

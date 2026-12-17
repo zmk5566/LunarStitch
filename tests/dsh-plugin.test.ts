@@ -302,23 +302,38 @@ test('First-class hardware is strictly single-source-of-truth across .lunar IR, 
   assert.match(dxf2, /\nHARDWARE\n/);
   await rt2.dispose();
 
-  // 3. Leather tote WITH explicit brass strap-anchor rivets
-  const toteSrc = await readFile(
-    resolve(import.meta.dirname, '../examples/leather/tapered-tote-bag.lunar'),
+  // 3. Leather project WITH explicit brass double-cap rivets
+  const sleeveSrc = await readFile(
+    resolve(import.meta.dirname, '../examples/leather/macbook-13-sleeve.lunar'),
     'utf8',
   );
+  const sleeveWithRivet = sleeveSrc.replace(
+    /}\s*$/,
+    `
+  hardware corner_rivet_l {
+    kind = rivet;
+    panel = front;
+    x = 18mm;
+    y = 210mm;
+    diameter = 9mm;
+    hole_diameter = 3mm;
+    finish = antique_brass;
+    both_faces = true;
+  }
+}
+`,
+  );
   const rt3 = createLunarRuntime({
-    initialFiles: { '/src/project.lunar': toteSrc },
+    initialFiles: { '/src/project.lunar': sleeveWithRivet },
     autoCompile: false,
   });
   await rt3.ready;
   const c3 = await rt3.lunar.compileFromVfs('/src/project.lunar');
   assert.equal(c3.ok, true);
-  assert.equal(c3.ir!.bom.hardwareTotal, 4);
-  assert.equal(c3.ir!.hardware.left_handle_rivet.kind, 'rivet');
-  assert.equal(c3.ir!.hardware.left_handle_rivet.holeDiameterMm, 3);
+  assert.equal(c3.ir!.bom.hardwareTotal, 1);
+  assert.equal(c3.ir!.hardware.corner_rivet_l.kind, 'rivet');
+  assert.equal(c3.ir!.hardware.corner_rivet_l.holeDiameterMm, 3);
   const svg3 = await rt3.vfs.readText('/out/project.svg');
-  assert.match(svg3, /id="hw-outer-left_handle_rivet"/);
-  assert.match(svg3, /id="hw-outer-strap_end_rivet_l"/);
+  assert.match(svg3, /id="hw-outer-corner_rivet_l"/);
   await rt3.dispose();
 });

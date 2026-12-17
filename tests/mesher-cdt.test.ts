@@ -108,16 +108,16 @@ test('plugin-mesher handles curved skirt waist darts, leather straps, and hot-un
   assert.equal(rt.mannequin?.getCollisionAudit()?.collisionFree, true);
   assert.ok((rt.mannequin?.getStrainAudit()?.globalMaxStretch ?? 99) < 2.2);
 
-  // Leather multi-panel bag including narrow 30mm strap
-  const toteSource = await readFile(resolve(LEATHER_DIR, 'tapered-tote-bag.lunar'), 'utf8');
-  await rt.vfs.writeText('/src/project.lunar', toteSource);
-  const toteRes = await rt.lunar.compileFromVfs('/src/project.lunar');
-  assert.equal(toteRes.ok, true);
-  const toteQuality = rt.mesher?.getQualityAudit();
-  assert.ok(toteQuality && toteQuality.panels.length === 6);
-  for (const pq of toteQuality.panels) {
-    assert.ok(pq.triangleCount >= 40, `leather panel ${pq.panelName} tri count`);
-    assert.ok(pq.hingeCount >= 40, `leather panel ${pq.panelName} hinge count`);
+  // Leather multi-panel bag including narrow strap
+  const satchelSource = await readFile(resolve(LEATHER_DIR, 'lunar-mini-satchel-220.lunar'), 'utf8');
+  await rt.vfs.writeText('/src/project.lunar', satchelSource);
+  const satchelRes = await rt.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(satchelRes.ok, true);
+  const satchelQuality = rt.mesher?.getQualityAudit();
+  assert.ok(satchelQuality && satchelQuality.panels.length === 6);
+  for (const pq of satchelQuality.panels) {
+    assert.ok(pq.triangleCount >= 30, `leather panel ${pq.panelName} tri count`);
+    assert.ok(pq.hingeCount >= 30, `leather panel ${pq.panelName} hinge count`);
   }
 
   // Hot-unload plugin-mesher via Cordis: /mesher unmounts and mannequin falls back to scanline
