@@ -38,9 +38,14 @@ test('plugin-dsh loads directly into a Cordis/DSH host and registers VFS-backed 
   const toolsService = host.get('tools') as MockDshToolsService;
   const toolNames = toolsService.registered.map((t) => t.name).sort();
   assert.deepEqual(toolNames, [
+    'lunar_diagnose_fit',
+    'lunar_evaluate_proposal',
+    'lunar_grade_audit',
     'lunar_inspect_capabilities',
     'lunar_inspect_mannequin',
+    'lunar_patch_param',
     'lunar_propose_edit',
+    'lunar_render_views',
     'lunar_simulate',
     'lunar_vfs_list',
     'lunar_vfs_read',
@@ -114,4 +119,119 @@ test('GuardedProposalManager isolates bad edits and commits valid VFS overlays o
   assert.equal(rt.lunar.getActiveIr()?.parameters.ease.value, 12);
 
   await rt.dispose();
+});
+
+test('Cybernetic DSH loop: diagnose fit -> semantic param patch with What-If physics -> multi-view SVG -> ASTM grading & leather sweep', async () => {
+  const bodiceSource = await readFile(
+    resolve(import.meta.dirname, '../examples/apparel/tailored-bodice-block.lunar'),
+    'utf8',
+  );
+
+  const host = new Context();
+  await host.plugin(MockDshToolsService);
+  const dshFork = await host.plugin(dshPlugin, {
+    initialFiles: { '/src/project.lunar': bodiceSource },
+  });
+  await host.get('lunar')!.compileFromVfs('/src/project.lunar');
+
+  const tools = host.get('tools') as MockDshToolsService;
+  const runTool = async (name: string, args: Record<string, unknown> = {}) => {
+    const t = tools.registered.find((x) => x.name === name);
+    assert.ok(t, `Missing tool '${name}'`);
+    return JSON.parse(await t.execute(args));
+  };
+
+  // 1. Cybernetic Fit Diagnosis (auto-settles Pro equilibrium, maps hotspots to landmarks & editable levers)
+  const diag = await runTool('lunar_diagnose_fit', { ensureSimulated: true, maxFrames: 85 });
+  assert.equal(diag.schemaVersion, 'lunarstitch.fit-diagnosis/1');
+  assert.equal(diag.sourceState, 'physics-settled');
+  assert.ok(diag.fitScore >= 60 && diag.fitScore <= 100);
+  assert.equal(diag.metrics.penetratingVertices, 0);
+  assert.ok(diag.editableParams.some((p: { name: string }) => p.name === 'bust_ease'));
+  const diagFile = await runTool('lunar_vfs_read', { path: '/cybernetic/fit-diagnosis.json' });
+  assert.match(diagFile.content, /lunarstitch\.fit-diagnosis\/1/);
+
+  // 2. Semantic Param Patch + Sandboxed What-If Pro AVBD Evaluation (MUST NOT mutate live /src!)
+  const patched = await runTool('lunar_patch_param', {
+    paramName: 'bust_ease',
+    value: '68mm',
+    evaluatePhysics: true,
+    maxFrames: 75,
+  });
+  assert.equal(patched.status, 'pending');
+  assert.equal(patched.compile.ok, true);
+  assert.ok(patched.physicsEvaluation, 'expected inline What-If physics evaluation');
+  assert.ok(patched.physicsEvaluation.deltaFromBaseline, 'expected Before -> After baseline delta');
+  assert.equal(patched.physicsEvaluation.metrics.penetratingVertices, 0);
+  assert.ok(patched.physicsEvaluation.deltaFromBaseline.bomAreaDeltaMm2 > 0);
+  // Confirm live /src/project.lunar is STILL untouched (48mm)
+  const liveSrc = await runTool('lunar_vfs_read', { path: '/src/project.lunar' });
+  assert.match(liveSrc.content, /param bust_ease = 48mm;/);
+
+  // 3. Standalone lunar_evaluate_proposal on a compile-only proposal
+  const prop2 = await runTool('lunar_patch_param', {
+    blockType: 'panel',
+    blockName: 'front_bodice',
+    propertyName: 'body_offset',
+    value: '18mm',
+    evaluatePhysics: false,
+  });
+  assert.equal(prop2.status, 'pending');
+  assert.equal(prop2.physicsEvaluation, undefined);
+  const eval2 = await runTool('lunar_evaluate_proposal', {
+    proposalId: prop2.id,
+    maxFrames: 75,
+  });
+  assert.equal(eval2.schemaVersion, 'lunarstitch.what-if-eval/1');
+  assert.equal(eval2.metrics.penetratingVertices, 0);
+  assert.ok(eval2.deltaFromBaseline);
+
+  // 4. Multi-view visual feedback renderer (headless 3D shaded strain SVG + 2D pattern + VFS persistence)
+  const viewsRes = await runTool('lunar_render_views', {
+    views: ['3/4', 'front', 'side', '2d-pattern'],
+    mode: 'strain',
+    includeContent: true,
+  });
+  assert.equal(viewsRes.schemaVersion, 'lunarstitch.views/1');
+  assert.equal(viewsRes.renderer, 'headless-3d-svg');
+  assert.equal(viewsRes.views.length, 4);
+  for (const v of viewsRes.views) {
+    assert.match(v.content, /<svg\b/);
+    assert.ok(v.byteLength > 500);
+  }
+  const vfsView = await runTool('lunar_vfs_read', { path: '/cybernetic/views/3-4-strain.svg' });
+  assert.match(vfsView.content, /<polygon\b/);
+
+  // 5. Multi-size ASTM Grading Audit (S / M / L)
+  const gradeRes = await runTool('lunar_grade_audit', {
+    sizes: ['female-s', 'female-m', 'female-l'],
+    gradingStrategy: 'grade',
+    maxFrames: 70,
+  });
+  assert.equal(gradeRes.schemaVersion, 'lunarstitch.grade-audit/1');
+  assert.equal(gradeRes.auditKind, 'apparel-size-grade');
+  assert.equal(gradeRes.totalVariants, 3);
+  for (const v of gradeRes.variants) {
+    assert.equal(v.compileOk, true);
+    assert.equal(v.penetratingVertices, 0);
+  }
+  const gradeFile = await runTool('lunar_vfs_read', { path: '/cybernetic/grade-audit.json' });
+  assert.match(gradeFile.content, /female-l/);
+
+  // 6. Leather parametric sweep via lunar_grade_audit (dual-domain proof!)
+  const sleeveSource = await readFile(
+    resolve(import.meta.dirname, '../examples/leather/macbook-13-sleeve.lunar'),
+    'utf8',
+  );
+  await host.get('vfs')!.writeText('/src/project.lunar', sleeveSource);
+  await host.get('lunar')!.compileFromVfs('/src/project.lunar');
+  const sweepRes = await runTool('lunar_grade_audit', {
+    paramSweep: { param: 'ease', values: ['6mm', '10mm'] },
+    maxFrames: 60,
+  });
+  assert.equal(sweepRes.auditKind, 'param-sweep');
+  assert.equal(sweepRes.totalVariants, 2);
+  assert.equal(sweepRes.allPassed, true);
+
+  await dshFork.dispose();
 });

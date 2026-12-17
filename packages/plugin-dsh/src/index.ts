@@ -103,3 +103,5 @@ function wrapForDsh(
 
 export * from './runtime.ts';
 export * from './tools.ts';
+export * from './cybernetic.ts';
+export * from './source-patcher.ts';

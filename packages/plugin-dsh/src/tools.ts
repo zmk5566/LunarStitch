@@ -1,6 +1,20 @@
 import type { Context } from '@deepseek-ai/cordis';
-import type { CompileResult } from '@lunarstitch/core';
-import type { VfsDiffEntry, VfsOverlayBranch } from '@lunarstitch/vfs';
+import type { CompileResult, LunarIr } from '@lunarstitch/core';
+import { VirtualComputedMount, type VfsDiffEntry, type VfsOverlayBranch } from '@lunarstitch/vfs';
+import {
+  diagnoseFitAndStrain,
+  evaluateCandidatePhysics,
+  renderMultiViewSnapshots,
+  runGradingOrSweepAudit,
+  type CyberneticFitDiagnosis,
+  type GradeAuditReport,
+  type HostVisualCaptureProvider,
+  type MultiViewRenderBundle,
+  type SandboxedPhysicsEvaluation,
+  type SnapshotRenderMode,
+  type SnapshotViewName,
+} from './cybernetic.ts';
+import { patchLunarBlockProperty, patchLunarParam } from './source-patcher.ts';
 
 export interface GuardedProposal {
   id: string;
@@ -18,6 +32,7 @@ export interface GuardedProposal {
     cutAreaMm2: number;
     holesTotal: number;
   };
+  physicsEvaluation?: SandboxedPhysicsEvaluation;
   diff: VfsDiffEntry[];
 }
 
@@ -28,26 +43,97 @@ export interface ProposeEditInput {
   content?: string;
   search?: string;
   replace?: string;
+  /** When true, immediately runs sandboxed What-If Pro AVBD physics vs live baseline. */
+  evaluatePhysics?: boolean;
+  maxFrames?: number;
+}
+
+export interface ProposeParamPatchInput {
+  path?: string;
+  summary?: string;
+  /** Top-level `param <name> = <value>;` target (mutually exclusive with blockType/blockName). */
+  paramName?: string;
+  /** Typed block target (`material`, `panel`, `mannequin`, `dart`, `seam`, `form`, etc.). */
+  blockType?: string;
+  blockName?: string;
+  propertyName?: string;
+  /** Formatted `.lunar` literal value (e.g. `"64mm"`, `"female-l"`, `"#2C4268"`), or `null` to delete block prop. */
+  value: string | null;
+  evaluatePhysics?: boolean;
+  maxFrames?: number;
+}
+
+export interface CyberneticWorkspaceArtifacts {
+  lastDiagnosis: CyberneticFitDiagnosis | null;
+  lastGradeAudit: GradeAuditReport | null;
+  lastRenderBundle: MultiViewRenderBundle | null;
+  renderedViewFiles: Record<string, string>;
 }
 
 /**
- * Guarded Agent transaction manager backed directly by VFS Copy-on-Write
- * Overlays (`ctx.vfs.fork`).
+ * Guarded Agent transaction & cybernetic feedback manager backed directly by
+ * VFS Copy-on-Write Overlays (`ctx.vfs.fork`).
  *
- * Replaces v1's bespoke `candidate-workspace.js`:
  * - Agent edits only mutate an isolated VFS overlay branch.
- * - Compilation runs against overlay source without touching live `/src`.
- * - Apply is strictly a human/host action that verifies `baseRevision` to reject
- *   stale proposals before committing the overlay.
+ * - Compilation AND optional What-If Pro AVBD physics run strictly in memory against
+ *   the overlay candidate without touching live `/src`, `/scene`, or `/physics`.
+ * - Apply is strictly an explicit human/host action that verifies `baseRevision`
+ *   to reject stale proposals before committing the overlay.
  */
 export class GuardedProposalManager {
   private readonly ctx: Context;
   private readonly overlays = new Map<string, VfsOverlayBranch>();
+  private readonly candidateCompiled = new Map<string, { ir: LunarIr; sourceText: string }>();
   private readonly records = new Map<string, GuardedProposal>();
+  private baselineCache: { sourceHash: string; eval: SandboxedPhysicsEvaluation } | null = null;
+  private hostVisualCapture: HostVisualCaptureProvider | null = null;
   private counter = 0;
+
+  readonly artifacts: CyberneticWorkspaceArtifacts = {
+    lastDiagnosis: null,
+    lastGradeAudit: null,
+    lastRenderBundle: null,
+    renderedViewFiles: {},
+  };
+
+  private cyberneticMounted = false;
 
   constructor(ctx: Context) {
     this.ctx = ctx;
+    this.ensureCyberneticMount();
+
+    ctx.on('lunar/compiled', () => {
+      this.baselineCache = null;
+      this.ensureCyberneticMount();
+    });
+  }
+
+  ensureCyberneticMount(): void {
+    if (this.cyberneticMounted) return;
+    const vfs = this.ctx.get('vfs');
+    if (!vfs) return;
+    if (!vfs.listMounts().some((m) => m.prefix === '/cybernetic')) {
+      vfs.mount(
+        '/cybernetic',
+        new VirtualComputedMount(() => {
+          const files: Record<string, string> = {
+            'proposals.json': JSON.stringify(this.list(), null, 2) + '\n',
+          };
+          if (this.artifacts.lastDiagnosis) {
+            files['fit-diagnosis.json'] = JSON.stringify(this.artifacts.lastDiagnosis, null, 2) + '\n';
+          }
+          if (this.artifacts.lastGradeAudit) {
+            files['grade-audit.json'] = JSON.stringify(this.artifacts.lastGradeAudit, null, 2) + '\n';
+          }
+          for (const [relPath, content] of Object.entries(this.artifacts.renderedViewFiles)) {
+            files[relPath] = content;
+          }
+          return files;
+        }),
+        this.ctx,
+      );
+    }
+    this.cyberneticMounted = true;
   }
 
   private get vfs() {
@@ -60,6 +146,30 @@ export class GuardedProposalManager {
     const s = this.ctx.get('lunar');
     if (!s) throw new Error('LunarService is not active');
     return s;
+  }
+
+  setHostVisualCapture(provider: HostVisualCaptureProvider | null): void {
+    this.hostVisualCapture = provider;
+  }
+
+  getHostVisualCapture(): HostVisualCaptureProvider | null {
+    return this.hostVisualCapture;
+  }
+
+  private async getOrComputeBaseline(maxFrames: number): Promise<SandboxedPhysicsEvaluation | null> {
+    const activeIr = this.lunar.getActiveIr();
+    if (!activeIr) return null;
+    const sourceHash = `${activeIr.project.name}:${this.vfs.revision}`;
+    if (this.baselineCache && this.baselineCache.sourceHash === sourceHash) {
+      return this.baselineCache.eval;
+    }
+    const activePath = this.lunar.getActiveSourcePath();
+    const activeSource = (await this.vfs.exists(activePath))
+      ? await this.vfs.readText(activePath)
+      : '';
+    const baselineEval = evaluateCandidatePhysics(this.ctx, activeIr, activeSource, { maxFrames });
+    this.baselineCache = { sourceHash, eval: baselineEval };
+    return baselineEval;
   }
 
   async propose(input: ProposeEditInput): Promise<GuardedProposal> {
@@ -109,14 +219,214 @@ export class GuardedProposalManager {
       diff,
     };
 
-    if (!compiled.ok || diff.length === 0) {
+    if (!compiled.ok || !compiled.ir || diff.length === 0) {
       overlay.discard();
       proposal.status = 'discarded';
     } else {
       this.overlays.set(id, overlay);
+      this.candidateCompiled.set(id, { ir: compiled.ir, sourceText: nextText });
     }
     this.records.set(id, proposal);
+
+    if (input.evaluatePhysics && proposal.status === 'pending') {
+      await this.evaluatePhysics(id, { maxFrames: input.maxFrames });
+    }
     return proposal;
+  }
+
+  /**
+   * Semantic parameter/property actuator (`lunar_patch_param`):
+   * patches a top-level `param` or a typed block property with syntax validation
+   * inside an isolated CoW Overlay, optionally running What-If Pro AVBD physics.
+   */
+  async proposeParamPatch(input: ProposeParamPatchInput): Promise<GuardedProposal> {
+    const targetPath = input.path ?? this.lunar.getActiveSourcePath();
+    const current = await this.vfs.readText(targetPath);
+    let patched: string;
+    let defaultSummary: string;
+
+    if (input.paramName) {
+      if (input.value === null) {
+        throw new Error(`Top-level param '${input.paramName}' cannot be set to null.`);
+      }
+      patched = patchLunarParam(current, input.paramName, input.value);
+      defaultSummary = `Set param ${input.paramName} = ${input.value}`;
+    } else if (input.blockType && input.blockName && input.propertyName) {
+      patched = patchLunarBlockProperty(
+        current,
+        input.blockType,
+        input.blockName,
+        input.propertyName,
+        input.value,
+      );
+      defaultSummary =
+        input.value === null
+          ? `Remove ${input.blockType} ${input.blockName}.${input.propertyName}`
+          : `Set ${input.blockType} ${input.blockName}.${input.propertyName} = ${input.value}`;
+    } else {
+      throw new Error(
+        'Provide either paramName + value, OR (blockType + blockName + propertyName + value).',
+      );
+    }
+
+    return this.propose({
+      path: targetPath,
+      summary: input.summary ?? defaultSummary,
+      content: patched,
+      evaluatePhysics: input.evaluatePhysics,
+      maxFrames: input.maxFrames,
+    });
+  }
+
+  /**
+   * Runs full sandboxed What-If Pro AVBD physics on a pending overlay proposal and
+   * computes exact Before -> After deltas against the live baseline WITHOUT touching `/src`.
+   */
+  async evaluatePhysics(
+    id: string,
+    options: { maxFrames?: number } = {},
+  ): Promise<SandboxedPhysicsEvaluation> {
+    const record = this.records.get(id);
+    const candidate = this.candidateCompiled.get(id);
+    if (!record || !candidate || record.status !== 'pending') {
+      throw new Error(`Proposal '${id}' is not pending or has no compiled candidate IR.`);
+    }
+    const maxFrames = Math.max(20, Math.min(240, Math.round(options.maxFrames ?? 120)));
+    const baseline = await this.getOrComputeBaseline(maxFrames);
+    const evaluation = evaluateCandidatePhysics(this.ctx, candidate.ir, candidate.sourceText, {
+      maxFrames,
+      baseline,
+    });
+    record.physicsEvaluation = evaluation;
+    return evaluation;
+  }
+
+  /**
+   * Runs landmark-grounded cybernetic fit diagnostics on the active scene.
+   * When `ensureSimulated` is true (default), settles Pro equilibrium if no physics
+   * snapshot exists yet so diagnostics reflect real physical drape rather than pre-wrap.
+   */
+  async diagnoseActiveFit(options: {
+    ensureSimulated?: boolean;
+    maxFrames?: number;
+  } = {}): Promise<CyberneticFitDiagnosis> {
+    const ir = this.lunar.getActiveIr();
+    if (!ir) {
+      throw new Error('Cannot diagnose fit: no active compiled LunarStitch project.');
+    }
+    const physicsSvc = this.ctx.get('physics');
+    const mannequinSvc = this.ctx.get('mannequin');
+    const ensureSimulated = options.ensureSimulated ?? true;
+
+    let snap = physicsSvc?.getLastSnapshot() ?? null;
+    if (!snap && ensureSimulated && physicsSvc) {
+      const solved = physicsSvc.solveProEquilibrium({ maxFrames: options.maxFrames ?? 120 });
+      snap = solved?.snapshot ?? null;
+    }
+
+    const sourcePath = this.lunar.getActiveSourcePath();
+    const sourceText = (await this.vfs.exists(sourcePath))
+      ? await this.vfs.readText(sourcePath)
+      : '';
+    const mannequin = mannequinSvc?.getPrimaryMannequin() ?? null;
+    const arrangementMode = mannequinSvc?.getArrangementMode() ?? 'flat-sheet';
+    const panelMeshes = snap ? snap.panelMeshes : (mannequinSvc?.getPanelMeshes() ?? []);
+    const strainFields = snap ? snap.strainFields : (mannequinSvc?.getStrainFields() ?? {});
+    const strainAudit =
+      snap?.strainAudit ??
+      mannequinSvc?.getStrainAudit() ?? {
+        schemaVersion: 'lunarstitch.strain-audit/1',
+        mode: 'pre-wrap-non-physical' as const,
+        globalMaxStretch: 1,
+        globalMinStretch: 1,
+        globalMeanStretch: 1,
+        globalFractionOver15Pct: 0,
+        panels: [],
+        note: 'No strain data.',
+      };
+    const collisionAudit = snap?.collisionAudit ?? mannequinSvc?.getCollisionAudit() ?? null;
+    const fitAudit = mannequinSvc?.getFitAudit() ?? null;
+    const stageASeamAudit = mannequinSvc?.getSeamAudit() ?? null;
+    const seamGapSummary = snap?.seamGapSummary ?? {
+      meanGapMm: stageASeamAudit?.globalMeanGapMm ?? 0,
+      maxGapMm: stageASeamAudit?.globalMaxGapMm ?? 0,
+      perSeam:
+        stageASeamAudit?.seams.map((s) => ({
+          seamName: s.seamName,
+          meanGapMm: s.meanGapMm,
+          maxGapMm: s.maxGapMm,
+        })) ?? [],
+    };
+    const dartGapSummary = snap?.dartGapSummary ?? { dartCount: 0, meanGapMm: 0, maxGapMm: 0 };
+
+    const diagnosis = diagnoseFitAndStrain({
+      ir,
+      sourceText,
+      arrangementMode,
+      sourceState: snap ? 'physics-settled' : 'pre-wrap',
+      mannequin,
+      panelMeshes,
+      strainFields,
+      strainAudit,
+      collisionAudit,
+      fitAudit,
+      seamGapSummary,
+      dartGapSummary,
+    });
+    this.artifacts.lastDiagnosis = diagnosis;
+    return diagnosis;
+  }
+
+  /**
+   * Renders multi-angle visual views and mounts them into `/cybernetic/views/*`.
+   */
+  async renderViews(options: {
+    views?: SnapshotViewName[];
+    mode?: SnapshotRenderMode;
+    width?: number;
+    height?: number;
+    annotateHotspots?: boolean;
+    preferHostWebgl?: boolean;
+  } = {}): Promise<MultiViewRenderBundle> {
+    const hotspots =
+      options.annotateHotspots !== false
+        ? (this.artifacts.lastDiagnosis?.hotspots ??
+            (await this.diagnoseActiveFit({ ensureSimulated: false })).hotspots)
+        : [];
+    const bundle = await renderMultiViewSnapshots({
+      ctx: this.ctx,
+      views: options.views,
+      mode: options.mode,
+      width: options.width,
+      height: options.height,
+      preferHostWebgl: options.preferHostWebgl,
+      hostCapture: this.hostVisualCapture,
+      hotspots,
+    });
+
+    for (const item of bundle.views) {
+      if (item.format === 'svg' && item.view !== '2d-pattern') {
+        const rel = `views/${item.view.replace('/', '-')}-${item.mode}.svg`;
+        this.artifacts.renderedViewFiles[rel] = item.content;
+        item.vfsPath = `/cybernetic/${rel}`;
+      }
+    }
+    this.artifacts.lastRenderBundle = bundle;
+    return bundle;
+  }
+
+  /**
+   * Runs multi-size ASTM grading or arbitrary parametric sweep audit and persists `/cybernetic/grade-audit.json`.
+   */
+  async runGradeAudit(options: {
+    sizes?: string[];
+    gradingStrategy?: 'grade' | 'cross-fit';
+    paramSweep?: { param: string; values: string[] };
+    maxFrames?: number;
+  } = {}): Promise<GradeAuditReport> {
+    const report = await runGradingOrSweepAudit(this.ctx, options);
+    this.artifacts.lastGradeAudit = report;
+    return report;
   }
 
   list(): GuardedProposal[] {
@@ -138,6 +448,8 @@ export class GuardedProposalManager {
     }
     const committed = await overlay.commit({ checkStale: true });
     this.overlays.delete(id);
+    this.candidateCompiled.delete(id);
+    this.baselineCache = null;
     record.status = 'applied';
     // Recompile live project immediately after commit
     await this.lunar.compileFromVfs(record.targetPath);
@@ -152,6 +464,7 @@ export class GuardedProposalManager {
       overlay.discard();
       this.overlays.delete(id);
     }
+    this.candidateCompiled.delete(id);
     record.status = 'discarded';
     return record;
   }
@@ -165,9 +478,14 @@ export interface LunarToolSpec {
 }
 
 /**
- * Builds the canonical LunarStitch toolset. Each tool operates strictly through
- * `ctx.vfs`, `ctx.lunar`, and `GuardedProposalManager` (never mutating live
- * source without explicit human Apply).
+ * Builds the canonical cybernetic LunarStitch toolset (10 tools):
+ *   Sensing:   lunar_vfs_list, lunar_vfs_read, lunar_inspect_capabilities,
+ *              lunar_inspect_mannequin, lunar_diagnose_fit, lunar_render_views
+ *   Actuating: lunar_simulate, lunar_patch_param, lunar_propose_edit
+ *   Verifying: lunar_evaluate_proposal, lunar_grade_audit
+ *
+ * Every mutation operates strictly through isolated Copy-on-Write VFS Overlays
+ * (`GuardedProposalManager`) and never modifies live `/src` without explicit human Apply.
  */
 export function buildLunarTools(
   ctx: Context,
@@ -188,7 +506,7 @@ export function buildLunarTools(
     {
       name: 'lunar_vfs_list',
       description:
-        'List files and virtual directories in the LunarStitch VFS (/src, /compiled, /out, /scene).',
+        'List files and virtual directories in the LunarStitch VFS (/src, /compiled, /out, /scene, /mesher, /physics, /cybernetic).',
       parameters: {
         path: { type: 'string', description: 'VFS directory path, defaults to /' },
       },
@@ -205,7 +523,7 @@ export function buildLunarTools(
     {
       name: 'lunar_vfs_read',
       description:
-        'Read any file in the LunarStitch VFS, including editable /src/*.lunar sources, virtual /compiled/ir.json, /compiled/bom.json, /out/fabrication/manifest.json, or /scene/mannequins/*.landmarks.json.',
+        'Read any file in the LunarStitch VFS, including editable /src/*.lunar sources, /compiled/ir.json, /physics/*, /cybernetic/fit-diagnosis.json, /cybernetic/grade-audit.json, or /cybernetic/views/*.svg.',
       parameters: {
         path: { type: 'string', required: true, description: 'Absolute VFS path' },
       },
@@ -232,30 +550,9 @@ export function buildLunarTools(
       },
     },
     {
-      name: 'lunar_propose_edit',
-      description:
-        'Propose an edit to a .lunar source file inside an isolated Copy-on-Write VFS overlay branch. Compiles and validates the candidate, returning diagnostics, BOM impact, and a unified diff for explicit human Apply. Never mutates live source directly.',
-      parameters: {
-        path: { type: 'string', description: 'VFS source path; defaults to active project file' },
-        summary: { type: 'string', required: true, description: 'Short summary of the proposed change' },
-        content: { type: 'string', description: 'Complete replacement source text' },
-        search: { type: 'string', description: 'Exact substring to replace (alternative to content)' },
-        replace: { type: 'string', description: 'Replacement text for search' },
-      },
-      async execute(args) {
-        return proposals.propose({
-          path: typeof args.path === 'string' ? args.path : undefined,
-          summary: String(args.summary ?? 'Proposed edit'),
-          content: typeof args.content === 'string' ? args.content : undefined,
-          search: typeof args.search === 'string' ? args.search : undefined,
-          replace: typeof args.replace === 'string' ? args.replace : undefined,
-        });
-      },
-    },
-    {
       name: 'lunar_inspect_mannequin',
       description:
-        'Inspect active parametric mannequins, body measurements (mm), anatomical landmarks (m), and 3D panel placement summaries.',
+        'Inspect active parametric mannequins, body measurements (mm), anatomical landmarks (m), support forms, and 3D panel placement audits.',
       parameters: {},
       async execute() {
         const ir = getLunar().getActiveIr();
@@ -274,12 +571,13 @@ export function buildLunarTools(
             landmarkNames: Object.keys((body.landmarks as Record<string, unknown>) ?? {}),
           })),
           meshQuality: mesherSvc?.getQualityAudit() ?? null,
-          supportForms: mannequinSvc?.getActiveSupportForms().map((f) => ({
-            name: f.name,
-            kind: f.kind,
-            label: f.label,
-            dimensionsMm: f.dimensionsMm,
-          })) ?? [],
+          supportForms:
+            mannequinSvc?.getActiveSupportForms().map((f) => ({
+              name: f.name,
+              kind: f.kind,
+              label: f.label,
+              dimensionsMm: f.dimensionsMm,
+            })) ?? [],
           collisionAudit: mannequinSvc?.getCollisionAudit() ?? null,
           strainAudit: mannequinSvc?.getStrainAudit() ?? null,
           fitAudit: mannequinSvc?.getFitAudit() ?? null,
@@ -290,7 +588,7 @@ export function buildLunarTools(
     {
       name: 'lunar_simulate',
       description:
-        'Run the unified AVBD thin-shell continuum physics solver on the active compiled pattern (Interactive step count or deterministic Pro quasi-static equilibrium) and return physical strain, dart closure, seam gap, collision clearance, energy convergence, and /physics VFS paths for closed-loop pattern optimization.',
+        'Run the unified AVBD thin-shell continuum physics solver on the active compiled pattern (Interactive step count or deterministic Pro quasi-static equilibrium) and return physical strain, dart closure, seam gap, collision clearance, energy convergence, and /physics VFS paths.',
       parameters: {
         mode: {
           type: 'string',
@@ -378,6 +676,204 @@ export function buildLunarTools(
             '/physics/strain-audit.json',
             '/physics/seam-audit.json',
           ],
+        };
+      },
+    },
+    {
+      name: 'lunar_diagnose_fit',
+      description:
+        'Cybernetic fit & strain error sensor: computes an objective Fit Score (0-100), clusters tension/compression/collision/seam/ease hotspots mapped to the nearest anatomical mannequin landmarks (with mm offsets), and maps each finding to concrete editable .lunar control levers.',
+      parameters: {
+        ensureSimulated: {
+          type: 'boolean',
+          description: 'If true (default) and no physics snapshot exists yet, solves Pro equilibrium first.',
+        },
+        maxFrames: {
+          type: 'number',
+          description: 'Maximum Pro frames if settling automatically (default 120).',
+        },
+      },
+      async execute(args) {
+        const diagnosis = await proposals.diagnoseActiveFit({
+          ensureSimulated: args.ensureSimulated !== false,
+          maxFrames: typeof args.maxFrames === 'number' ? args.maxFrames : 120,
+        });
+        return {
+          ...diagnosis,
+          vfsPath: '/cybernetic/fit-diagnosis.json',
+        };
+      },
+    },
+    {
+      name: 'lunar_patch_param',
+      description:
+        'Semantic, syntax-validated actuator for .lunar parameters and block properties (param, panel, material, mannequin, dart, seam, form). Creates an isolated Copy-on-Write VFS overlay proposal without brittle text search/replace, and can immediately run sandboxed What-If Pro AVBD physics evaluation.',
+      parameters: {
+        path: { type: 'string', description: 'VFS source path; defaults to active project file.' },
+        summary: { type: 'string', description: 'Optional human-readable summary of the change.' },
+        paramName: { type: 'string', description: 'Top-level `param` name to modify (e.g. "bust_ease").' },
+        blockType: { type: 'string', description: 'Block type (e.g. "panel", "material", "mannequin", "dart") when editing a block property.' },
+        blockName: { type: 'string', description: 'Block identifier when editing a block property.' },
+        propertyName: { type: 'string', description: 'Property name inside the block (e.g. "body_offset", "base_color", "preset").' },
+        value: { type: 'string', required: true, description: 'Formatted .lunar value literal (e.g. "64mm", "female-l", "\\"#2C4268\\"").' },
+        evaluatePhysics: {
+          type: 'boolean',
+          description: 'If true, immediately runs sandboxed What-If Pro AVBD physics vs baseline on the overlay candidate.',
+        },
+        maxFrames: { type: 'number', description: 'Max Pro frames when evaluatePhysics is true (default 120).' },
+      },
+      async execute(args) {
+        return proposals.proposeParamPatch({
+          path: typeof args.path === 'string' ? args.path : undefined,
+          summary: typeof args.summary === 'string' ? args.summary : undefined,
+          paramName: typeof args.paramName === 'string' ? args.paramName : undefined,
+          blockType: typeof args.blockType === 'string' ? args.blockType : undefined,
+          blockName: typeof args.blockName === 'string' ? args.blockName : undefined,
+          propertyName: typeof args.propertyName === 'string' ? args.propertyName : undefined,
+          value: args.value === null ? null : String(args.value ?? ''),
+          evaluatePhysics: args.evaluatePhysics === true,
+          maxFrames: typeof args.maxFrames === 'number' ? args.maxFrames : undefined,
+        });
+      },
+    },
+    {
+      name: 'lunar_propose_edit',
+      description:
+        'Propose an edit to a .lunar source file inside an isolated Copy-on-Write VFS overlay branch. Compiles and validates the candidate, optionally runs sandboxed What-If Pro AVBD physics (`evaluatePhysics: true`), and returns diagnostics, BOM impact, physics delta, and unified diff for explicit human Apply.',
+      parameters: {
+        path: { type: 'string', description: 'VFS source path; defaults to active project file' },
+        summary: { type: 'string', required: true, description: 'Short summary of the proposed change' },
+        content: { type: 'string', description: 'Complete replacement source text' },
+        search: { type: 'string', description: 'Exact substring to replace (alternative to content)' },
+        replace: { type: 'string', description: 'Replacement text for search' },
+        evaluatePhysics: {
+          type: 'boolean',
+          description: 'If true, immediately evaluates the candidate in an isolated Pro AVBD sandbox against the live baseline.',
+        },
+        maxFrames: { type: 'number', description: 'Max Pro frames when evaluatePhysics is true (default 120).' },
+      },
+      async execute(args) {
+        return proposals.propose({
+          path: typeof args.path === 'string' ? args.path : undefined,
+          summary: String(args.summary ?? 'Proposed edit'),
+          content: typeof args.content === 'string' ? args.content : undefined,
+          search: typeof args.search === 'string' ? args.search : undefined,
+          replace: typeof args.replace === 'string' ? args.replace : undefined,
+          evaluatePhysics: args.evaluatePhysics === true,
+          maxFrames: typeof args.maxFrames === 'number' ? args.maxFrames : undefined,
+        });
+      },
+    },
+    {
+      name: 'lunar_evaluate_proposal',
+      description:
+        'Run sandboxed What-If Pro AVBD physics equilibrium on a pending VFS overlay proposal WITHOUT mutating live /src, returning exact Before -> After deltas for Fit Score, max/mean strain, seam/dart gaps, collisions, and BOM area.',
+      parameters: {
+        proposalId: { type: 'string', required: true, description: 'Pending proposal id (e.g. "proposal-1").' },
+        maxFrames: { type: 'number', description: 'Maximum Pro convergence frames (default 120).' },
+      },
+      async execute(args) {
+        const id = String(args.proposalId ?? args.id ?? '');
+        return proposals.evaluatePhysics(id, {
+          maxFrames: typeof args.maxFrames === 'number' ? args.maxFrames : 120,
+        });
+      },
+    },
+    {
+      name: 'lunar_render_views',
+      description:
+        'Multi-view visual feedback sensor: renders 3D perspectives (3/4, front, side, back, top) and 2D pattern views in material, strain heatmap, or wireframe mesh mode with cybernetic hotspot callout rings. Stores SVGs at /cybernetic/views/* (or captures live WebGL PNGs when inside Studio).',
+      parameters: {
+        views: {
+          type: 'array',
+          description: 'List of views: "3/4", "front", "side", "back", "top", "2d-pattern". Defaults to ["3/4", "front", "side", "back"].',
+        },
+        mode: {
+          type: 'string',
+          description: 'Render mode: "material" (default), "strain", or "mesh".',
+        },
+        width: { type: 'number', description: 'Image width in pixels (default 520).' },
+        height: { type: 'number', description: 'Image height in pixels (default 520).' },
+        annotateHotspots: {
+          type: 'boolean',
+          description: 'Overlay numbered cybernetic hotspot callout rings (default true).',
+        },
+        includeContent: {
+          type: 'boolean',
+          description: 'If true, include full inline SVG/dataUrl content in the JSON response (default false; always readable from VFS path).',
+        },
+      },
+      async execute(args) {
+        const views = Array.isArray(args.views)
+          ? (args.views.map(String) as SnapshotViewName[])
+          : undefined;
+        const mode: SnapshotRenderMode =
+          args.mode === 'strain' || args.mode === 'mesh' ? args.mode : 'material';
+        const includeContent = args.includeContent === true;
+        const bundle = await proposals.renderViews({
+          views,
+          mode,
+          width: typeof args.width === 'number' ? args.width : undefined,
+          height: typeof args.height === 'number' ? args.height : undefined,
+          annotateHotspots: args.annotateHotspots !== false,
+          preferHostWebgl: args.preferHostWebgl !== false,
+        });
+        return {
+          schemaVersion: bundle.schemaVersion,
+          projectName: bundle.projectName,
+          sourceState: bundle.sourceState,
+          mode: bundle.mode,
+          renderer: bundle.renderer,
+          hotspotsAnnotated: bundle.hotspotsAnnotated,
+          views: bundle.views.map((v) => ({
+            view: v.view,
+            mode: v.mode,
+            format: v.format,
+            width: v.width,
+            height: v.height,
+            vfsPath: v.vfsPath,
+            byteLength: v.content.length,
+            ...(includeContent ? { content: v.content } : {}),
+          })),
+        };
+      },
+    },
+    {
+      name: 'lunar_grade_audit',
+      description:
+        'Batch multi-size ASTM grading & parametric robustness verifier: runs sandboxed compile -> CDT -> AVBD Pro across multiple body sizes (female-xs..female-xl, male-m) in "grade" or "cross-fit" mode, OR across an arbitrary paramSweep (works for both apparel and leather bags). Persists /cybernetic/grade-audit.json.',
+      parameters: {
+        sizes: {
+          type: 'array',
+          description: 'ASTM mannequin presets to audit (e.g. ["female-xs","female-s","female-m","female-l","female-xl"]). Defaults to ["female-s","female-m","female-l"].',
+        },
+        gradingStrategy: {
+          type: 'string',
+          description: '"grade" (auto-grade matching body params alongside mannequin, default) or "cross-fit" (test fixed garment across body sizes).',
+        },
+        paramSweep: {
+          type: 'object',
+          description: 'Optional { param: string, values: string[] } sweep for leather bags or custom parameter sensitivity audits.',
+        },
+        maxFrames: { type: 'number', description: 'Max Pro convergence frames per variant (default 110).' },
+      },
+      async execute(args) {
+        const sizes = Array.isArray(args.sizes) ? args.sizes.map(String) : undefined;
+        const gradingStrategy = args.gradingStrategy === 'cross-fit' ? 'cross-fit' : 'grade';
+        const rawSweep = args.paramSweep as { param?: unknown; values?: unknown } | undefined;
+        const paramSweep =
+          rawSweep && typeof rawSweep.param === 'string' && Array.isArray(rawSweep.values)
+            ? { param: rawSweep.param, values: rawSweep.values.map(String) }
+            : undefined;
+        const report = await proposals.runGradeAudit({
+          sizes,
+          gradingStrategy,
+          paramSweep,
+          maxFrames: typeof args.maxFrames === 'number' ? args.maxFrames : 110,
+        });
+        return {
+          ...report,
+          vfsPath: '/cybernetic/grade-audit.json',
         };
       },
     },

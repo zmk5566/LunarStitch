@@ -15,6 +15,22 @@ export interface MannequinMeasurementsMm {
 }
 
 export const MANNEQUIN_PRESETS: Record<string, { label: string; measurements: MannequinMeasurementsMm }> = {
+  'female-xs': {
+    label: 'ASTM Female Size XS (EU 34)',
+    measurements: {
+      height: 1620,
+      bust: 790,
+      underbust: 680,
+      waist: 590,
+      highHip: 790,
+      hip: 850,
+      shoulderWidth: 368,
+      neck: 325,
+      torsoLength: 400,
+      waistToHip: 195,
+      armLength: 560,
+    },
+  },
   'female-s': {
     label: 'ASTM Female Size S (EU 36)',
     measurements: {
@@ -61,6 +77,22 @@ export const MANNEQUIN_PRESETS: Record<string, { label: string; measurements: Ma
       torsoLength: 440,
       waistToHip: 215,
       armLength: 605,
+    },
+  },
+  'female-xl': {
+    label: 'ASTM Female Size XL (EU 46)',
+    measurements: {
+      height: 1730,
+      bust: 1060,
+      underbust: 910,
+      waist: 860,
+      highHip: 1060,
+      hip: 1120,
+      shoulderWidth: 436,
+      neck: 380,
+      torsoLength: 452,
+      waistToHip: 222,
+      armLength: 618,
     },
   },
   'male-m': {

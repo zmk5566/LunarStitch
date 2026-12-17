@@ -7,8 +7,12 @@ import {
 import {
   createLunarRuntime,
   GuardedProposalManager,
+  type CyberneticFitDiagnosis,
+  type GradeAuditReport,
   type GuardedProposal,
   type LunarPluginFlags,
+  type MultiViewRenderBundle,
+  type SuggestedControlLever,
 } from '@lunarstitch/plugin-dsh';
 import type { BagArrangementPreference } from '@lunarstitch/plugin-mannequin';
 import type { MesherConfig } from '@lunarstitch/plugin-mesher';
@@ -101,11 +105,15 @@ export function App() {
   const [grabMode, setGrabMode] = useState(false);
   const [physicsSnapshot, setPhysicsSnapshot] = useState<PhysicsFrameSnapshot | null>(null);
 
-  // Guarded Overlay Proposal demo state
+  // Guarded Overlay & Cybernetic Feedback Loop state
   const [proposals, setProposals] = useState<GuardedProposal[]>([]);
   const [searchText, setSearchText] = useState('param bust_ease = 48mm;');
   const [replaceText, setReplaceText] = useState('param bust_ease = 68mm;');
   const [proposalError, setProposalError] = useState<string | null>(null);
+  const [cyberBusy, setCyberBusy] = useState<string | null>(null);
+  const [fitDiagnosis, setFitDiagnosis] = useState<CyberneticFitDiagnosis | null>(null);
+  const [gradeReport, setGradeReport] = useState<GradeAuditReport | null>(null);
+  const [renderedViews, setRenderedViews] = useState<MultiViewRenderBundle | null>(null);
 
   const runtime = useMemo(
     () =>
@@ -120,6 +128,7 @@ export function App() {
   const refreshAll = useCallback(
     async (pathToInspect?: string) => {
       await runtime.ready;
+      proposalManager.ensureCyberneticMount();
       const targetPath = pathToInspect ?? selectedVfsPathRef.current;
       const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
       setCompileResult(compiled);
@@ -339,6 +348,9 @@ export function App() {
     setSelectedPanel(null);
     setHoveredSurface(null);
     setHoveredSidebarPanel(null);
+    setFitDiagnosis(null);
+    setGradeReport(null);
+    setRenderedViews(null);
     await runtime.vfs.writeText('/src/project.lunar', example.source);
     const firstParam = example.source.split('\n').find((line) => line.trim().startsWith('param '));
     if (firstParam) {
@@ -470,18 +482,140 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
-  const handleProposeOverlayEdit = async () => {
+  const handleProposeOverlayEdit = async (evaluatePhysics = false) => {
     setProposalError(null);
+    if (evaluatePhysics) setCyberBusy('Running sandboxed What-If Pro AVBD…');
     try {
+      await new Promise((r) => setTimeout(r, 10));
       await proposalManager.propose({
         path: '/src/project.lunar',
         summary: `Replace '${searchText}'`,
         search: searchText,
         replace: replaceText,
+        evaluatePhysics,
+        maxFrames: 95,
       });
       setProposals([...proposalManager.list()]);
+      setVfsFiles(await runtime.vfs.walk('/'));
     } catch (error) {
       setProposalError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCyberBusy(null);
+    }
+  };
+
+  const handleDiagnoseFit = async () => {
+    setProposalError(null);
+    setCyberBusy('Diagnosing physical fit & landmarks…');
+    try {
+      await new Promise((r) => setTimeout(r, 10));
+      const diag = await proposalManager.diagnoseActiveFit({
+        ensureSimulated: !physicsSnapshot,
+        maxFrames: 110,
+      });
+      const latestSnap = runtime.physics?.getLastSnapshot();
+      if (latestSnap && !physicsSnapshot) setPhysicsSnapshot(latestSnap);
+      setFitDiagnosis(diag);
+      setVfsFiles(await runtime.vfs.walk('/'));
+    } catch (error) {
+      setProposalError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCyberBusy(null);
+    }
+  };
+
+  const handleTestLeverInSandbox = async (lever: SuggestedControlLever) => {
+    setProposalError(null);
+    setCyberBusy(`Testing ${lever.paramName ?? lever.propertyName} = ${lever.suggestedValue} in sandbox…`);
+    try {
+      await new Promise((r) => setTimeout(r, 10));
+      await proposalManager.proposeParamPatch({
+        paramName: lever.targetKind === 'param' ? lever.paramName : undefined,
+        blockType: lever.targetKind === 'block_property' ? lever.blockType : undefined,
+        blockName: lever.targetKind === 'block_property' ? lever.blockName : undefined,
+        propertyName: lever.targetKind === 'block_property' ? lever.propertyName : undefined,
+        value: lever.suggestedValue,
+        summary: lever.reason,
+        evaluatePhysics: true,
+        maxFrames: 95,
+      });
+      setProposals([...proposalManager.list()]);
+      setVfsFiles(await runtime.vfs.walk('/'));
+    } catch (error) {
+      setProposalError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCyberBusy(null);
+    }
+  };
+
+  const handleEvaluateProposal = async (id: string) => {
+    setProposalError(null);
+    setCyberBusy(`Evaluating ${id} in Pro AVBD sandbox…`);
+    try {
+      await new Promise((r) => setTimeout(r, 10));
+      await proposalManager.evaluatePhysics(id, { maxFrames: 95 });
+      setProposals([...proposalManager.list()]);
+      setVfsFiles(await runtime.vfs.walk('/'));
+    } catch (error) {
+      setProposalError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCyberBusy(null);
+    }
+  };
+
+  const handleRunGradeAudit = async () => {
+    setProposalError(null);
+    setCyberBusy('Running multi-size ASTM grading audit…');
+    try {
+      await new Promise((r) => setTimeout(r, 10));
+      const hasMannequin = Boolean(runtime.mannequin?.getPrimaryMannequin());
+      let report: GradeAuditReport;
+      if (hasMannequin) {
+        report = await proposalManager.runGradeAudit({
+          sizes: ['female-s', 'female-m', 'female-l'],
+          gradingStrategy: 'grade',
+          maxFrames: 85,
+        });
+      } else {
+        const firstParam = fitDiagnosis?.editableParams.find((p) => p.valueMmOrScalar !== null);
+        if (!firstParam || firstParam.valueMmOrScalar === null) {
+          throw new Error('Run Diagnose Fit first or add numeric params for parametric sweep.');
+        }
+        const unit = firstParam.unit ?? '';
+        const base = firstParam.valueMmOrScalar;
+        report = await proposalManager.runGradeAudit({
+          paramSweep: {
+            param: firstParam.name,
+            values: [`${Math.max(1, base - 4)}${unit}`, `${base}${unit}`, `${base + 4}${unit}`],
+          },
+          maxFrames: 85,
+        });
+      }
+      setGradeReport(report);
+      setVfsFiles(await runtime.vfs.walk('/'));
+    } catch (error) {
+      setProposalError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCyberBusy(null);
+    }
+  };
+
+  const handleRenderMultiViews = async () => {
+    setProposalError(null);
+    setCyberBusy('Rendering 4-view strain SVGs to /cybernetic/views…');
+    try {
+      await new Promise((r) => setTimeout(r, 10));
+      const bundle = await proposalManager.renderViews({
+        views: ['3/4', 'front', 'side', 'back'],
+        mode: 'strain',
+        annotateHotspots: true,
+      });
+      setRenderedViews(bundle);
+      setVfsFiles(await runtime.vfs.walk('/'));
+    } catch (error) {
+      setProposalError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setCyberBusy(null);
     }
   };
 
@@ -489,6 +623,8 @@ export function App() {
     setProposalError(null);
     try {
       await proposalManager.apply(id);
+      stopAndResetPhysics();
+      setFitDiagnosis(null);
       await refreshAll('/src/project.lunar');
     } catch (error) {
       setProposalError(error instanceof Error ? error.message : String(error));
@@ -1081,10 +1217,121 @@ export function App() {
 
             {sidebarTab === 'overlay' && (
               <>
+                <div className="section-label">Cybernetic Feedback Loop (DSH Tools)</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                  <button
+                    className="primary"
+                    disabled={Boolean(cyberBusy)}
+                    onClick={() => void handleDiagnoseFit()}
+                  >
+                    Diagnose Fit
+                  </button>
+                  <button disabled={Boolean(cyberBusy)} onClick={() => void handleRunGradeAudit()}>
+                    {mannequin ? 'Grade S/M/L' : 'Param Sweep'}
+                  </button>
+                  <button
+                    disabled={Boolean(cyberBusy)}
+                    onClick={() => void handleRenderMultiViews()}
+                  >
+                    4-View SVGs
+                  </button>
+                </div>
+                {cyberBusy && (
+                  <p style={{ color: 'var(--accent)', fontFamily: 'var(--mono)', fontSize: 11, marginTop: 0 }}>
+                    ⟳ {cyberBusy}
+                  </p>
+                )}
+
+                {fitDiagnosis && (
+                  <div className="plugin-card" style={{ marginBottom: 8 }}>
+                    <div className="plugin-card-head">
+                      <strong>Fit Diagnosis</strong>
+                      <span
+                        className={`status-pill ${
+                          fitDiagnosis.verdict === 'optimal' || fitDiagnosis.verdict === 'acceptable'
+                            ? 'ok'
+                            : 'err'
+                        }`}
+                      >
+                        {fitDiagnosis.fitScore}/100 · {fitDiagnosis.verdict}
+                      </span>
+                    </div>
+                    <p style={{ marginBottom: 6 }}>{fitDiagnosis.summary}</p>
+                    {fitDiagnosis.hotspots.slice(0, 3).map((hs) => (
+                      <div
+                        key={hs.id}
+                        style={{
+                          fontSize: 11,
+                          fontFamily: 'var(--mono)',
+                          color: hs.severity === 'critical' ? '#f87171' : '#fbbf24',
+                          marginBottom: 4,
+                        }}
+                      >
+                        • [{hs.id}] {hs.summary}
+                      </div>
+                    ))}
+                    {fitDiagnosis.suggestedLevers.slice(0, 2).map((lever, idx) => (
+                      <button
+                        key={idx}
+                        disabled={Boolean(cyberBusy)}
+                        style={{ width: '100%', marginTop: 4, fontSize: 11 }}
+                        onClick={() => void handleTestLeverInSandbox(lever)}
+                      >
+                        Test Fix in Sandbox: {lever.paramName ?? lever.propertyName} →{' '}
+                        {lever.suggestedValue}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {gradeReport && (
+                  <div className="plugin-card" style={{ marginBottom: 8 }}>
+                    <div className="plugin-card-head">
+                      <strong>Grading Matrix ({gradeReport.passedVariants}/{gradeReport.totalVariants})</strong>
+                      <button
+                        style={{ padding: '1px 6px', fontSize: 10 }}
+                        onClick={() => void handleSelectVfsFile('/cybernetic/grade-audit.json')}
+                      >
+                        JSON
+                      </button>
+                    </div>
+                    <div className="kv-grid">
+                      {gradeReport.variants.map((v) => (
+                        <div key={v.label} style={{ display: 'contents' }}>
+                          <span>{v.label}</span>
+                          <span style={{ color: v.pass ? '#4ade80' : '#f87171' }}>
+                            {v.fitScore}/100 · σ₁ {v.globalMaxStretch.toFixed(2)}× · C:{v.penetratingVertices}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {renderedViews && (
+                  <div className="plugin-card" style={{ marginBottom: 8 }}>
+                    <div className="plugin-card-head">
+                      <strong>Multi-View Snapshots ({renderedViews.mode})</strong>
+                      <span className="vfs-meta">{renderedViews.renderer}</span>
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                      {renderedViews.views.map((v) => (
+                        <button
+                          key={v.vfsPath}
+                          style={{ padding: '2px 7px', fontSize: 10.5, fontFamily: 'var(--mono)' }}
+                          onClick={() => void handleSelectVfsFile(v.vfsPath)}
+                        >
+                          {v.view}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="section-label">VFS CoW Overlay (Guarded Agent Flow)</div>
                 <p style={{ color: 'var(--muted)', fontSize: 11.5, marginTop: 0 }}>
-                  Simulates <code>lunar_propose_edit</code>: mutates an isolated VFS overlay branch,
-                  compiles without touching live <code>/src</code>, and requires explicit human Apply.
+                  Mutates an isolated VFS overlay branch, runs optional sandboxed What-If Pro AVBD
+                  physics vs baseline, and requires explicit human Apply.
                 </p>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <input
@@ -1097,9 +1344,22 @@ export function App() {
                     onChange={(e) => setReplaceText(e.target.value)}
                     placeholder="Replacement text"
                   />
-                  <button className="primary" onClick={() => void handleProposeOverlayEdit()}>
-                    Propose Overlay Edit
-                  </button>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      className="primary"
+                      style={{ flex: 1 }}
+                      disabled={Boolean(cyberBusy)}
+                      onClick={() => void handleProposeOverlayEdit(true)}
+                    >
+                      Propose + What-If Physics
+                    </button>
+                    <button
+                      disabled={Boolean(cyberBusy)}
+                      onClick={() => void handleProposeOverlayEdit(false)}
+                    >
+                      Compile Only
+                    </button>
+                  </div>
                 </div>
                 {proposalError && (
                   <p className="diag-err" style={{ fontFamily: 'var(--mono)', fontSize: 11 }}>
@@ -1123,11 +1383,44 @@ export function App() {
                           ? `OK (${(p.compile.cutAreaMm2 / 1e6).toFixed(3)} m²)`
                           : 'Compile failed'}
                       </p>
+                      {p.physicsEvaluation && (
+                        <div
+                          style={{
+                            fontSize: 11,
+                            fontFamily: 'var(--mono)',
+                            padding: '5px 7px',
+                            borderRadius: 6,
+                            marginBottom: 6,
+                            background: 'rgba(15, 23, 42, 0.7)',
+                            border: `1px solid ${
+                              p.physicsEvaluation.deltaFromBaseline?.verdict === 'improved'
+                                ? '#22c55e'
+                                : p.physicsEvaluation.deltaFromBaseline?.verdict === 'regressed'
+                                  ? '#ef4444'
+                                  : '#475569'
+                            }`,
+                          }}
+                        >
+                          <div>
+                            <strong>What-If Pro:</strong>{' '}
+                            {p.physicsEvaluation.deltaFromBaseline?.summary ??
+                              `Fit Score ${p.physicsEvaluation.fitScore}/100`}
+                          </div>
+                        </div>
+                      )}
                       {p.diff[0]?.unifiedDiff && (
                         <div className="diff-block">{p.diff[0].unifiedDiff}</div>
                       )}
                       {p.status === 'pending' && (
-                        <div style={{ display: 'flex', gap: 6 }}>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          {!p.physicsEvaluation && (
+                            <button
+                              disabled={Boolean(cyberBusy)}
+                              onClick={() => void handleEvaluateProposal(p.id)}
+                            >
+                              What-If Physics
+                            </button>
+                          )}
                           <button
                             className="primary"
                             onClick={() => void handleApplyProposal(p.id)}
