@@ -9,6 +9,7 @@
   "dependencies": {
     "@deepseek-ai/cordis": "^4.1.0",
     "@lunarstitch/core": "0.1.0",
+    "@lunarstitch/plugin-mannequin": "0.1.0",
     "@lunarstitch/vfs": "0.1.0"
   }
 }

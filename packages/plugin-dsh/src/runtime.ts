@@ -11,7 +11,7 @@ import type { MannequinService } from '@lunarstitch/plugin-mannequin';
 import * as mesherPlugin from '@lunarstitch/plugin-mesher';
 import type { MesherService } from '@lunarstitch/plugin-mesher';
 import * as physicsPlugin from '@lunarstitch/plugin-physics';
-import type { PhysicsSolverStubService } from '@lunarstitch/plugin-physics';
+import type { PhysicsService } from '@lunarstitch/plugin-physics';
 import * as vfsPlugin from '@lunarstitch/vfs';
 import type { VfsService } from '@lunarstitch/vfs';
 
@@ -39,7 +39,7 @@ export interface LunarRuntimeHandle {
   readonly mesher: MesherService | undefined;
   readonly mannequin: MannequinService | undefined;
   readonly fabrication: FabricationService | undefined;
-  readonly physics: PhysicsSolverStubService | undefined;
+  readonly physics: PhysicsService | undefined;
   forks: Record<string, Fiber>;
   togglePlugin(pluginId: keyof LunarPluginFlags, enabled: boolean): Promise<boolean>;
   isPluginEnabled(pluginId: keyof LunarPluginFlags): boolean;
@@ -130,7 +130,7 @@ export function createLunarRuntime(options: CreateLunarRuntimeOptions = {}): Lun
     get fabrication(): FabricationService | undefined {
       return ctx.get('fabrication');
     },
-    get physics(): PhysicsSolverStubService | undefined {
+    get physics(): PhysicsService | undefined {
       return ctx.get('physics');
     },
     forks,

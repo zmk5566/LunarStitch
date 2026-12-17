@@ -12,6 +12,7 @@ import {
 } from '@lunarstitch/plugin-dsh';
 import type { BagArrangementPreference } from '@lunarstitch/plugin-mannequin';
 import type { MesherConfig } from '@lunarstitch/plugin-mesher';
+import type { PhysicsFrameSnapshot } from '@lunarstitch/plugin-physics';
 import type { VfsStat } from '@lunarstitch/vfs';
 import { STUDIO_EXAMPLES } from './examples.ts';
 import { PatternView2D } from './PatternView2D.tsx';
@@ -53,8 +54,8 @@ const PLUGIN_CATALOG: Array<{
   },
   {
     id: 'physics',
-    title: '@lunarstitch/plugin-physics (TODO)',
-    desc: 'Clean Phase 2 SolverService contract stub (zero legacy per-bag XPBD hacks).',
+    title: '@lunarstitch/plugin-physics',
+    desc: 'Unified continuum thin-shell solver (orthotropic membrane, Grinspun dihedral bending, dart/seam zippers, SDF friction, /physics telemetry).',
   },
 ];
 
@@ -85,6 +86,9 @@ export function App() {
   });
   const [mesherRev, setMesherRev] = useState(0);
   const [sceneRev, setSceneRev] = useState(0);
+  const [simRunning, setSimRunning] = useState(false);
+  const [grabMode, setGrabMode] = useState(false);
+  const [physicsSnapshot, setPhysicsSnapshot] = useState<PhysicsFrameSnapshot | null>(null);
 
   // Guarded Overlay Proposal demo state
   const [proposals, setProposals] = useState<GuardedProposal[]>([]);
@@ -132,9 +136,73 @@ export function App() {
     void refreshAll('/src/project.lunar');
   }, [refreshAll]);
 
+  const stopAndResetPhysics = useCallback(() => {
+    setSimRunning(false);
+    setGrabMode(false);
+    runtime.physics?.reset();
+    setPhysicsSnapshot(null);
+  }, [runtime]);
+
+  // 60fps interactive physics animation loop
+  useEffect(() => {
+    if (!simRunning) return;
+    let rafId = 0;
+    const tick = () => {
+      const snap = runtime.physics?.step(1 / 60);
+      if (snap) setPhysicsSnapshot(snap);
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [simRunning, runtime]);
+
+  const handleToggleSimRunning = useCallback(() => {
+    if (!runtime.physics) return;
+    setSimRunning((prev) => {
+      const next = !prev;
+      if (next && !runtime.physics?.getLastSnapshot()) {
+        const initSnap = runtime.physics?.initializeFromScene();
+        if (initSnap) setPhysicsSnapshot(initSnap);
+      }
+      return next;
+    });
+  }, [runtime]);
+
+  const handleResetSim = useCallback(() => {
+    stopAndResetPhysics();
+    void (async () => {
+      setVfsFiles(await runtime.vfs.walk('/'));
+    })();
+  }, [stopAndResetPhysics, runtime]);
+
+  const handleToggleGrabMode = useCallback(() => {
+    setGrabMode((v) => !v);
+  }, []);
+
+  const handleBeginGrab = useCallback(
+    (panelName: string, localVertexIdx: number, target: [number, number, number]) => {
+      runtime.physics?.beginGrab(panelName, localVertexIdx, target);
+      if (!simRunning) setSimRunning(true);
+    },
+    [runtime, simRunning],
+  );
+
+  const handleMoveGrab = useCallback(
+    (target: [number, number, number]) => {
+      runtime.physics?.moveGrab(target);
+    },
+    [runtime],
+  );
+
+  const handleEndGrab = useCallback(() => {
+    runtime.physics?.endGrab();
+  }, [runtime]);
+
   const handleExampleChange = async (nextId: string) => {
     const example = STUDIO_EXAMPLES.find((e) => e.id === nextId);
     if (!example) return;
+    stopAndResetPhysics();
+    runtime.mannequin?.clearCustomStlForm();
     setExampleId(nextId);
     setSelectedPanel(null);
     setHoveredSurface(null);
@@ -198,6 +266,7 @@ export function App() {
   };
 
   const handleTogglePlugin = async (id: keyof LunarPluginFlags) => {
+    stopAndResetPhysics();
     const nextEnabled = !pluginState[id];
     await runtime.togglePlugin(id, nextEnabled);
     setPluginState((prev) => ({ ...prev, [id]: nextEnabled }));
@@ -207,26 +276,29 @@ export function App() {
 
   const handleChangeBagArrangement = useCallback(
     (mode: BagArrangementPreference) => {
+      stopAndResetPhysics();
       runtime.mannequin?.setBagArrangement(mode);
       setSceneRev((r) => r + 1);
       void (async () => {
         setVfsFiles(await runtime.vfs.walk('/'));
       })();
     },
-    [runtime],
+    [runtime, stopAndResetPhysics],
   );
 
   const handleToggleSupportForms = useCallback(() => {
+    stopAndResetPhysics();
     const cur = runtime.mannequin?.isSupportFormsEnabled() ?? true;
     runtime.mannequin?.setSupportFormsEnabled(!cur);
     setSceneRev((r) => r + 1);
     void (async () => {
       setVfsFiles(await runtime.vfs.walk('/'));
     })();
-  }, [runtime]);
+  }, [runtime, stopAndResetPhysics]);
 
   const handleLoadStlFile = useCallback(
     (file: File) => {
+      stopAndResetPhysics();
       void (async () => {
         const buf = new Uint8Array(await file.arrayBuffer());
         await runtime.vfs.writeBytes(`/assets/${file.name}`, buf);
@@ -235,10 +307,11 @@ export function App() {
         setVfsFiles(await runtime.vfs.walk('/'));
       })();
     },
-    [runtime],
+    [runtime, stopAndResetPhysics],
   );
   const handleUpdateMesherConfig = useCallback(
     (patch: Partial<MesherConfig>) => {
+      stopAndResetPhysics();
       runtime.mesher?.setConfig(patch);
       setMesherRev((r) => r + 1);
       void (async () => {
@@ -304,12 +377,37 @@ export function App() {
   const supportFormsEnabled = runtime.mannequin?.isSupportFormsEnabled() ?? true;
   const arrangementMode = runtime.mannequin?.getArrangementMode() ?? 'flat-sheet';
   const bagArrangement = runtime.mannequin?.getBagArrangement() ?? '3d';
-  const panelMeshes = runtime.mannequin?.getPanelMeshes() ?? [];
-  const collisionAudit = runtime.mannequin?.getCollisionAudit() ?? null;
-  const strainFields = runtime.mannequin?.getStrainFields() ?? {};
-  const strainAudit = runtime.mannequin?.getStrainAudit() ?? null;
+  const stageAPanelMeshes = runtime.mannequin?.getPanelMeshes() ?? [];
+  const panelMeshes = physicsSnapshot ? physicsSnapshot.panelMeshes : stageAPanelMeshes;
+  const collisionAudit =
+    physicsSnapshot?.collisionAudit ?? runtime.mannequin?.getCollisionAudit() ?? null;
+  const strainFields = physicsSnapshot
+    ? physicsSnapshot.strainFields
+    : (runtime.mannequin?.getStrainFields() ?? {});
+  const strainAudit = physicsSnapshot
+    ? physicsSnapshot.strainAudit
+    : (runtime.mannequin?.getStrainAudit() ?? null);
   const fitAudit = runtime.mannequin?.getFitAudit() ?? null;
-  const seamAudit = runtime.mannequin?.getSeamAudit() ?? null;
+  const stageASeamAudit = runtime.mannequin?.getSeamAudit() ?? null;
+  const seamAudit = physicsSnapshot
+    ? {
+        schemaVersion: 'lunarstitch.seam-audit/1' as const,
+        arrangementMode,
+        totalSeams: physicsSnapshot.seamGapSummary.perSeam.length,
+        globalMeanGapMm: physicsSnapshot.seamGapSummary.meanGapMm,
+        globalMaxGapMm: physicsSnapshot.seamGapSummary.maxGapMm,
+        seams: physicsSnapshot.seamGapSummary.perSeam.map((s) => ({
+          seamName: s.seamName,
+          panelA: '',
+          panelB: '',
+          construction: 'simulated',
+          pairCount: 0,
+          meanGapMm: s.meanGapMm,
+          maxGapMm: s.maxGapMm,
+          minGapMm: 0,
+        })),
+      }
+    : stageASeamAudit;
   const meshQuality = runtime.mesher?.getQualityAudit() ?? null;
   const mesherConfig = runtime.mesher?.getConfig() ?? null;
   const activeVfs = runtime.ctx.get('vfs');
@@ -936,6 +1034,10 @@ export function App() {
             seamAudit={seamAudit}
             meshQuality={meshQuality}
             mesherConfig={mesherConfig}
+            physicsActive={Boolean(physicsSnapshot)}
+            simRunning={simRunning}
+            physicsSnapshot={physicsSnapshot}
+            grabMode={grabMode}
             selectedPanel={selectedPanel}
             hoveredPanel={hoveredPanel}
             hoveredSurface={hoveredSurface}
@@ -945,6 +1047,12 @@ export function App() {
             onChangeBagArrangement={handleChangeBagArrangement}
             onToggleSupportForms={handleToggleSupportForms}
             onLoadStlFile={handleLoadStlFile}
+            onToggleSimRunning={handleToggleSimRunning}
+            onResetSim={handleResetSim}
+            onToggleGrabMode={handleToggleGrabMode}
+            onBeginGrab={handleBeginGrab}
+            onMoveGrab={handleMoveGrab}
+            onEndGrab={handleEndGrab}
           />
           <PatternView2D
             svgText={svgText}

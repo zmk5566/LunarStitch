@@ -361,6 +361,38 @@ export function generateParametricMannequin({
     },
   ];
 
+  // Calibrate key anatomical slices so sculpted superellipse + bust-mound perimeters
+  // match authored tailoring measurements (hip / waist / underbust / bust / neck) to < 0.5 mm!
+  const measureSlicePerim = (s: ControlSlice): number => {
+    const N = 96;
+    let total = 0;
+    let prev = sampleMannequinRingPoint(s, 0);
+    for (let k = 1; k <= N; k += 1) {
+      const cur = sampleMannequinRingPoint(s, (k / N) * Math.PI * 2);
+      total += Math.hypot(cur.x - prev.x, cur.z - prev.z);
+      prev = cur;
+    }
+    return total;
+  };
+  const calibrateSlice = (s: ControlSlice, targetCircM: number) => {
+    for (let iter = 0; iter < 3; iter += 1) {
+      const actual = measureSlicePerim(s);
+      if (actual < 1e-6) break;
+      const ratio = targetCircM / actual;
+      s.rx *= ratio;
+      s.rzFront *= ratio;
+      s.rzBack *= ratio;
+      s.bustMound *= ratio;
+    }
+  };
+  calibrateSlice(controlSlices[1], mm(m.hip));
+  calibrateSlice(controlSlices[2], mm(m.highHip));
+  calibrateSlice(controlSlices[3], mm(m.waist));
+  calibrateSlice(controlSlices[4], mm(m.underbust));
+  calibrateSlice(controlSlices[5], mm(m.bust));
+  calibrateSlice(controlSlices[6], mm(m.bust * 0.94));
+  calibrateSlice(controlSlices[9], mm(m.neck));
+
   // Sample dense procedural torso mesh
   const verticalSteps = 44;
   const radialSteps = 40;

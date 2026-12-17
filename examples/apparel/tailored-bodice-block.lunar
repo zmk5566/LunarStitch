@@ -10,6 +10,7 @@ project "Tailored Linen Bodice Block" {
   param bust_circ = 900mm;
   param waist_circ = 700mm;
   param torso_len = 425mm;
+  param bust_arc_ease = 45mm; // 3D surface arc allowance over bust & shoulder dome
   param sa = 12mm;
   param panel_gap = 60mm;
 
@@ -43,7 +44,7 @@ project "Tailored Linen Bodice Block" {
     material = linen_shell;
     width = (bust_circ + bust_ease) / 2;
     waist_width = (waist_circ + waist_ease) / 2 + 48mm;
-    height = torso_len;
+    height = torso_len + bust_arc_ease;
     shoulder_width = 395mm;
     neck_width = 148mm;
     neck_drop = 86mm;
@@ -63,7 +64,7 @@ project "Tailored Linen Bodice Block" {
     material = linen_shell;
     width = (bust_circ + bust_ease) / 2 - 12mm;
     waist_width = (waist_circ + waist_ease) / 2 + 44mm - 10mm;
-    height = torso_len;
+    height = torso_len + bust_arc_ease;
     shoulder_width = 395mm;
     neck_width = 148mm;
     neck_drop = 26mm;
@@ -141,7 +142,7 @@ project "Tailored Linen Bodice Block" {
     angle = 90deg;
   }
 
-  // Semantic panel-edge sew paths
+  // Semantic panel-edge sew paths (both right and left shoulder & side seams)
   path front_shoulder_r {
     kind = panel_edge;
     panel = front_bodice;
@@ -152,6 +153,18 @@ project "Tailored Linen Bodice Block" {
     kind = panel_edge;
     panel = back_bodice;
     edge = shoulder_left;
+  }
+
+  path front_shoulder_l {
+    kind = panel_edge;
+    panel = front_bodice;
+    edge = shoulder_left;
+  }
+
+  path back_shoulder_r {
+    kind = panel_edge;
+    panel = back_bodice;
+    edge = shoulder_right;
   }
 
   path front_side_r {
@@ -166,6 +179,18 @@ project "Tailored Linen Bodice Block" {
     edge = side_left;
   }
 
+  path front_side_l {
+    kind = panel_edge;
+    panel = front_bodice;
+    edge = side_left;
+  }
+
+  path back_side_r {
+    kind = panel_edge;
+    panel = back_bodice;
+    edge = side_right;
+  }
+
   seam shoulder_join_r {
     type = lockstitch;
     path_a = front_shoulder_r;
@@ -175,10 +200,28 @@ project "Tailored Linen Bodice Block" {
     seam_allowance = sa;
   }
 
+  seam shoulder_join_l {
+    type = lockstitch;
+    path_a = front_shoulder_l;
+    path_b = back_shoulder_r;
+    thread = poly_core_40;
+    pitch = 2.5mm;
+    seam_allowance = sa;
+  }
+
   seam side_join_r {
     type = overlock;
     path_a = front_side_r;
     path_b = back_side_l;
+    thread = poly_core_40;
+    pitch = 3.0mm;
+    seam_allowance = sa;
+  }
+
+  seam side_join_l {
+    type = overlock;
+    path_a = front_side_l;
+    path_b = back_side_r;
     thread = poly_core_40;
     pitch = 3.0mm;
     seam_allowance = sa;

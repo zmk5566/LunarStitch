@@ -94,13 +94,13 @@ test('analytical mannequin SDF, SolverIR, and SeamAudit validate on tailored bod
   assert.equal(solverIr.arrangementMode, 'mannequin-wrap');
   assert.equal(solverIr.totalDartSlits, 4);
   assert.ok(solverIr.totalHinges > 2000);
-  assert.equal(solverIr.totalSeamZippers, 2);
+  assert.equal(solverIr.totalSeamZippers, 4);
 
   const seamAudit = await rt.vfs.readJson<{
     totalSeams: number;
     globalMeanGapMm: number;
   }>('/scene/seam-audit.json');
-  assert.equal(seamAudit.totalSeams, 2);
+  assert.equal(seamAudit.totalSeams, 4);
   assert.ok(seamAudit.globalMeanGapMm >= 0 && seamAudit.globalMeanGapMm < 80);
 
   await rt.dispose();

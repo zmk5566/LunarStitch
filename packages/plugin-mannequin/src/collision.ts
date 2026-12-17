@@ -224,6 +224,59 @@ export function enforceMannequinClearance(
     outPositions[i * 3 + 2] = closestPt.z + nz * minClearanceM;
   }
 
+  // Second safety pass: eliminate any triangle-edge chord grazing sharp convex ridges
+  // (e.g., shoulder shelf) where all 3 vertices have positive clearance but an edge dips inside.
+  const tCount = panelMesh.indices.length / 3;
+  for (let pass = 0; pass < 3; pass += 1) {
+    const vertsToLift = new Set<number>();
+    for (let t = 0; t < tCount; t += 1) {
+      const aIdx = panelMesh.indices[t * 3];
+      const bIdx = panelMesh.indices[t * 3 + 1];
+      const cIdx = panelMesh.indices[t * 3 + 2];
+      const g0 = {
+        x: outPositions[aIdx * 3],
+        y: outPositions[aIdx * 3 + 1],
+        z: outPositions[aIdx * 3 + 2],
+      };
+      const g1 = {
+        x: outPositions[bIdx * 3],
+        y: outPositions[bIdx * 3 + 1],
+        z: outPositions[bIdx * 3 + 2],
+      };
+      const g2 = {
+        x: outPositions[cIdx * 3],
+        y: outPositions[cIdx * 3 + 1],
+        z: outPositions[cIdx * 3 + 2],
+      };
+      if (triangleIntersectsMannequin(mannequin, g0, g1, g2)) {
+        vertsToLift.add(aIdx);
+        vertsToLift.add(bIdx);
+        vertsToLift.add(cIdx);
+      }
+    }
+    if (vertsToLift.size === 0) break;
+    for (const vIdx of vertsToLift) {
+      const pt: Point3D = {
+        x: outPositions[vIdx * 3],
+        y: outPositions[vIdx * 3 + 1],
+        z: outPositions[vIdx * 3 + 2],
+      };
+      const clampedY = Math.max(bounds.min.y, Math.min(bounds.max.y, pt.y));
+      const slice = interpolateColliderSlice(slices, clampedY);
+      let nx = pt.x;
+      let ny = pt.y >= bounds.max.y - 0.16 ? 0.45 : 0;
+      let nz = pt.z - slice.zOffset;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      nx /= len;
+      ny /= len;
+      nz /= len;
+      const liftM = 0.003;
+      outPositions[vIdx * 3] += nx * liftM;
+      outPositions[vIdx * 3 + 1] += ny * liftM;
+      outPositions[vIdx * 3 + 2] += nz * liftM;
+    }
+  }
+
   return {
     ...panelMesh,
     positions: outPositions,

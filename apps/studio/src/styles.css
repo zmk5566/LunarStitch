@@ -541,6 +541,32 @@ button.danger {
   gap: 6px;
 }
 
+.physics-transport {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.physics-transport button {
+  padding: 4px 9px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.physics-transport button.sim-running {
+  background: rgba(52, 211, 153, 0.2);
+  border-color: rgba(52, 211, 153, 0.6);
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.physics-transport button.grab-active {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.65);
+  color: #38bdf8;
+  font-weight: 600;
+}
+
 .strain-legend-head {
   display: flex;
   justify-content: space-between;

@@ -18,6 +18,7 @@ import type {
   SceneStrainAudit,
 } from '@lunarstitch/plugin-mannequin';
 import type { MesherConfig, SceneMeshQualityAudit } from '@lunarstitch/plugin-mesher';
+import type { PhysicsFrameSnapshot } from '@lunarstitch/plugin-physics';
 import { linearRgbToHex } from './source-patcher.ts';
 import {
   map3dTriangleHitToLinkedSurface,
@@ -45,6 +46,10 @@ interface Viewport3DProps {
   seamAudit: SceneSeamAudit | null;
   meshQuality: SceneMeshQualityAudit | null;
   mesherConfig: MesherConfig | null;
+  physicsActive: boolean;
+  simRunning: boolean;
+  physicsSnapshot: PhysicsFrameSnapshot | null;
+  grabMode: boolean;
   selectedPanel: string | null;
   hoveredPanel: string | null;
   hoveredSurface: LinkedSurfacePoint | null;
@@ -54,6 +59,12 @@ interface Viewport3DProps {
   onChangeBagArrangement: (mode: BagArrangementPreference) => void;
   onToggleSupportForms: () => void;
   onLoadStlFile: (file: File) => void;
+  onToggleSimRunning: () => void;
+  onResetSim: () => void;
+  onToggleGrabMode: () => void;
+  onBeginGrab: (panelName: string, localVertexIdx: number, target: [number, number, number]) => void;
+  onMoveGrab: (target: [number, number, number]) => void;
+  onEndGrab: () => void;
 }
 
 const STRAIN_STOPS = {
@@ -218,6 +229,10 @@ export function Viewport3D({
   seamAudit,
   meshQuality,
   mesherConfig,
+  physicsActive,
+  simRunning,
+  physicsSnapshot,
+  grabMode,
   selectedPanel,
   hoveredPanel,
   hoveredSurface,
@@ -227,6 +242,12 @@ export function Viewport3D({
   onChangeBagArrangement,
   onToggleSupportForms,
   onLoadStlFile,
+  onToggleSimRunning,
+  onResetSim,
+  onToggleGrabMode,
+  onBeginGrab,
+  onMoveGrab,
+  onEndGrab,
 }: Viewport3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stlInputRef = useRef<HTMLInputElement | null>(null);
@@ -240,6 +261,8 @@ export function Viewport3D({
   const controlsRef = useRef<OrbitControls | null>(null);
   const textureLibRef = useRef<StudioSurfaceTextureLibrary | null>(null);
   const panelObjectMapRef = useRef<Map<string, THREE.Mesh>>(new Map());
+  const panelWireMapRef = useRef<Map<string, THREE.Mesh>>(new Map());
+  const panelDartLinesRef = useRef<Map<string, THREE.LineSegments>>(new Map());
   const panelMeshDataMapRef = useRef<Map<string, PanelMesh3D>>(new Map());
   const linkedMarkerRef = useRef<ReturnType<typeof createLinkedSurfaceMarker> | null>(null);
   const lastCameraKeyRef = useRef<string | null>(null);
@@ -247,10 +270,25 @@ export function Viewport3D({
   const latestRef = useRef({
     ir,
     strainFields,
+    grabMode,
+    physicsActive,
     onSelectPanel,
     onHoverSurface,
+    onBeginGrab,
+    onMoveGrab,
+    onEndGrab,
   });
-  latestRef.current = { ir, strainFields, onSelectPanel, onHoverSurface };
+  latestRef.current = {
+    ir,
+    strainFields,
+    grabMode,
+    physicsActive,
+    onSelectPanel,
+    onHoverSurface,
+    onBeginGrab,
+    onMoveGrab,
+    onEndGrab,
+  };
 
   const applyCameraPreset = useCallback(
     (preset: CameraPreset) => {
@@ -394,12 +432,15 @@ export function Viewport3D({
     scene.add(linkedMarker.group);
     linkedMarkerRef.current = linkedMarker;
 
-    // Raycaster for live 3D <-> 2D point-to-point hover & click selection
+    // Raycaster for live 3D <-> 2D point-to-point hover, click selection, and interactive 3D Grab
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
+    const dragPlane = new THREE.Plane();
+    const dragPoint = new THREE.Vector3();
     let downX = 0;
     let downY = 0;
     let isPointerDown = false;
+    let isGrabbing = false;
     let lastHoverPanel: string | null = null;
 
     const castToPanels = (e: PointerEvent) => {
@@ -415,9 +456,56 @@ export function Viewport3D({
       isPointerDown = true;
       downX = e.clientX;
       downY = e.clientY;
+
+      if (latestRef.current.grabMode && latestRef.current.physicsActive && e.button === 0) {
+        const hits = castToPanels(e);
+        if (hits.length > 0 && hits[0].face) {
+          const hit = hits[0];
+          const panelName = String(hit.object.userData.panelName ?? '');
+          const pm = panelMeshDataMapRef.current.get(panelName);
+          if (pm) {
+            // Find closest triangle corner vertex for grab anchor
+            const f = hit.face!;
+            const cand = [f.a, f.b, f.c];
+            let bestV = f.a;
+            let bestD2 = Number.POSITIVE_INFINITY;
+            for (const vi of cand) {
+              const d2 =
+                (pm.positions[vi * 3] - hit.point.x) ** 2 +
+                (pm.positions[vi * 3 + 1] - hit.point.y) ** 2 +
+                (pm.positions[vi * 3 + 2] - hit.point.z) ** 2;
+              if (d2 < bestD2) {
+                bestD2 = d2;
+                bestV = vi;
+              }
+            }
+            const camDir = new THREE.Vector3();
+            camera.getWorldDirection(camDir);
+            dragPlane.setFromNormalAndCoplanarPoint(camDir.negate(), hit.point);
+            isGrabbing = true;
+            controls.enabled = false;
+            renderer.domElement.style.cursor = 'grabbing';
+            latestRef.current.onBeginGrab(panelName, bestV, [
+              hit.point.x,
+              hit.point.y,
+              hit.point.z,
+            ]);
+          }
+        }
+      }
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (isGrabbing) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        if (raycaster.ray.intersectPlane(dragPlane, dragPoint)) {
+          latestRef.current.onMoveGrab([dragPoint.x, dragPoint.y, dragPoint.z]);
+        }
+        return;
+      }
       if (isPointerDown) return;
       const { ir: currentIr, strainFields: currentStrain, onHoverSurface: emitHover } =
         latestRef.current;
@@ -438,7 +526,7 @@ export function Viewport3D({
             currentStrain[panelName],
           );
           if (linked) {
-            renderer.domElement.style.cursor = 'crosshair';
+            renderer.domElement.style.cursor = latestRef.current.grabMode ? 'grab' : 'crosshair';
             lastHoverPanel = panelName;
             emitHover(linked);
             return;
@@ -453,8 +541,17 @@ export function Viewport3D({
       }
     };
 
+    const finishGrab = () => {
+      if (!isGrabbing) return;
+      isGrabbing = false;
+      controls.enabled = true;
+      renderer.domElement.style.cursor = 'grab';
+      latestRef.current.onEndGrab();
+    };
+
     const onPointerLeave = () => {
       isPointerDown = false;
+      finishGrab();
       if (lastHoverPanel !== null) {
         lastHoverPanel = null;
         renderer.domElement.style.cursor = 'grab';
@@ -464,6 +561,10 @@ export function Viewport3D({
 
     const onPointerUp = (e: PointerEvent) => {
       isPointerDown = false;
+      if (isGrabbing) {
+        finishGrab();
+        return;
+      }
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
       const hits = castToPanels(e);
       if (hits.length > 0) {
@@ -516,13 +617,29 @@ export function Viewport3D({
     };
   }, []);
 
-  // Rebuild scene geometry ONLY when IR / mannequin / panel meshes / displayMode / landmarks change
+  const topologyKey = panelMeshes
+    .map(
+      (m) =>
+        `${m.panelName}:${m.positions.length}:${m.indices.length}:${m.mesherId ?? ''}:${m.dartSlits?.length ?? 0}`,
+    )
+    .join('|');
+  const materialKey = ir
+    ? Object.values(ir.materials)
+        .map((m) => m.snapshotHash)
+        .join('|')
+    : '';
+  const latestMeshesRef = useRef({ panelMeshes, strainFields });
+  latestMeshesRef.current = { panelMeshes, strainFields };
+
+  // Rebuild scene geometry ONLY when topology, materials, mannequin, forms, or displayMode change
+  // (NEVER on per-frame physics ticks — those update GPU buffers in-place at 60fps below!)
   useEffect(() => {
     const group = contentGroupRef.current;
     const camera = cameraRef.current;
     const controls = controlsRef.current;
     const textureLib = textureLibRef.current;
     if (!group || !camera || !controls) return;
+    const { panelMeshes: currentMeshes, strainFields: currentStrain } = latestMeshesRef.current;
 
     let cancelled = false;
 
@@ -537,6 +654,8 @@ export function Viewport3D({
       });
     }
     panelObjectMapRef.current.clear();
+    panelWireMapRef.current.clear();
+    panelDartLinesRef.current.clear();
     panelMeshDataMapRef.current.clear();
 
     // 1. Render parametric mannequin (dressmaker form + stand + tailoring tapes + landmarks)
@@ -624,7 +743,7 @@ export function Viewport3D({
     const activeSurfaces = new Set<string>();
     const pendingTextures: Array<Promise<void>> = [];
 
-    for (const pm of panelMeshes) {
+    for (const pm of currentMeshes) {
       if (pm.indices.length === 0) continue;
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(pm.positions, 3));
@@ -651,7 +770,7 @@ export function Viewport3D({
 
       if (displayMode === 'strain') {
         const vertexCount = pm.positions.length / 3;
-        const colors = computeStrainVertexColors(vertexCount, strainFields[pm.panelName]);
+        const colors = computeStrainVertexColors(vertexCount, currentStrain[pm.panelName]);
         geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
         mat = new THREE.MeshStandardMaterial({
           vertexColors: true,
@@ -682,16 +801,17 @@ export function Viewport3D({
           polygonOffsetUnits: 1,
         });
 
-        // Crisp triangle wireframe overlay showing isotropic CDT quality clearly
+        // Crisp triangle wireframe overlay sharing the same BufferGeometry (auto-updates in-place!)
         const wireMat = new THREE.MeshBasicMaterial({
           color: 0xe2e8f0,
           wireframe: true,
           transparent: true,
           opacity: 0.72,
         });
-        const wireOverlay = new THREE.Mesh(geo.clone(), wireMat);
+        const wireOverlay = new THREE.Mesh(geo, wireMat);
         wireOverlay.renderOrder = 5;
         group.add(wireOverlay);
+        panelWireMapRef.current.set(pm.panelName, wireOverlay);
 
         // Highlight physical dart V-slit leg edges in bright magenta
         if (pm.dartSlits && pm.dartSlits.length > 0) {
@@ -727,6 +847,7 @@ export function Viewport3D({
             const slitLines = new THREE.LineSegments(slitGeo, slitMat);
             slitLines.renderOrder = 20;
             group.add(slitLines);
+            panelDartLinesRef.current.set(pm.panelName, slitLines);
           }
         }
       } else {
@@ -808,12 +929,77 @@ export function Viewport3D({
     mannequin,
     supportForms,
     arrangementMode,
-    panelMeshes,
-    strainFields,
+    topologyKey,
+    materialKey,
     showLandmarks,
     displayMode,
     applyCameraPreset,
   ]);
+
+  // Zero-allocation 60fps in-place GPU vertex, normal, strain-color & dart-slit updater for live physics!
+  useEffect(() => {
+    for (const pm of panelMeshes) {
+      panelMeshDataMapRef.current.set(pm.panelName, pm);
+      const mesh = panelObjectMapRef.current.get(pm.panelName);
+      if (!mesh) continue;
+      const geo = mesh.geometry;
+      const posAttr = geo.getAttribute('position') as THREE.BufferAttribute | undefined;
+      if (!posAttr || posAttr.array.length !== pm.positions.length) continue;
+
+      (posAttr.array as Float32Array).set(pm.positions);
+      posAttr.needsUpdate = true;
+
+      const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
+      if (normAttr && normAttr.array.length === pm.positions.length) {
+        const smooth = computeSmoothNormals(pm.positions, pm.indices);
+        (normAttr.array as Float32Array).set(smooth);
+        normAttr.needsUpdate = true;
+      }
+
+      if (displayMode === 'strain') {
+        const colAttr = geo.getAttribute('color') as THREE.BufferAttribute | undefined;
+        if (colAttr) {
+          const colors = computeStrainVertexColors(
+            pm.positions.length / 3,
+            strainFields[pm.panelName],
+          );
+          (colAttr.array as Float32Array).set(colors);
+          colAttr.needsUpdate = true;
+        }
+      }
+
+      const slitLines = panelDartLinesRef.current.get(pm.panelName);
+      if (slitLines && pm.dartSlits && pm.dartSlits.length > 0) {
+        const slitAttr = slitLines.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+        if (slitAttr) {
+          const arr = slitAttr.array as Float32Array;
+          let ptr = 0;
+          const writeChain = (apex: number, chain: number[]) => {
+            const full = [apex, ...chain];
+            for (let k = 0; k < full.length - 1; k += 1) {
+              const a = full[k] * 3;
+              const b = full[k + 1] * 3;
+              if (ptr + 5 < arr.length && a + 2 < pm.positions.length && b + 2 < pm.positions.length) {
+                arr[ptr++] = pm.positions[a];
+                arr[ptr++] = pm.positions[a + 1];
+                arr[ptr++] = pm.positions[a + 2];
+                arr[ptr++] = pm.positions[b];
+                arr[ptr++] = pm.positions[b + 1];
+                arr[ptr++] = pm.positions[b + 2];
+              }
+            }
+          };
+          for (const slit of pm.dartSlits) {
+            writeChain(slit.apexVertex, slit.leftLegVertices);
+            writeChain(slit.apexVertex, slit.rightLegVertices);
+          }
+          slitAttr.needsUpdate = true;
+        }
+      }
+
+      geo.computeBoundingSphere();
+    }
+  }, [panelMeshes, strainFields, displayMode]);
 
   // Lightweight 60fps imperative update for linked 3D surface reticle & hover/selection highlight
   useEffect(() => {
@@ -1076,12 +1262,42 @@ export function Viewport3D({
           <button onClick={() => applyCameraPreset('back')}>Back</button>
           <button onClick={() => applyCameraPreset('top')}>Top</button>
         </div>
-        <span
-          className="pane-chip todo-badge"
-          title="Kinematic pre-wrap preview only; Phase 2 physics drape solver is TODO."
-        >
-          {mannequin ? 'Pre-Wrap · Physics TODO' : 'Physics: TODO'}
-        </span>
+
+        <div className="physics-transport" role="group" aria-label="Physics simulation controls">
+          <button
+            className={simRunning ? 'sim-running' : 'primary'}
+            onClick={onToggleSimRunning}
+            title="Start or pause Interactive XPBD thin-shell physics drape"
+          >
+            {simRunning ? '⏸ Pause' : physicsActive ? '▶ Resume' : '▶ Simulate'}
+          </button>
+          {physicsActive && (
+            <>
+              <button
+                className={grabMode ? 'grab-active' : ''}
+                onClick={onToggleGrabMode}
+                title="Drag directly on the 3D cloth or leather to pull and drape interactively"
+              >
+                {grabMode ? '✋ Grab: ON' : '✋ Grab'}
+              </button>
+              <button onClick={onResetSim} title="Reset back to Stage A Pre-Wrap">
+                ↺ Reset
+              </button>
+            </>
+          )}
+          <span
+            className={`pane-chip ${physicsActive ? 'status-pill ok' : 'todo-badge'}`}
+            title={
+              physicsSnapshot
+                ? `Interactive XPBD · Tick ${physicsSnapshot.tick} · ${physicsSnapshot.stepComputeMs.toFixed(1)}ms/frame · Dart gap ${physicsSnapshot.dartGapSummary.meanGapMm.toFixed(1)}mm`
+                : 'Stage A static preview — click Simulate to run thin-shell physics'
+            }
+          >
+            {physicsSnapshot
+              ? `Physics · ${Math.round(physicsSnapshot.stitchProgress * 100)}% · ${physicsSnapshot.stepComputeMs.toFixed(1)}ms`
+              : 'Pre-Wrap'}
+          </span>
+        </div>
       </div>
 
       {displayMode === 'strain' && strainAudit && (

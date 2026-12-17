@@ -51,7 +51,7 @@ test('plugin-dsh loads directly into a Cordis/DSH host and registers VFS-backed 
   const caps = JSON.parse(await capsTool.execute({}));
   assert.ok(caps.capabilities.shapes.includes('bodice_front'));
   assert.ok(caps.capabilities.seamTypes.includes('saddle'));
-  assert.equal(caps.capabilities.solvers[0].mode, 'stub');
+  assert.equal(caps.capabilities.solvers[0].mode, 'dynamic');
 
   const mannequinTool = toolsService.registered.find((t) => t.name === 'lunar_inspect_mannequin')!;
   const mData = JSON.parse(await mannequinTool.execute({}));
