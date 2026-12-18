@@ -9,7 +9,7 @@
 - [x] Plan-9-style VFS (`@lunarstitch/vfs`) with virtual mounts, CoW Overlays, stale-revision guard, Node FS mount, **Browser OPFS persistent mount (`/workspace`)**, and DSH `ctx.fs` adapter
 - [x] Extensible `.lunar` DSL compiler (`@lunarstitch/plugin-dsl-lunar`) mounted at `/compiled`, supporting first-class `hardware`, `closure`, `form`, and mass/force units (`g`, `kg`, `N`)
 - [x] Leathercraft extracted cleanly into `@lunarstitch/plugin-leather` (active demos: MacBook 13 Sleeve, Lunar Mini Satchel 220)
-- [x] Apparel pattern plugin (`@lunarstitch/plugin-apparel`) with curved slopers, darts, notches, grainlines, seam allowances, and fabric seams (Tailored Linen Bodice Block, A-Line Denim Skirt, DIS Fit-Study Studio Vest, Draped Collar Capelet)
+- [x] Apparel pattern plugin (`@lunarstitch/plugin-apparel`) with curved slopers, darts, notches, grainlines, seam allowances, and fabric seams (Tailored Linen Bodice Block, A-Line Denim Skirt, DIS Fit-Study Studio Vest, Draped Circular Capelet)
 - [x] Parametric Mannequin plugin (`@lunarstitch/plugin-mannequin`) with superellipse torso, ASTM `XS–XL` + `male-m` presets, landmarks, collider proxy, collision-free 3D pre-wrap, and external GLB VFS hook
 - [x] Unified Support Forms (`form` blocks + `.STL` upload) for bag payloads & interior molds (6-DOF gravity-coupled `Dynamic` + `Static` + `Empty` modes)
 - [x] Layered fabrication exporter & importer (`@lunarstitch/plugin-fabrication`) mounted at `/out`:
@@ -38,7 +38,7 @@
   - [x] `lunar_diagnose_fit`, `lunar_patch_param`, `lunar_evaluate_proposal`, `lunar_render_views`, `lunar_grade_audit`, `lunar_auto_optimize`
   - [x] **Live DSH HTTP + SSE Tool Bridge** (`@lunarstitch/plugin-dsh/bridge`) exposing `GET /tools`, `POST /tools/:name`, `GET/PUT /vfs/*`, and `GET /events`
 - [x] **DIS Non-Technical Designer Studio Experience**:
-  - [x] Zero-code `Design Assist` panel with interactive fit sliders, 1-click `Auto-Refine Fit`, inline **`Before → After` side-by-side strain visual diff** inside proposal cards, 4-view gallery, `Download Trace JSON`, Browser **OPFS auto-persistence**, and dedicated `DIS Fit-Study Studio Vest` + `Draped Collar Capelet` showcase demos
+  - [x] Zero-code `Design Assist` panel with interactive fit sliders, 1-click `Auto-Refine Fit`, inline **`Before → After` side-by-side strain visual diff** inside proposal cards, 4-view gallery, `Download Trace JSON`, Browser **OPFS auto-persistence**, and dedicated `DIS Fit-Study Studio Vest` + `Draped Circular Capelet` showcase demos
 
 ## Phase 4 — Future Geometric Complexity & Physical Cutting-Table Extensions
 - [ ] **Set-in Sleeves & Sleeve-Cap Ease**: 3D armhole-to-sleeve-cap ease gathering, cylindrical arm collider, and curved ease-welded seam topology (dedicated sleeved garment demo)

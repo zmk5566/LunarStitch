@@ -1,19 +1,18 @@
 lunarstitch 0.2;
 
-// Dedicated ArrangementStrategy Showcase: Draped Collar Capelet
-// Demonstrates the formal Cordis `ArrangementStrategy` registry (`capelet-shoulder-drape@1`)
-// arranging a sculptural 2-panel shoulder capelet cleanly onto the mannequin without
-// modifying the classic bodice or skirt demos.
-project "Draped Collar Capelet" {
+// Dedicated ArrangementStrategy & Polygon Showcase: Draped Circular Capelet
+// Authentic couture 2-panel half-annulus circular cape pattern (R_neck = 72mm, R_hem = 336mm)
+// arranged via the pluggable Cordis `capelet-shoulder-drape@1` ArrangementStrategy
+// so radial shoulder fullness drapes into soft natural couture waves around both shoulders.
+project "Draped Circular Capelet" {
   units mm;
 
-  param cape_neck_width = 350mm;
-  param cape_hem_width = 580mm;
-  param cape_length = 240mm;
+  param cape_neck_radius = 72mm;
+  param cape_hem_radius = 336mm;
   param seam_allowance = 10mm;
 
   part capelet_shell {
-    label = "Sculpted 2-panel wool shoulder capelet";
+    label = "Two-panel half-circle silk-crepe shoulder capelet";
     role = garment-shell;
   }
 
@@ -26,82 +25,84 @@ project "Draped Collar Capelet" {
     torso_length = 425mm;
   }
 
-  material wool_melton {
-    profile = "fabric.linen-medium@1";
-    thickness = 1.6mm;
-    areal_density = 0.34kg/m2;
+  material silk_crepe {
+    profile = "fabric.silk-crepe@1";
+    thickness = 0.75mm;
+    areal_density = 0.22kg/m2;
     working_strain_x = 2.0%;
     working_strain_y = 2.5%;
-    shear = 12%;
-    bend = 0.42;
+    shear = 18%;
+    bend = 0.16;
     friction = 0.56;
-    base_color = "#8A7562";
-    roughness = 88%;
+    base_color = "#6E3342";
+    roughness = 68%;
   }
 
-  thread silk_topstitch {
-    diameter = 0.32mm;
+  thread silk_thread {
+    diameter = 0.24mm;
     tail_each = 40mm;
   }
 
+  // Authentic half-annulus (180 deg) front & back circular cape panels:
+  // concave scooped neckline at top center (R=72mm), radial shoulder seams at y=336mm,
+  // and sweeping circular hem below (R=336mm).
   panel capelet_front {
-    shape = trapezoid;
-    material = wool_melton;
+    shape = polygon;
+    material = silk_crepe;
     part = capelet_shell;
     layer = capelet_front;
-    width = cape_hem_width;
-    top_width = cape_neck_width;
-    height = cape_length;
+    points = "0.0,336.0 2.9,292.1 11.4,249.0 25.6,207.4 45.0,168.0 69.4,131.5 98.4,98.4 131.5,69.4 168.0,45.0 207.4,25.6 249.0,11.4 292.1,2.9 336.0,0.0 379.9,2.9 423.0,11.4 464.6,25.6 504.0,45.0 540.5,69.4 573.6,98.4 602.6,131.5 627.0,168.0 646.4,207.4 660.6,249.0 669.1,292.1 672.0,336.0 408.0,336.0 406.6,322.0 402.5,308.4 395.9,296.0 386.9,285.1 376.0,276.1 363.6,269.5 350.0,265.4 336.0,264.0 322.0,265.4 308.4,269.5 296.0,276.1 285.1,285.1 276.1,296.0 269.5,308.4 265.4,322.0 264.0,336.0";
     origin_x = 0mm;
     origin_y = 0mm;
   }
 
   panel capelet_back {
-    shape = trapezoid;
-    material = wool_melton;
+    shape = polygon;
+    material = silk_crepe;
     part = capelet_shell;
     layer = capelet_back;
-    width = cape_hem_width;
-    top_width = cape_neck_width;
-    height = cape_length;
-    origin_x = cape_hem_width + 30mm;
+    points = "0.0,336.0 2.9,292.1 11.4,249.0 25.6,207.4 45.0,168.0 69.4,131.5 98.4,98.4 131.5,69.4 168.0,45.0 207.4,25.6 249.0,11.4 292.1,2.9 336.0,0.0 379.9,2.9 423.0,11.4 464.6,25.6 504.0,45.0 540.5,69.4 573.6,98.4 602.6,131.5 627.0,168.0 646.4,207.4 660.6,249.0 669.1,292.1 672.0,336.0 408.0,336.0 406.6,322.0 402.5,308.4 395.9,296.0 386.9,285.1 376.0,276.1 363.6,269.5 350.0,265.4 336.0,264.0 322.0,265.4 308.4,269.5 296.0,276.1 285.1,285.1 276.1,296.0 269.5,308.4 265.4,322.0 264.0,336.0";
+    origin_x = 710mm;
     origin_y = 0mm;
   }
 
-  // Pair left & right sloped shoulder/arm-drape edges (note back turns 180 deg around Y)
-  path front_edge_left { kind = panel_edge; panel = capelet_front; edge = left; }
-  path front_edge_right { kind = panel_edge; panel = capelet_front; edge = right; }
-  path back_edge_left { kind = panel_edge; panel = capelet_back; edge = left; }
-  path back_edge_right { kind = panel_edge; panel = capelet_back; edge = right; }
+  grainline cf_grain {
+    panel = capelet_front;
+    length = 160mm;
+    angle = 90deg;
+  }
+
+  grainline cb_grain {
+    panel = capelet_back;
+    length = 160mm;
+    angle = 90deg;
+  }
+
+  // Exact radial shoulder seams (neck-to-hem pairing so front.right meets back.left on +X,
+  // and front.left meets back.right on -X with zero twist).
+  path front_shoulder_right { kind = line; panel = capelet_front; start_x = 408mm; start_y = 336mm; end_x = 672mm; end_y = 336mm; }
+  path back_shoulder_left   { kind = line; panel = capelet_back;  start_x = 264mm; start_y = 336mm; end_x = 0mm;   end_y = 336mm; }
+
+  path front_shoulder_left  { kind = line; panel = capelet_front; start_x = 264mm; start_y = 336mm; end_x = 0mm;   end_y = 336mm; }
+  path back_shoulder_right  { kind = line; panel = capelet_back;  start_x = 408mm; start_y = 336mm; end_x = 672mm; end_y = 336mm; }
 
   seam cape_shoulder_right {
-    type = lockstitch;
+    type = french;
     construction = turned_inside;
     seam_allowance = seam_allowance;
-    path_a = front_edge_right;
-    path_b = back_edge_left;
-    thread = silk_topstitch;
-    pitch = 3.0mm;
+    path_a = front_shoulder_right;
+    path_b = back_shoulder_left;
+    thread = silk_thread;
+    pitch = 2.6mm;
   }
 
   seam cape_shoulder_left {
-    type = lockstitch;
+    type = french;
     construction = turned_inside;
     seam_allowance = seam_allowance;
-    path_a = front_edge_left;
-    path_b = back_edge_right;
-    thread = silk_topstitch;
-    pitch = 3.0mm;
-  }
-
-  // Decorative brass collar clasp button at center-front neckline
-  hardware collar_button {
-    kind = tack_button;
-    panel = capelet_front;
-    x = cape_hem_width / 2;
-    y = cape_length - 24mm;
-    diameter = 16mm;
-    hole_diameter = 2.5mm;
-    finish = antique_brass;
+    path_a = front_shoulder_left;
+    path_b = back_shoulder_right;
+    thread = silk_thread;
+    pitch = 2.6mm;
   }
 }

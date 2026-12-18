@@ -31,9 +31,9 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
   },
   {
     id: 'capelet',
-    label: 'Draped Collar Capelet',
+    label: 'Draped Circular Capelet',
     domain: 'apparel',
-    description: 'Dedicated Cordis ArrangementStrategy showcase (capelet-shoulder-drape@1 + /scene/arrangement.json)',
+    description: 'Couture half-circle capelet (shape = polygon) arranged via custom Cordis ArrangementStrategy',
     source: capeletSource,
   },
   {

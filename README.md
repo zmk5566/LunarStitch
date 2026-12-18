@@ -29,7 +29,7 @@ LunarStitch v2 is a clean-slate architectural reboot built directly on **Cordis*
 
 ## Showcase Projects
 
-- **Apparel + Mannequin**: `Tailored Linen Bodice Block`, `DIS Fit-Study Studio Vest` (Cybernetic Co-Design & Before/After diff showcase), `Draped Collar Capelet` (pluggable `ArrangementStrategy` showcase), `A-Line Denim Skirt`
+- **Apparel + Mannequin**: `Tailored Linen Bodice Block`, `DIS Fit-Study Studio Vest` (Cybernetic Co-Design & Before/After diff showcase), `Draped Circular Capelet` (pluggable `ArrangementStrategy` showcase), `A-Line Denim Skirt`
 - **Leathercraft**: `MacBook 13 Leather Sleeve`, `Lunar Mini Satchel 220` (6-DOF dynamic payload + hidden centered flat magnetic disc / switchable mechanical `tuck_lock`)
 
 ## Quick Start

@@ -143,32 +143,4 @@ project "DIS Fit-Study Studio Vest" {
   seam shoulder_seam_left { type = lockstitch; seam_allowance = sa; path_a = front_shoulder_l; path_b = back_shoulder_r; thread = vest_thread; pitch = 2.6mm; }
   seam side_seam_right { type = lockstitch; seam_allowance = sa; path_a = front_side_r; path_b = back_side_l; thread = vest_thread; pitch = 2.6mm; }
   seam side_seam_left { type = lockstitch; seam_allowance = sa; path_a = front_side_l; path_b = back_side_r; thread = vest_thread; pitch = 2.6mm; }
-
-  // Tailored waistcoat center-front brass buttons + matching keyhole buttonholes
-  hardware vest_btn_top {
-    kind = tack_button;
-    panel = front_bodice;
-    x = (bust_circ + bust_ease) / 4;
-    y = 260mm;
-    diameter = 15mm;
-    finish = antique_brass;
-  }
-
-  hardware vest_btn_mid {
-    kind = tack_button;
-    panel = front_bodice;
-    x = (bust_circ + bust_ease) / 4;
-    y = 175mm;
-    diameter = 15mm;
-    finish = antique_brass;
-  }
-
-  hardware vest_btn_low {
-    kind = tack_button;
-    panel = front_bodice;
-    x = (bust_circ + bust_ease) / 4;
-    y = 90mm;
-    diameter = 15mm;
-    finish = antique_brass;
-  }
 }

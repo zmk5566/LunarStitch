@@ -94,8 +94,9 @@ function liftSimMeshWithMapper(
 
 /**
  * Custom pluggable `ArrangementStrategy` (`capelet-shoulder-drape@1`):
- * arranges a structured 2-panel shoulder capelet (`capelet_front`, `capelet_back`)
- * as a clean collision-free flared conical shroud around the mannequin neck & shoulders.
+ * maps a couture 2-panel half-annulus circular capelet (`capelet_front`, `capelet_back`)
+ * from polar 2D pattern coordinates `(r, phi)` isometrically onto a smooth arched
+ * neck-to-shoulder dome and softly fluted vertical cape drape around the mannequin.
  */
 export function buildCapeletShoulderDrapeMeshes(
   ir: LunarIr,
@@ -108,22 +109,27 @@ export function buildCapeletShoulderDrapeMeshes(
   if (panels.length === 0) return null;
 
   const slices = mannequin.colliderProxy.slices;
-  const neckY = mannequin.landmarks.cf_neck?.position.y ?? 1.44;
-  const shoulderY = mannequin.landmarks.shoulder_l?.position.y ?? 1.40;
-  const shoulderSlice =
+  const neckY = mannequin.landmarks.cf_neck?.position.y ?? 1.487;
+  const shoulderY = mannequin.landmarks.shoulder_l?.position.y ?? 1.435;
+  const bustY = mannequin.landmarks.cf_bust?.position.y ?? 1.237;
+  const sliceNear = (targetY: number) =>
     slices.reduce((best, s) =>
-      Math.abs(s.y - shoulderY) < Math.abs(best.y - shoulderY) ? s : best,
-    slices[0]);
-  const neckSlice =
-    slices.reduce((best, s) =>
-      Math.abs(s.y - neckY) < Math.abs(best.y - neckY) ? s : best,
+      Math.abs(s.y - targetY) < Math.abs(best.y - targetY) ? s : best,
     slices[0]);
 
-  const rNeckX = Math.max(0.155, shoulderSlice.rx * 0.80);
-  const rNeckZ = Math.max(0.105, Math.max(shoulderSlice.rzFront, shoulderSlice.rzBack) + 0.020);
-  const shoulderOutX = Math.max(0.235, shoulderSlice.rx + 0.042);
-  const shoulderOutZ = Math.max(0.175, Math.max(shoulderSlice.rzFront, shoulderSlice.rzBack) + 0.045);
+  const neckSlice = sliceNear(neckY);
+  const shoulderSlice = sliceNear(shoulderY);
+  const bustSlice = sliceNear(bustY);
   const zCenter = shoulderSlice.zOffset;
+
+  // Neck ring sits cleanly right at the base of the mannequin neck with +16mm collar clearance
+  const rNeckX = Math.max(0.070, neckSlice.rx + 0.016);
+  const rNeckZ = Math.max(0.068, Math.max(neckSlice.rzFront, neckSlice.rzBack) + 0.016);
+
+  // Shoulder cap profile clears the rounded acromion & upper bust cleanly
+  const rCapX = Math.max(0.222, shoulderSlice.rx + 0.028);
+  const rCapZFront = Math.max(0.155, Math.max(shoulderSlice.rzFront, bustSlice.rzFront) + 0.032);
+  const rCapZBack = Math.max(0.148, Math.max(shoulderSlice.rzBack, bustSlice.rzBack) + 0.028);
 
   return panels.map((panel) => {
     const sim = simMeshes[panel.name];
@@ -133,33 +139,88 @@ export function buildCapeletShoulderDrapeMeshes(
     const b = boundsOfPointSets([panel.outline]);
     const wMm = Math.max(1, b.maxX - b.minX);
     const hMm = Math.max(1, b.maxY - b.minY);
-    const topWMm = Math.max(1, panel.topWidth ?? wMm);
+    const cxMm = wMm * 0.5;
+    const cyMm = hMm;
+
+    // Infer inner neck radius & outer hem radius directly from the half-annulus outline
+    let rNeckMm = Infinity;
+    let rHemMm = 0;
+    for (const pt of panel.outline) {
+      const r = Math.hypot(pt.x - panel.x - cxMm, cyMm - (pt.y - panel.y));
+      if (r < rNeckMm) rNeckMm = r;
+      if (r > rHemMm) rHemMm = r;
+    }
+    rNeckMm = Math.max(30, Number.isFinite(rNeckMm) ? rNeckMm : hMm * 0.22);
+    rHemMm = Math.max(rNeckMm + 40, rHemMm || hMm);
+    const spanM = (rHemMm - rNeckMm) * 0.001;
+
     const isBack =
       panel.layer.includes('back') || panel.name.toLowerCase().includes('back');
     const centerTheta = isBack ? Math.PI : 0;
 
-    // Map trapezoid/curved capelet panel (top = neck, bottom = flared cape hem) onto
-    // an outward-flaring shoulder cone so left/right shoulder seams align cleanly at ±PI/2!
+    // Smooth polar-to-3D isometric drape map:
+    //   s in [0, sShoulder] -> glides across clavicle/shoulder slope (neck -> acromion)
+    //   s in [sShoulder, spanM] -> smoothly arches over shoulder cap and drapes down in soft couture ripples
     const raw = liftSimMeshWithMapper(ir, panel.name, sim, (lxMm, lyMm) => {
-      const vBotToTop = Math.max(0, Math.min(1, lyMm / hMm));
-      const vTopToBot = 1 - vBotToTop; // 0 at neck/top, 1 at hem
-      const rowHalfW = Math.max(1, (wMm + (topWMm - wMm) * vBotToTop) * 0.5);
-      const uNorm = Math.max(-1, Math.min(1, (lxMm - wMm * 0.5) / rowHalfW)); // exact -1..+1 along sloped edges!
-      // Back panel sits at centerTheta = PI, so +uNorm naturally maps back.left (-1) to +PI/2 (+X, meeting front.right!)
-      // and back.right (+1) to -PI/2 (-X, meeting front.left!) with ~3 mm Stage-A seam alignment!
-      const theta = centerTheta + uNorm * (Math.PI * 0.495);
+      const dxMm = lxMm - cxMm;
+      const dyMm = Math.max(0, cyMm - lyMm);
+      const rMm = Math.hypot(dxMm, dyMm);
+      const sM = Math.max(0, Math.min(spanM, (rMm - rNeckMm) * 0.001));
+      const t = sM / Math.max(1e-4, spanM);
 
-      const radialDropM = hMm * 0.001;
-      const coneSlope = Math.pow(vTopToBot, 0.58);
-      const rx = rNeckX + (shoulderOutX + radialDropM * 0.12 - rNeckX) * coneSlope;
-      const rz = rNeckZ + (shoulderOutZ + radialDropM * 0.10 - rNeckZ) * coneSlope;
-      const y = shoulderY + 0.022 - vTopToBot * (radialDropM * 0.90);
-      const x = Math.sin(theta) * rx;
-      const z = zCenter + Math.cos(theta) * rz;
+      // Polar angle phi in [0, PI]: 0 = right shoulder (+X), PI/2 = center, PI = left shoulder (-X)
+      const phi = Math.atan2(dyMm, dxMm);
+      const uAngle = Math.PI * 0.5 - phi; // [-PI/2 .. +PI/2]
+      // Front: -PI/2 -> -X, +PI/2 -> +X. Back (+PI): -PI/2 -> +X (meets front.right!), +PI/2 -> -X (meets front.left!)
+      const theta = centerTheta + uAngle * 0.992;
+      const sinT = Math.sin(theta);
+      const cosT = Math.cos(theta);
+
+      // Direction-aware radial shoulder span: wider laterally over shoulders (|sinT|=1), shorter over chest/back (|cosT|=1)
+      const targetCapR =
+        Math.hypot(rCapX * sinT, (cosT >= 0 ? rCapZFront : rCapZBack) * cosT);
+      const startNeckR = Math.hypot(rNeckX * sinT, rNeckZ * cosT);
+      const radialSlopeM = Math.max(0.06, targetCapR - startNeckR);
+      const shoulderArcM = Math.min(spanM * 0.62, Math.hypot(radialSlopeM, 0.052));
+      const rollArcM = 0.045;
+
+      let rho: number;
+      let y: number;
+      const yNeckStart = neckY + 0.008;
+      const yShoulderCap = shoulderY + 0.010;
+
+      if (sM <= shoulderArcM) {
+        const u = sM / Math.max(1e-4, shoulderArcM);
+        // Smooth concave-to-convex shoulder saddle curve hugging clavicle/trapezius
+        rho = startNeckR + radialSlopeM * u;
+        y = yNeckStart - (yNeckStart - yShoulderCap) * (u * u * (3 - 2 * u));
+      } else if (sM <= shoulderArcM + rollArcM) {
+        const u = (sM - shoulderArcM) / rollArcM;
+        const ang = u * (Math.PI * 0.44);
+        const rRoll = rollArcM / (Math.PI * 0.44);
+        rho = targetCapR + rRoll * Math.sin(ang);
+        y = yShoulderCap - rRoll * (1 - Math.cos(ang));
+      } else {
+        const angMax = Math.PI * 0.44;
+        const rRoll = rollArcM / angMax;
+        const rem = sM - shoulderArcM - rollArcM;
+        // Soft natural 16-degree outward flare below the shoulder roll
+        const flareRad = 0.28;
+        rho = targetCapR + rRoll * Math.sin(angMax) + rem * Math.sin(flareRad);
+        y = yShoulderCap - rRoll * (1 - Math.cos(angMax)) - rem * Math.cos(flareRad);
+      }
+
+      // Gentle 6-wave couture circular-hem ripple (absorbs extra circular fullness cleanly at Stage A!)
+      const rippleEnv = Math.pow(Math.max(0, (t - 0.35) / 0.65), 1.6);
+      const rippleM = 0.014 * rippleEnv * Math.cos(6 * theta);
+      const finalRho = rho + rippleM;
+
+      const x = sinT * finalRho;
+      const z = zCenter + cosT * finalRho;
       return [x, y, z];
     });
 
-    return enforceMannequinClearance(mannequin, raw, 0.014);
+    return enforceMannequinClearance(mannequin, raw, 0.012);
   });
 }
 
