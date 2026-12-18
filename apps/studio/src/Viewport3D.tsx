@@ -10,14 +10,16 @@ import {
   type PanelMesh3D,
   type SceneSeamAudit,
 } from '@lunarstitch/core';
-import type {
-  BagArrangementPreference,
-  CompiledMannequin,
-  PanelStrainField,
-  SceneCollisionAudit,
-  SceneStrainAudit,
-  StrapPosture,
-  SupportFormMode,
+import {
+  MANNEQUIN_PRESETS,
+  type BagArrangementPreference,
+  type CompiledMannequin,
+  type MannequinMeshData,
+  type PanelStrainField,
+  type SceneCollisionAudit,
+  type SceneStrainAudit,
+  type StrapPosture,
+  type SupportFormMode,
 } from '@lunarstitch/plugin-mannequin';
 import type { MesherConfig, SceneMeshQualityAudit } from '@lunarstitch/plugin-mesher';
 import type { PhysicsFrameSnapshot, SolverMode } from '@lunarstitch/plugin-physics';
@@ -61,6 +63,7 @@ import {
 import { StudioSurfaceTextureLibrary } from './surface-textures.ts';
 
 export type ViewportDisplayMode = 'material' | 'strain' | 'mesh';
+export type MannequinArmDisplayMode = 'half' | 'full' | 'hidden';
 type CameraPreset = '3/4' | 'front' | 'side' | 'back' | 'top';
 
 export interface ProSolveProgress {
@@ -107,6 +110,7 @@ interface Viewport3DProps {
   onSelectPanel: (panelName: string | null) => void;
   onHoverSurface: (surface: LinkedSurfacePoint | null) => void;
   onUpdateMesherConfig: (patch: Partial<MesherConfig>) => void;
+  onChangeMannequinPreset: (preset: string) => void;
   onChangeBagArrangement: (mode: BagArrangementPreference) => void;
   onChangeStrapPosture: (posture: StrapPosture) => void;
   onChangeSupportFormMode: (mode: SupportFormMode) => void;
@@ -302,6 +306,7 @@ export function Viewport3D({
   onSelectPanel,
   onHoverSurface,
   onUpdateMesherConfig,
+  onChangeMannequinPreset,
   onChangeBagArrangement,
   onChangeStrapPosture,
   onChangeSupportFormMode,
@@ -320,11 +325,16 @@ export function Viewport3D({
   const stlInputRef = useRef<HTMLInputElement | null>(null);
   const [showLandmarks, setShowLandmarks] = useState(true);
   const [showStitches, setShowStitches] = useState(true);
+  const [armDisplayMode, setArmDisplayMode] = useState<MannequinArmDisplayMode>('half');
   const [displayMode, setDisplayMode] = useState<ViewportDisplayMode>('material');
   const [pbrSurfaceSummary, setPbrSurfaceSummary] = useState<string>('Scalar');
 
   const sceneRef = useRef<THREE.Scene | null>(null);
   const contentGroupRef = useRef<THREE.Group | null>(null);
+  const halfArmsGroupRef = useRef<THREE.Group | null>(null);
+  const fullArmsGroupRef = useRef<THREE.Group | null>(null);
+  const armDisplayModeRef = useRef<MannequinArmDisplayMode>(armDisplayMode);
+  armDisplayModeRef.current = armDisplayMode;
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const textureLibRef = useRef<StudioSurfaceTextureLibrary | null>(null);
@@ -786,24 +796,79 @@ export function Viewport3D({
     zipperToothMeshRef.current = null;
     zipperSliderMeshRef.current = null;
     craftDataRef.current = null;
+    halfArmsGroupRef.current = null;
+    fullArmsGroupRef.current = null;
 
-    // 1. Render parametric mannequin (dressmaker form + stand + tailoring tapes + landmarks)
+    // 1. Render parametric mannequin (dressmaker form + optional sculpted atelier arms + stand + tailoring tapes + landmarks)
     if (mannequin) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(mannequin.mesh.positions, 3));
-      geo.setAttribute('normal', new THREE.Float32BufferAttribute(mannequin.mesh.normals, 3));
-      geo.setAttribute('uv', new THREE.Float32BufferAttribute(mannequin.mesh.uvs, 2));
-      geo.setIndex(mannequin.mesh.indices);
+      const makeMannequinGeo = (data: MannequinMeshData) => {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.Float32BufferAttribute(data.positions, 3));
+        g.setAttribute('normal', new THREE.Float32BufferAttribute(data.normals, 3));
+        g.setAttribute('uv', new THREE.Float32BufferAttribute(data.uvs, 2));
+        g.setIndex(data.indices);
+        return g;
+      };
 
       const formMat = new THREE.MeshStandardMaterial({
         color: displayMode === 'strain' ? 0x6b7280 : 0xd9cbb8,
         roughness: 0.9,
         metalness: 0.02,
       });
-      group.add(new THREE.Mesh(geo, formMat));
+      group.add(new THREE.Mesh(makeMannequinGeo(mannequin.mesh), formMat));
 
-      const minY = mannequin.colliderProxy.bounds.min.y;
-      const maxY = mannequin.colliderProxy.bounds.max.y;
+      if (mannequin.armVisuals) {
+        const endCapMat = new THREE.MeshStandardMaterial({
+          color: displayMode === 'strain' ? 0x4b5563 : 0x7a5634,
+          roughness: 0.38,
+          metalness: 0.34,
+        });
+        const armTapeMat = new THREE.LineBasicMaterial({ color: 0xd8a463 });
+
+        const buildArmLayer = (
+          linen: MannequinMeshData,
+          caps: MannequinMeshData,
+          tapes: Array<Array<{ x: number; y: number; z: number }>>,
+        ) => {
+          const layer = new THREE.Group();
+          if (linen.indices.length > 0) {
+            layer.add(new THREE.Mesh(makeMannequinGeo(linen), formMat));
+          }
+          if (caps.indices.length > 0) {
+            layer.add(new THREE.Mesh(makeMannequinGeo(caps), endCapMat));
+          }
+          for (const tapePts of tapes) {
+            if (tapePts.length < 2) continue;
+            const lineGeo = new THREE.BufferGeometry().setFromPoints(
+              tapePts.map((p) => new THREE.Vector3(p.x, p.y, p.z)),
+            );
+            layer.add(new THREE.Line(lineGeo, armTapeMat));
+          }
+          return layer;
+        };
+
+        const halfLayer = buildArmLayer(
+          mannequin.armVisuals.halfLinen,
+          mannequin.armVisuals.halfEndCaps,
+          mannequin.armVisuals.halfTapes,
+        );
+        halfLayer.visible = armDisplayModeRef.current === 'half';
+        halfArmsGroupRef.current = halfLayer;
+        group.add(halfLayer);
+
+        const fullLayer = buildArmLayer(
+          mannequin.armVisuals.fullLinen,
+          mannequin.armVisuals.fullEndCaps,
+          mannequin.armVisuals.fullTapes,
+        );
+        fullLayer.visible = armDisplayModeRef.current === 'full';
+        fullArmsGroupRef.current = fullLayer;
+        group.add(fullLayer);
+      }
+
+      const slices = mannequin.colliderProxy.slices;
+      const minY = slices[0]?.y ?? mannequin.colliderProxy.bounds.min.y;
+      const maxY = slices[slices.length - 1]?.y ?? mannequin.colliderProxy.bounds.max.y;
       const poleGeo = new THREE.CylinderGeometry(0.014, 0.016, minY, 16);
       const poleMat = new THREE.MeshStandardMaterial({
         color: 0x3b404c,
@@ -1402,6 +1467,12 @@ export function Viewport3D({
     applyCameraPreset,
   ]);
 
+  // Instant 0ms visual toggle between Half / Full / Hidden atelier arms without interrupting cloth physics
+  useEffect(() => {
+    if (halfArmsGroupRef.current) halfArmsGroupRef.current.visible = armDisplayMode === 'half';
+    if (fullArmsGroupRef.current) fullArmsGroupRef.current.visible = armDisplayMode === 'full';
+  }, [armDisplayMode]);
+
   // Zero-allocation 60fps in-place GPU vertex, normal, crease, solid leather rim, 3D stitch & strain updater!
   useEffect(() => {
     const craft = craftDataRef.current;
@@ -1652,13 +1723,36 @@ export function Viewport3D({
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           <div className="pane-chip">
             <strong>3D</strong>
-            <span>
-              {mannequin
-                ? mannequin.preset
-                : arrangementMode === 'seam-graph-fold'
-                  ? '3D Bag Fold'
-                  : 'Flat Sheet'}
-            </span>
+            {mannequin ? (
+              <select
+                className="pane-chip-select"
+                aria-label="Mannequin body form preset"
+                value={mannequin.preset}
+                onChange={(e) => onChangeMannequinPreset(e.target.value)}
+                title={`Switch mannequin body form (${mannequin.label})`}
+              >
+                <optgroup label="Female (ASTM)">
+                  {Object.entries(MANNEQUIN_PRESETS)
+                    .filter(([id]) => id.startsWith('female-'))
+                    .map(([id, p]) => (
+                      <option key={id} value={id}>
+                        {p.label.replace('ASTM ', '')}
+                      </option>
+                    ))}
+                </optgroup>
+                <optgroup label="Male (ASTM)">
+                  {Object.entries(MANNEQUIN_PRESETS)
+                    .filter(([id]) => id.startsWith('male-'))
+                    .map(([id, p]) => (
+                      <option key={id} value={id}>
+                        {p.label.replace('ASTM ', '')}
+                      </option>
+                    ))}
+                </optgroup>
+              </select>
+            ) : (
+              <span>{arrangementMode === 'seam-graph-fold' ? '3D Bag Fold' : 'Flat Sheet'}</span>
+            )}
           </div>
 
           <div className="segmented-control" role="group" aria-label="3D display mode">
@@ -1715,6 +1809,19 @@ export function Viewport3D({
           {mannequin && (
             <button onClick={() => setShowLandmarks((v) => !v)}>
               {showLandmarks ? 'Landmarks' : 'Landmarks: Off'}
+            </button>
+          )}
+          {mannequin?.armVisuals && (
+            <button
+              className={armDisplayMode !== 'hidden' ? 'primary' : ''}
+              onClick={() =>
+                setArmDisplayMode((m) =>
+                  m === 'half' ? 'full' : m === 'full' ? 'hidden' : 'half',
+                )
+              }
+              title="Cycle atelier arm form: Half (Alvanon stub) → Full (elbow-bent draping arm) → Hidden (sleeveless torso; sleeve physics collider stays active)"
+            >
+              Arms: {armDisplayMode === 'half' ? 'Half' : armDisplayMode === 'full' ? 'Full' : 'Hidden'}
             </button>
           )}
           {!mannequin && hasBagStrap && bagArrangement === '3d' && (

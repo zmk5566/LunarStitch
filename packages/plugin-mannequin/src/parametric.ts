@@ -95,20 +95,68 @@ export const MANNEQUIN_PRESETS: Record<string, { label: string; measurements: Ma
       armLength: 618,
     },
   },
+  'male-s': {
+    label: 'ASTM Male Size S (EU 46)',
+    measurements: {
+      height: 1740,
+      bust: 920,
+      underbust: 870,
+      waist: 760,
+      highHip: 880,
+      hip: 920,
+      shoulderWidth: 435,
+      neck: 375,
+      torsoLength: 450,
+      waistToHip: 205,
+      armLength: 615,
+    },
+  },
   'male-m': {
     label: 'ASTM Male Size M (EU 48-50)',
     measurements: {
       height: 1780,
       bust: 980,
-      underbust: 920,
+      underbust: 925,
       waist: 820,
-      highHip: 930,
+      highHip: 935,
       hip: 970,
       shoulderWidth: 455,
       neck: 390,
       torsoLength: 465,
       waistToHip: 215,
       armLength: 635,
+    },
+  },
+  'male-l': {
+    label: 'ASTM Male Size L (EU 52)',
+    measurements: {
+      height: 1820,
+      bust: 1050,
+      underbust: 990,
+      waist: 890,
+      highHip: 995,
+      hip: 1030,
+      shoulderWidth: 475,
+      neck: 408,
+      torsoLength: 480,
+      waistToHip: 222,
+      armLength: 655,
+    },
+  },
+  'male-xl': {
+    label: 'ASTM Male Size XL (EU 54-56)',
+    measurements: {
+      height: 1850,
+      bust: 1120,
+      underbust: 1060,
+      waist: 960,
+      highHip: 1060,
+      hip: 1095,
+      shoulderWidth: 495,
+      neck: 425,
+      torsoLength: 492,
+      waistToHip: 228,
+      armLength: 670,
     },
   },
 };
@@ -148,6 +196,21 @@ export interface MannequinArmCollider {
   endRadius: number;
 }
 
+export interface MannequinArmVisualBundle {
+  /** Sculpted Alvanon/Stockman atelier half-arm linen shells (~21.5 cm, elliptical deltoid/bicep). */
+  halfLinen: MannequinMeshData;
+  /** Turned walnut-and-brass end-cap discs sealing the flat tailored cut plane of the half arms. */
+  halfEndCaps: MannequinMeshData;
+  /** Gold studio seam/bicep tailoring tapes for half arms. */
+  halfTapes: Point3D[][];
+  /** Full Wolf/Bunka anatomical draping linen arms (~52 cm) with natural ~15° forward elbow flexion. */
+  fullLinen: MannequinMeshData;
+  /** Turned walnut-and-brass wrist end-cap discs sealing the full draping arms. */
+  fullEndCaps: MannequinMeshData;
+  /** Gold studio seam/elbow tailoring tapes for full arms. */
+  fullTapes: Point3D[][];
+}
+
 export interface CompiledMannequin {
   name: string;
   preset: string;
@@ -168,7 +231,10 @@ export interface CompiledMannequin {
     arms?: MannequinArmCollider[];
     bounds: { min: Point3D; max: Point3D };
   };
+  /** Pure torso shell mesh (always sleeveless; optional visual arms live in `armVisuals`). */
   mesh: MannequinMeshData;
+  /** Sculpted atelier arm visual layers (`Half` / `Full` / `Hidden` switchable in Studio without altering physics colliders). */
+  armVisuals?: MannequinArmVisualBundle;
 }
 
 /**
@@ -369,117 +435,118 @@ export function generateParametricMannequin({
 
   // Vertical reference heights in meters (dressmaker form elevated on stand)
   const mm = (v: number) => v * 0.001;
-  const yWaist = mm(m.height * 0.625);
+  const yWaist = mm(m.height * (isMale ? 0.605 : 0.625));
   const yHip = yWaist - mm(m.waistToHip);
-  const yPelvisBottom = yHip - 0.15;
+  const yPelvisBottom = yHip - (isMale ? 0.16 : 0.15);
   const yHighHip = yWaist - mm(m.waistToHip * 0.48);
   const yHps = yWaist + mm(m.torsoLength);
-  const yShoulder = yHps - 0.04;
-  const yBust = yWaist + mm(m.torsoLength * 0.44);
-  const yUnderbust = yWaist + mm(m.torsoLength * 0.27);
-  const yUpperChest = yWaist + mm(m.torsoLength * 0.74);
-  const yNeckBase = yHps + 0.012;
-  const yNeckTop = yNeckBase + 0.075;
+  const yShoulder = yHps - (isMale ? 0.032 : 0.04);
+  const yBust = yWaist + mm(m.torsoLength * (isMale ? 0.56 : 0.44));
+  const yUnderbust = yWaist + mm(m.torsoLength * (isMale ? 0.34 : 0.27));
+  const yUpperChest = yWaist + mm(m.torsoLength * (isMale ? 0.76 : 0.74));
+  const yNeckBase = yHps + (isMale ? 0.014 : 0.012);
+  const yNeckTop = yNeckBase + (isMale ? 0.082 : 0.075);
 
-  const hipAxes = ellipseSemiAxes(mm(m.hip), 0.72);
-  const highHipAxes = ellipseSemiAxes(mm(m.highHip), 0.7);
-  const waistAxes = ellipseSemiAxes(mm(m.waist), 0.73);
-  const underbustAxes = ellipseSemiAxes(mm(m.underbust), 0.72);
-  const bustAxes = ellipseSemiAxes(mm(m.bust), isMale ? 0.68 : 0.75);
-  const upperChestAxes = ellipseSemiAxes(mm(m.bust * 0.94), 0.6);
-  const neckAxes = ellipseSemiAxes(mm(m.neck), 0.92);
+  const hipAxes = ellipseSemiAxes(mm(m.hip), isMale ? 0.7 : 0.72);
+  const highHipAxes = ellipseSemiAxes(mm(m.highHip), isMale ? 0.71 : 0.7);
+  const waistAxes = ellipseSemiAxes(mm(m.waist), isMale ? 0.72 : 0.73);
+  const underbustAxes = ellipseSemiAxes(mm(m.underbust), isMale ? 0.71 : 0.72);
+  const bustAxes = ellipseSemiAxes(mm(m.bust), isMale ? 0.69 : 0.75);
+  const upperChestAxes = ellipseSemiAxes(mm(m.bust * (isMale ? 0.97 : 0.94)), isMale ? 0.62 : 0.6);
+  const neckAxes = ellipseSemiAxes(mm(m.neck), isMale ? 0.96 : 0.92);
   const shoulderHalf = mm(m.shoulderWidth) / 2;
 
-  const bustMound = isMale ? 0.006 : Math.max(0.01, mm((m.bust - m.underbust) * 0.145));
-  const bustSpacing = bustAxes.rx * 0.54;
+  const bustMound = isMale ? 0.004 : Math.max(0.01, mm((m.bust - m.underbust) * 0.145));
+  const bustSpacing = bustAxes.rx * (isMale ? 0.56 : 0.54);
 
   // Atelier dress-form anatomical sagittal S-curve & softly rounded shoulder superellipse
+  // (Male forms sculpt a flatter pectoral chest, broader squared shoulders, V-taper lats & straighter hip)
   const controlSlices: ControlSlice[] = [
     {
       y: yPelvisBottom,
-      rx: hipAxes.rx * 0.87,
-      rzFront: hipAxes.rz * 0.84,
-      rzBack: hipAxes.rz * 0.94,
-      zOffset: -0.006,
+      rx: hipAxes.rx * (isMale ? 0.9 : 0.87),
+      rzFront: hipAxes.rz * (isMale ? 0.89 : 0.84),
+      rzBack: hipAxes.rz * (isMale ? 0.94 : 0.94),
+      zOffset: isMale ? -0.003 : -0.006,
       bustMound: 0,
       bustSpacing,
-      superExp: 2.15,
+      superExp: isMale ? 2.2 : 2.15,
     },
     {
       y: yHip,
       rx: hipAxes.rx,
-      rzFront: hipAxes.rz * 0.92,
-      rzBack: hipAxes.rz * 1.12,
-      zOffset: -0.009,
+      rzFront: hipAxes.rz * (isMale ? 0.96 : 0.92),
+      rzBack: hipAxes.rz * (isMale ? 1.03 : 1.12),
+      zOffset: isMale ? -0.004 : -0.009,
       bustMound: 0,
       bustSpacing,
-      superExp: 2.2,
+      superExp: isMale ? 2.25 : 2.2,
     },
     {
       y: yHighHip,
       rx: highHipAxes.rx,
-      rzFront: highHipAxes.rz * 0.96,
-      rzBack: highHipAxes.rz * 1.0,
-      zOffset: -0.002,
+      rzFront: highHipAxes.rz * (isMale ? 0.98 : 0.96),
+      rzBack: highHipAxes.rz * (isMale ? 0.99 : 1.0),
+      zOffset: isMale ? -0.001 : -0.002,
       bustMound: 0,
       bustSpacing,
-      superExp: 2.15,
+      superExp: isMale ? 2.2 : 2.15,
     },
     {
       y: yWaist,
       rx: waistAxes.rx,
-      rzFront: waistAxes.rz * 1.02,
-      rzBack: waistAxes.rz * 0.94,
-      zOffset: 0.006,
+      rzFront: waistAxes.rz * (isMale ? 1.0 : 1.02),
+      rzBack: waistAxes.rz * (isMale ? 0.97 : 0.94),
+      zOffset: isMale ? 0.002 : 0.006,
       bustMound: 0,
       bustSpacing,
-      superExp: 2.1,
+      superExp: isMale ? 2.2 : 2.1,
     },
     {
       y: yUnderbust,
       rx: underbustAxes.rx,
-      rzFront: underbustAxes.rz * 1.04,
-      rzBack: underbustAxes.rz * 0.96,
-      zOffset: 0.007,
-      bustMound: bustMound * 0.45,
+      rzFront: underbustAxes.rz * (isMale ? 1.02 : 1.04),
+      rzBack: underbustAxes.rz * (isMale ? 0.98 : 0.96),
+      zOffset: isMale ? 0.003 : 0.007,
+      bustMound: bustMound * (isMale ? 0.25 : 0.45),
       bustSpacing,
-      superExp: 2.2,
+      superExp: isMale ? 2.32 : 2.2,
     },
     {
       y: yBust,
       rx: bustAxes.rx,
-      rzFront: bustAxes.rz * 1.04,
-      rzBack: bustAxes.rz * 0.98,
-      zOffset: 0.005,
+      rzFront: bustAxes.rz * (isMale ? 1.04 : 1.04),
+      rzBack: bustAxes.rz * (isMale ? 1.0 : 0.98),
+      zOffset: isMale ? 0.003 : 0.005,
       bustMound,
       bustSpacing,
-      superExp: 2.32,
+      superExp: isMale ? 2.52 : 2.32,
     },
     {
       y: yUpperChest,
-      rx: Math.max(upperChestAxes.rx, shoulderHalf * 0.93),
-      rzFront: upperChestAxes.rz * 0.96,
-      rzBack: upperChestAxes.rz * 0.98,
-      zOffset: 0.001,
-      bustMound: bustMound * 0.3,
+      rx: Math.max(upperChestAxes.rx, shoulderHalf * (isMale ? 0.96 : 0.93)),
+      rzFront: upperChestAxes.rz * (isMale ? 0.99 : 0.96),
+      rzBack: upperChestAxes.rz * (isMale ? 1.0 : 0.98),
+      zOffset: isMale ? 0.0 : 0.001,
+      bustMound: bustMound * (isMale ? 0.55 : 0.3),
       bustSpacing,
-      superExp: 2.55,
+      superExp: isMale ? 2.7 : 2.55,
     },
     {
       y: yShoulder,
-      rx: shoulderHalf * 0.97,
-      rzFront: upperChestAxes.rz * 0.78,
-      rzBack: upperChestAxes.rz * 0.8,
+      rx: shoulderHalf * (isMale ? 0.99 : 0.97),
+      rzFront: upperChestAxes.rz * (isMale ? 0.84 : 0.78),
+      rzBack: upperChestAxes.rz * (isMale ? 0.85 : 0.8),
       zOffset: -0.002,
       bustMound: 0,
       bustSpacing,
-      superExp: 2.65,
+      superExp: isMale ? 2.85 : 2.65,
     },
     {
       y: yNeckBase,
-      rx: neckAxes.rx * 1.14,
-      rzFront: neckAxes.rz * 1.08,
-      rzBack: neckAxes.rz * 1.1,
+      rx: neckAxes.rx * (isMale ? 1.18 : 1.14),
+      rzFront: neckAxes.rz * (isMale ? 1.12 : 1.08),
+      rzBack: neckAxes.rz * (isMale ? 1.14 : 1.1),
       zOffset: -0.003,
       bustMound: 0,
       bustSpacing,
@@ -487,9 +554,9 @@ export function generateParametricMannequin({
     },
     {
       y: yNeckTop,
-      rx: neckAxes.rx * 0.98,
-      rzFront: neckAxes.rz * 0.98,
-      rzBack: neckAxes.rz * 0.98,
+      rx: neckAxes.rx * (isMale ? 1.02 : 0.98),
+      rzFront: neckAxes.rz * (isMale ? 1.0 : 0.98),
+      rzBack: neckAxes.rz * (isMale ? 1.0 : 0.98),
       zOffset: -0.003,
       bustMound: 0,
       bustSpacing,
@@ -526,7 +593,7 @@ export function generateParametricMannequin({
   calibrateSlice(controlSlices[3], mm(m.waist));
   calibrateSlice(controlSlices[4], mm(m.underbust));
   calibrateSlice(controlSlices[5], mm(m.bust));
-  calibrateSlice(controlSlices[6], mm(m.bust * 0.94));
+  calibrateSlice(controlSlices[6], mm(m.bust * (isMale ? 0.97 : 0.94)));
   calibrateSlice(controlSlices[9], mm(m.neck));
 
   // Sample dense procedural torso mesh
@@ -588,21 +655,28 @@ export function generateParametricMannequin({
 
   const torsoIndexCount = indices.length;
 
-  // Optional detachable studio linen arms (tapered rounded capsules + smooth shoulder domes)
+  // Optional detachable atelier linen arms:
+  // - `armColliders` stays analytical and 100% active for sleeve pre-wrap & cloth collision even if visually hidden.
+  // - `armVisuals` builds sculpted Alvanon/Stockman `Half` arms (flat walnut-brass end-caps) and
+  //   Wolf/Bunka `Full` draping arms (natural ~15° forward elbow flexion) separately from the pure torso shell.
   const armColliders: MannequinArmCollider[] = [];
+  let armVisuals: MannequinArmVisualBundle | undefined;
   if (arms) {
-    const rStart = Math.max(0.04, Math.min(0.054, mm(m.bust) * 0.049));
+    const rStart = isMale
+      ? Math.max(0.046, Math.min(0.06, mm(m.bust) * 0.052))
+      : Math.max(0.04, Math.min(0.054, mm(m.bust) * 0.049));
     const rEnd = rStart * 0.72;
     const armLen = Math.min(0.46, Math.max(0.34, mm(m.armLength) * 0.74));
     const shoulderSlice = interpolateSlice(controlSlices, yShoulder);
     for (const side of ['left', 'right'] as const) {
       const sign = side === 'left' ? 1 : -1;
-      const sx = sign * (shoulderHalf * 0.94);
+      const sx = sign * (shoulderHalf * (isMale ? 0.96 : 0.95));
       const sy = yShoulder - rStart * 0.65;
       const sz = shoulderSlice.zOffset;
-      const ex = sx + sign * armLen * 0.295;
-      const ey = sy - armLen * 0.952;
-      const ez = sz + 0.024;
+      // Natural Alvanon/Wolf ~14.4° atelier arm hang (relaxed silhouette with clean underarm seam clearance)
+      const ex = sx + sign * armLen * 0.248;
+      const ey = sy - armLen * 0.968;
+      const ez = sz + armLen * 0.032;
       const arm: MannequinArmCollider = {
         side,
         start: { x: sx, y: sy, z: sz },
@@ -611,8 +685,8 @@ export function generateParametricMannequin({
         endRadius: rEnd,
       };
       armColliders.push(arm);
-      appendTaperedCapsuleMesh(positions, uvs, indices, arm, 18, 16);
     }
+    armVisuals = buildAtelierArmVisuals(armColliders, mm(m.armLength), isMale);
   }
 
   const normals = computeVertexNormals(positions, indices);
@@ -715,97 +789,504 @@ export function generateParametricMannequin({
       },
     },
     mesh: { positions, normals, indices, uvs, torsoIndexCount },
+    ...(armVisuals ? { armVisuals } : {}),
   };
 }
 
-function appendTaperedCapsuleMesh(
-  positions: number[],
-  uvs: number[],
-  indices: number[],
-  arm: MannequinArmCollider,
+interface ArmCrossSection {
+  center: Point3D;
+  tangent: Point3D;
+  eOut: Point3D;
+  eFront: Point3D;
+  rOut: number;
+  rFront: number;
+  vCoord: number;
+}
+
+function normalize3(x: number, y: number, z: number): Point3D {
+  const len = Math.hypot(x, y, z) || 1;
+  return { x: x / len, y: y / len, z: z / len };
+}
+
+function cross3(a: Point3D, b: Point3D): Point3D {
+  return {
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+  };
+}
+
+function makeArmFrame(tangent: Point3D, sideSign: number): { eOut: Point3D; eFront: Point3D } {
+  // Construct twist-free orthonormal frame (eOut = lateral outward, eFront = anterior +Z)
+  const t = normalize3(tangent.x, tangent.y, tangent.z);
+  const fDot = t.z; // dot((0,0,1), t)
+  const eFront = normalize3(-fDot * t.x, -fDot * t.y, 1 - fDot * t.z);
+  let eOut = cross3(eFront, t);
+  // Ensure eOut points laterally outward (`sign * eOut.x > 0`)
+  if (eOut.x * sideSign < 0) {
+    eOut = { x: -eOut.x, y: -eOut.y, z: -eOut.z };
+  }
+  eOut = normalize3(eOut.x, eOut.y, eOut.z);
+  return { eOut, eFront };
+}
+
+function appendLoftedArmLinenAndCap(
+  linenPos: number[],
+  linenUvs: number[],
+  linenIdx: number[],
+  capPos: number[],
+  capUvs: number[],
+  capIdx: number[],
+  sections: ArmCrossSection[],
   radialSteps: number,
-  bodySteps: number,
 ): void {
-  const bax = arm.end.x - arm.start.x;
-  const bay = arm.end.y - arm.start.y;
-  const baz = arm.end.z - arm.start.z;
-  const L = Math.hypot(bax, bay, baz) || 1e-6;
-  const ax = bax / L;
-  const ay = bay / L;
-  const az = baz / L;
-
-  // Orthonormal basis (e1, e2) perpendicular to arm axis
-  const fx = 0 - (0 * ax + 0 * ay + 1 * az) * ax;
-  const fy = 0 - (0 * ax + 0 * ay + 1 * az) * ay;
-  const fz = 1 - (0 * ax + 0 * ay + 1 * az) * az;
-  const fLen = Math.hypot(fx, fy, fz) || 1;
-  const e1x = fx / fLen;
-  const e1y = fy / fLen;
-  const e1z = fz / fLen;
-  const e2x = ay * e1z - az * e1y;
-  const e2y = az * e1x - ax * e1z;
-  const e2z = ax * e1y - ay * e1x;
-
-  // Build smooth longitudinal profile: top hemisphere (5 steps) + tapered shaft + bottom hemisphere (5 steps)
-  const capSteps = 5;
-  const b = (arm.startRadius - arm.endRadius) / L;
-  const a = Math.sqrt(Math.max(1e-6, 1 - b * b));
-  const phiTangent = Math.asin(Math.max(-0.9, Math.min(0.9, b)));
-
-  const profile: Array<{ s: number; r: number }> = [];
-  for (let i = 0; i < capSteps; i += 1) {
-    const t = i / capSteps;
-    const ang = -Math.PI * 0.5 + t * (Math.PI * 0.5 + phiTangent);
-    profile.push({ s: Math.sin(ang) * arm.startRadius, r: Math.max(0.0005, Math.cos(ang) * arm.startRadius) });
-  }
-  for (let i = 0; i <= bodySteps; i += 1) {
-    const t = i / bodySteps;
-    const s0 = arm.startRadius * b;
-    const r0 = arm.startRadius * a;
-    const s1 = L + arm.endRadius * b;
-    const r1 = arm.endRadius * a;
-    profile.push({ s: s0 + (s1 - s0) * t, r: r0 + (r1 - r0) * t });
-  }
-  for (let i = 1; i <= capSteps; i += 1) {
-    const t = i / capSteps;
-    const ang = phiTangent + t * (Math.PI * 0.5 - phiTangent);
-    profile.push({
-      s: L + Math.sin(ang) * arm.endRadius,
-      r: Math.max(0.0005, Math.cos(ang) * arm.endRadius),
-    });
-  }
-
-  const baseVertex = positions.length / 3;
+  if (sections.length < 2) return;
   const stride = radialSteps + 1;
-  for (let pi = 0; pi < profile.length; pi += 1) {
-    const { s, r } = profile[pi];
-    const vCoord = pi / Math.max(1, profile.length - 1);
-    const cx = arm.start.x + ax * s;
-    const cy = arm.start.y + ay * s;
-    const cz = arm.start.z + az * s;
+  const baseV = linenPos.length / 3;
+
+  // Determine consistent winding so outward normals face away from the arm axis
+  const mid = sections[Math.min(2, sections.length - 1)];
+  const sampleP = (s: ArmCrossSection, th: number): Point3D => {
+    const ct = Math.cos(th);
+    const st = Math.sin(th);
+    return {
+      x: s.center.x + s.eOut.x * (ct * s.rOut) + s.eFront.x * (st * s.rFront),
+      y: s.center.y + s.eOut.y * (ct * s.rOut) + s.eFront.y * (st * s.rFront),
+      z: s.center.z + s.eOut.z * (ct * s.rOut) + s.eFront.z * (st * s.rFront),
+    };
+  };
+
+  for (let si = 0; si < sections.length; si += 1) {
+    const s = sections[si];
     for (let ri = 0; ri <= radialSteps; ri += 1) {
       const u = ri / radialSteps;
       const th = u * Math.PI * 2;
-      const ct = Math.cos(th);
-      const st = Math.sin(th);
-      positions.push(
-        cx + (e1x * ct + e2x * st) * r,
-        cy + (e1y * ct + e2y * st) * r,
-        cz + (e1z * ct + e2z * st) * r,
-      );
-      uvs.push(u, vCoord);
+      const p = sampleP(s, th);
+      linenPos.push(p.x, p.y, p.z);
+      linenUvs.push(u, s.vCoord);
     }
   }
 
-  for (let pi = 0; pi < profile.length - 1; pi += 1) {
+  // Verify outward normal orientation on first quad
+  const p0 = sampleP(sections[1], 0);
+  const p1 = sampleP(sections[1], (Math.PI * 2) / radialSteps);
+  const p2 = sampleP(sections[2], 0);
+  const eA = { x: p2.x - p0.x, y: p2.y - p0.y, z: p2.z - p0.z };
+  const eB = { x: p1.x - p0.x, y: p1.y - p0.y, z: p1.z - p0.z };
+  const testN = cross3(eA, eB);
+  const outVec = {
+    x: p0.x - mid.center.x,
+    y: p0.y - mid.center.y,
+    z: p0.z - mid.center.z,
+  };
+  const flipWinding = testN.x * outVec.x + testN.y * outVec.y + testN.z * outVec.z < 0;
+
+  for (let si = 0; si < sections.length - 1; si += 1) {
     for (let ri = 0; ri < radialSteps; ri += 1) {
-      const i0 = baseVertex + pi * stride + ri;
+      const i0 = baseV + si * stride + ri;
       const i1 = i0 + 1;
-      const i2 = baseVertex + (pi + 1) * stride + ri;
+      const i2 = baseV + (si + 1) * stride + ri;
       const i3 = i2 + 1;
-      indices.push(i0, i2, i3, i0, i3, i1);
+      if (flipWinding) {
+        linenIdx.push(i0, i1, i3, i0, i3, i2);
+      } else {
+        linenIdx.push(i0, i2, i3, i0, i3, i1);
+      }
     }
   }
+
+  // Turned walnut/brass flat atelier end-cap disc with crisp 3.5 mm bevel rim & subtle recessed medallion
+  const endSec = sections[sections.length - 1];
+  const capBase = capPos.length / 3;
+  const rings: Array<{ scale: number; axialOffset: number }> = [
+    { scale: 1.0, axialOffset: -0.0012 }, // flush collar tucked 1.2 mm into linen lip
+    { scale: 0.99, axialOffset: 0.0018 }, // crisp bevel shoulder
+    { scale: 0.9, axialOffset: 0.0042 }, // flat outer bevel rim
+    { scale: 0.72, axialOffset: 0.0046 }, // slight chamfer lip
+    { scale: 0.66, axialOffset: 0.0028 }, // subtle recessed atelier medallion plate
+  ];
+
+  const capPoint = (scale: number, axialOffset: number, th: number): Point3D => {
+    const ct = Math.cos(th);
+    const st = Math.sin(th);
+    return {
+      x:
+        endSec.center.x +
+        endSec.tangent.x * axialOffset +
+        endSec.eOut.x * (ct * endSec.rOut * scale) +
+        endSec.eFront.x * (st * endSec.rFront * scale),
+      y:
+        endSec.center.y +
+        endSec.tangent.y * axialOffset +
+        endSec.eOut.y * (ct * endSec.rOut * scale) +
+        endSec.eFront.y * (st * endSec.rFront * scale),
+      z:
+        endSec.center.z +
+        endSec.tangent.z * axialOffset +
+        endSec.eOut.z * (ct * endSec.rOut * scale) +
+        endSec.eFront.z * (st * endSec.rFront * scale),
+    };
+  };
+
+  for (let k = 0; k < rings.length; k += 1) {
+    const { scale, axialOffset } = rings[k];
+    for (let ri = 0; ri <= radialSteps; ri += 1) {
+      const u = ri / radialSteps;
+      const p = capPoint(scale, axialOffset, u * Math.PI * 2);
+      capPos.push(p.x, p.y, p.z);
+      capUvs.push(u, k / rings.length);
+    }
+  }
+  const centerIdx = capPos.length / 3;
+  const cEnd = capPoint(0, 0.0032, 0);
+  capPos.push(cEnd.x, cEnd.y, cEnd.z);
+  capUvs.push(0.5, 1);
+
+  for (let k = 0; k < rings.length - 1; k += 1) {
+    for (let ri = 0; ri < radialSteps; ri += 1) {
+      const i0 = capBase + k * stride + ri;
+      const i1 = i0 + 1;
+      const i2 = capBase + (k + 1) * stride + ri;
+      const i3 = i2 + 1;
+      if (flipWinding) {
+        capIdx.push(i0, i1, i3, i0, i3, i2);
+      } else {
+        capIdx.push(i0, i2, i3, i0, i3, i1);
+      }
+    }
+  }
+  const lastRingStart = capBase + (rings.length - 1) * stride;
+  for (let ri = 0; ri < radialSteps; ri += 1) {
+    const a = lastRingStart + ri;
+    const b = a + 1;
+    // Outward normal on end cap points along +endSec.tangent for both left and right arms
+    if (flipWinding) capIdx.push(centerIdx, a, b);
+    else capIdx.push(centerIdx, b, a);
+  }
+}
+
+function buildAtelierArmVisuals(
+  armColliders: MannequinArmCollider[],
+  anatomicalArmLenM: number,
+  isMale: boolean,
+): MannequinArmVisualBundle {
+  const halfLinenPos: number[] = [];
+  const halfLinenUvs: number[] = [];
+  const halfLinenIdx: number[] = [];
+  const halfCapPos: number[] = [];
+  const halfCapUvs: number[] = [];
+  const halfCapIdx: number[] = [];
+  const halfTapes: Point3D[][] = [];
+
+  const fullLinenPos: number[] = [];
+  const fullLinenUvs: number[] = [];
+  const fullLinenIdx: number[] = [];
+  const fullCapPos: number[] = [];
+  const fullCapUvs: number[] = [];
+  const fullCapIdx: number[] = [];
+  const fullTapes: Point3D[][] = [];
+
+  const radialSteps = 28;
+
+  for (const arm of armColliders) {
+    const sign = arm.side === 'left' ? 1 : -1;
+    const bax = arm.end.x - arm.start.x;
+    const bay = arm.end.y - arm.start.y;
+    const baz = arm.end.z - arm.start.z;
+    const Lcol = Math.hypot(bax, bay, baz) || 1e-6;
+    const axis = { x: bax / Lcol, y: bay / Lcol, z: baz / Lcol };
+    const baseFrame = makeArmFrame(axis, sign);
+
+    // ------------------------------------------------------------------
+    // 1. HALF ARM (Alvanon / Stockman sculpted half-arm stub, ~24.5 cm — peaks cleanly past short sleeves)
+    //    Elliptical cross-section (1.13:1 front-back vs lateral) stays strictly inside the physics collider
+    //    envelope (`max(rOut, rFront) <= rCollider(s) - 1mm`) so cloth NEVER pokes through at the deltoid!
+    // ------------------------------------------------------------------
+    const halfLen = Math.min(0.268, Math.max(0.235, anatomicalArmLenM * 0.415));
+    const halfSections: ArmCrossSection[] = [];
+    // Soft deltoid dome tucked strictly inside the physics arm shoulder sphere (`<= 0.96 * startRadius`)
+    const domeSteps = 6;
+    for (let i = 0; i < domeSteps; i += 1) {
+      const f = i / domeSteps;
+      const ang = -Math.PI * 0.5 + f * (Math.PI * 0.5);
+      const s = Math.sin(ang) * arm.startRadius * 0.92;
+      const domeScale = Math.max(0.015, Math.cos(ang));
+      halfSections.push({
+        center: {
+          x: arm.start.x + axis.x * s - sign * arm.startRadius * 0.08 * (1 - f),
+          y: arm.start.y + axis.y * s + arm.startRadius * 0.04 * (1 - f),
+          z: arm.start.z + axis.z * s,
+        },
+        tangent: axis,
+        eOut: baseFrame.eOut,
+        eFront: baseFrame.eFront,
+        rOut: arm.startRadius * 0.85 * domeScale,
+        rFront: arm.startRadius * 0.96 * domeScale,
+        vCoord: f * 0.14,
+      });
+    }
+
+    const halfBodySteps = 16;
+    for (let i = 0; i <= halfBodySteps; i += 1) {
+      const t = i / halfBodySteps;
+      const s = t * halfLen;
+      const colliderR =
+        arm.startRadius + (arm.endRadius - arm.startRadius) * Math.min(1, s / Math.max(1e-4, Lcol));
+      // Subtle anatomical deltoid & bicep contour normalized strictly inside colliderR
+      const deltoidSwell = Math.exp(-Math.pow((t - 0.14) / 0.22, 2)) * (isMale ? 0.03 : 0.02);
+      const bicepFullness = Math.exp(-Math.pow((t - 0.56) / 0.3, 2)) * (isMale ? 0.035 : 0.022);
+      const rEnv = Math.min(colliderR * 0.975, colliderR * (0.94 + deltoidSwell + bicepFullness));
+      // Slight rounded tuck at the very end lip (last 5% of length) for tailored linen seam look
+      const lipTuck = t > 0.94 ? 1 - 0.025 * smoothstep((t - 0.94) / 0.06) : 1;
+      halfSections.push({
+        center: {
+          x: arm.start.x + axis.x * s,
+          y: arm.start.y + axis.y * s,
+          z: arm.start.z + axis.z * s,
+        },
+        tangent: axis,
+        eOut: baseFrame.eOut,
+        eFront: baseFrame.eFront,
+        rOut: rEnv * 0.875 * lipTuck,
+        rFront: rEnv * 0.99 * lipTuck,
+        vCoord: 0.14 + t * 0.86,
+      });
+    }
+
+    appendLoftedArmLinenAndCap(
+      halfLinenPos,
+      halfLinenUvs,
+      halfLinenIdx,
+      halfCapPos,
+      halfCapUvs,
+      halfCapIdx,
+      halfSections,
+      radialSteps,
+    );
+
+    // Subtle atelier lateral plumb tape + bicep measurement ring on half arm
+    const halfLateralTape: Point3D[] = [];
+    for (let i = domeSteps; i < halfSections.length; i += 1) {
+      const sec = halfSections[i];
+      halfLateralTape.push({
+        x: sec.center.x + sec.eOut.x * (sec.rOut + 0.0014),
+        y: sec.center.y + sec.eOut.y * (sec.rOut + 0.0014),
+        z: sec.center.z + sec.eOut.z * (sec.rOut + 0.0014),
+      });
+    }
+    halfTapes.push(halfLateralTape);
+
+    const bicepSec = halfSections[domeSteps + Math.round(halfBodySteps * 0.58)];
+    const bicepRing: Point3D[] = [];
+    for (let ri = 0; ri <= 36; ri += 1) {
+      const th = (ri / 36) * Math.PI * 2;
+      const ct = Math.cos(th);
+      const st = Math.sin(th);
+      bicepRing.push({
+        x:
+          bicepSec.center.x +
+          bicepSec.eOut.x * (ct * (bicepSec.rOut + 0.0014)) +
+          bicepSec.eFront.x * (st * (bicepSec.rFront + 0.0014)),
+        y:
+          bicepSec.center.y +
+          bicepSec.eOut.y * (ct * (bicepSec.rOut + 0.0014)) +
+          bicepSec.eFront.y * (st * (bicepSec.rFront + 0.0014)),
+        z:
+          bicepSec.center.z +
+          bicepSec.eOut.z * (ct * (bicepSec.rOut + 0.0014)) +
+          bicepSec.eFront.z * (st * (bicepSec.rFront + 0.0014)),
+      });
+    }
+    halfTapes.push(bicepRing);
+
+    // ------------------------------------------------------------------
+    // 2. FULL ARM (Wolf / Bunka anatomical draping arm with natural ~15° elbow bend)
+    // ------------------------------------------------------------------
+    const fullLen = Math.min(0.54, Math.max(0.47, anatomicalArmLenM * 0.87));
+    const upperFrac = 0.49;
+    const elbowU = upperFrac;
+    const upperLen = fullLen * upperFrac;
+    const forearmLen = fullLen * (1 - upperFrac);
+
+    // Forearm bends naturally forward (~15.5°) and subtly inward (~3.5°) from the upper-arm axis
+    const forearmDir = normalize3(
+      axis.x - sign * 0.065,
+      axis.y + 0.045,
+      axis.z + 0.275,
+    );
+    const elbowCenter: Point3D = {
+      x: arm.start.x + axis.x * upperLen,
+      y: arm.start.y + axis.y * upperLen,
+      z: arm.start.z + axis.z * upperLen - 0.008,
+    };
+
+    // Smooth C2-like centerline evaluation: quadratic Bezier blend around the elbow joint
+    const evalFullCenter = (u: number): Point3D => {
+      const blendHalf = 0.14;
+      if (u <= elbowU - blendHalf) {
+        const s = (u / elbowU) * upperLen;
+        return {
+          x: arm.start.x + axis.x * s,
+          y: arm.start.y + axis.y * s,
+          z: arm.start.z + axis.z * s - 0.008 * smoothstep(u / elbowU),
+        };
+      }
+      if (u >= elbowU + blendHalf) {
+        const f = (u - elbowU) / (1 - elbowU);
+        return {
+          x: elbowCenter.x + forearmDir.x * (f * forearmLen),
+          y: elbowCenter.y + forearmDir.y * (f * forearmLen),
+          z: elbowCenter.z + forearmDir.z * (f * forearmLen),
+        };
+      }
+      const bT = (u - (elbowU - blendHalf)) / (2 * blendHalf);
+      const p0: Point3D = {
+        x: arm.start.x + axis.x * ((elbowU - blendHalf) / elbowU) * upperLen,
+        y: arm.start.y + axis.y * ((elbowU - blendHalf) / elbowU) * upperLen,
+        z:
+          arm.start.z +
+          axis.z * ((elbowU - blendHalf) / elbowU) * upperLen -
+          0.008 * smoothstep((elbowU - blendHalf) / elbowU),
+      };
+      const p1 = elbowCenter;
+      const f2 = blendHalf / (1 - elbowU);
+      const p2: Point3D = {
+        x: elbowCenter.x + forearmDir.x * (f2 * forearmLen),
+        y: elbowCenter.y + forearmDir.y * (f2 * forearmLen),
+        z: elbowCenter.z + forearmDir.z * (f2 * forearmLen),
+      };
+      const om = 1 - bT;
+      return {
+        x: om * om * p0.x + 2 * om * bT * p1.x + bT * bT * p2.x,
+        y: om * om * p0.y + 2 * om * bT * p1.y + bT * bT * p2.y,
+        z: om * om * p0.z + 2 * om * bT * p1.z + bT * bT * p2.z,
+      };
+    };
+
+    const fullSections: ArmCrossSection[] = [];
+    // Reuse the identical shoulder dome so upper shoulder matches seamlessly
+    for (let i = 0; i < domeSteps; i += 1) {
+      fullSections.push({
+        ...halfSections[i],
+        vCoord: (i / domeSteps) * 0.08,
+      });
+    }
+
+    const fullBodySteps = 30;
+    for (let i = 0; i <= fullBodySteps; i += 1) {
+      const u = i / fullBodySteps;
+      const c = evalFullCenter(u);
+      const cPrev = evalFullCenter(Math.max(0, u - 0.015));
+      const cNext = evalFullCenter(Math.min(1, u + 0.015));
+      const tan = normalize3(cNext.x - cPrev.x, cNext.y - cPrev.y, cNext.z - cPrev.z);
+      const frame = makeArmFrame(tan, sign);
+
+      const sApprox = u * fullLen;
+      const colliderR =
+        arm.startRadius + (arm.endRadius - arm.startRadius) * Math.min(1, sApprox / Math.max(1e-4, Lcol));
+
+      // Anatomical upper arm -> elbow -> forearm muscle swell -> oval wrist taper
+      // Upper arm (u <= 0.45) stays strictly inside colliderR so cloth sleeves never poke through at deltoid!
+      const deltoid = Math.exp(-Math.pow((u - 0.08) / 0.12, 2)) * (isMale ? 0.03 : 0.02);
+      const bicep = Math.exp(-Math.pow((u - 0.28) / 0.15, 2)) * (isMale ? 0.035 : 0.02);
+      const elbowPinch = -Math.exp(-Math.pow((u - 0.49) / 0.07, 2)) * 0.035;
+      const forearmSwell = Math.exp(-Math.pow((u - 0.62) / 0.12, 2)) * (isMale ? 0.055 : 0.035);
+      const baseTaper = 0.94 - 0.42 * u;
+      const rawR = arm.startRadius * Math.max(0.46, baseTaper + deltoid + bicep + elbowPinch + forearmSwell);
+      const upperBlend = 1 - smoothstep((u - 0.35) / 0.2);
+      const rEnv = rawR * (1 - upperBlend) + Math.min(rawR, colliderR * 0.975) * upperBlend;
+      const lipTuck = u > 0.96 ? 1 - 0.02 * smoothstep((u - 0.96) / 0.04) : 1;
+
+      // Sleek elliptical contour strictly <= rEnv (0.99 front-back, 0.875 -> 0.80 lateral toward oval wrist)
+      const outRatio = 0.875 - 0.075 * smoothstep((u - 0.55) / 0.45);
+      const frontRatio = 0.99;
+
+      fullSections.push({
+        center: c,
+        tangent: tan,
+        eOut: frame.eOut,
+        eFront: frame.eFront,
+        rOut: rEnv * outRatio * lipTuck,
+        rFront: rEnv * frontRatio * lipTuck,
+        vCoord: 0.08 + u * 0.92,
+      });
+    }
+
+    appendLoftedArmLinenAndCap(
+      fullLinenPos,
+      fullLinenUvs,
+      fullLinenIdx,
+      fullCapPos,
+      fullCapUvs,
+      fullCapIdx,
+      fullSections,
+      radialSteps,
+    );
+
+    // Lateral atelier seam line + elbow circumference tape on full arm
+    const fullLateralTape: Point3D[] = [];
+    for (let i = domeSteps; i < fullSections.length; i += 1) {
+      const sec = fullSections[i];
+      fullLateralTape.push({
+        x: sec.center.x + sec.eOut.x * (sec.rOut + 0.0014),
+        y: sec.center.y + sec.eOut.y * (sec.rOut + 0.0014),
+        z: sec.center.z + sec.eOut.z * (sec.rOut + 0.0014),
+      });
+    }
+    fullTapes.push(fullLateralTape);
+
+    const elbowSec = fullSections[domeSteps + Math.round(fullBodySteps * elbowU)];
+    const elbowRing: Point3D[] = [];
+    for (let ri = 0; ri <= 36; ri += 1) {
+      const th = (ri / 36) * Math.PI * 2;
+      const ct = Math.cos(th);
+      const st = Math.sin(th);
+      elbowRing.push({
+        x:
+          elbowSec.center.x +
+          elbowSec.eOut.x * (ct * (elbowSec.rOut + 0.0014)) +
+          elbowSec.eFront.x * (st * (elbowSec.rFront + 0.0014)),
+        y:
+          elbowSec.center.y +
+          elbowSec.eOut.y * (ct * (elbowSec.rOut + 0.0014)) +
+          elbowSec.eFront.y * (st * (elbowSec.rFront + 0.0014)),
+        z:
+          elbowSec.center.z +
+          elbowSec.eOut.z * (ct * (elbowSec.rOut + 0.0014)) +
+          elbowSec.eFront.z * (st * (elbowSec.rFront + 0.0014)),
+      });
+    }
+    fullTapes.push(elbowRing);
+  }
+
+  return {
+    halfLinen: {
+      positions: halfLinenPos,
+      normals: computeVertexNormals(halfLinenPos, halfLinenIdx),
+      indices: halfLinenIdx,
+      uvs: halfLinenUvs,
+    },
+    halfEndCaps: {
+      positions: halfCapPos,
+      normals: computeVertexNormals(halfCapPos, halfCapIdx),
+      indices: halfCapIdx,
+      uvs: halfCapUvs,
+    },
+    halfTapes,
+    fullLinen: {
+      positions: fullLinenPos,
+      normals: computeVertexNormals(fullLinenPos, fullLinenIdx),
+      indices: fullLinenIdx,
+      uvs: fullLinenUvs,
+    },
+    fullEndCaps: {
+      positions: fullCapPos,
+      normals: computeVertexNormals(fullCapPos, fullCapIdx),
+      indices: fullCapIdx,
+      uvs: fullCapUvs,
+    },
+    fullTapes,
+  };
 }
 
 function computeVertexNormals(positions: number[], indices: number[]): number[] {

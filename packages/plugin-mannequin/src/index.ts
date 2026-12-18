@@ -207,9 +207,14 @@ export class MannequinService extends Service {
   private bagArrangement: BagArrangementPreference = '3d';
   private strapPostureOverride: StrapPosture | null = null;
   private supportFormModeOverride: SupportFormMode | null = null;
+  private presetOverride: string | null = null;
   private customStlForm: CompiledSupportForm | null = null;
   private externalArrangement: ExternalArrangementSpec | null = null;
   private stateVersion = 0;
+
+  private cachedOverriddenIr: unknown = null;
+  private cachedOverriddenPreset: string | null = null;
+  private cachedOverriddenBodies: Record<string, CompiledMannequin> | null = null;
 
   private cachedAuditIr: unknown = null;
   private cachedMeshSignature = '';
@@ -688,6 +693,23 @@ export class MannequinService extends Service {
     this.cachedSolverBundle = null;
   }
 
+  getPresetOverride(): string | null {
+    return this.presetOverride;
+  }
+
+  setPresetOverride(preset: string | null): void {
+    const normalized = preset && MANNEQUIN_PRESETS[preset] ? preset : null;
+    if (this.presetOverride === normalized) return;
+    this.presetOverride = normalized;
+    this.cachedOverriddenBodies = null;
+    this.stateVersion += 1;
+    this.invalidateCaches();
+  }
+
+  resetPresetOverride(): void {
+    this.setPresetOverride(null);
+  }
+
   listPresets() {
     return Object.entries(MANNEQUIN_PRESETS).map(([id, p]) => ({
       id,
@@ -699,9 +721,32 @@ export class MannequinService extends Service {
   getMannequins(): Record<string, CompiledMannequin> {
     const ir = this.ctx.lunar.getActiveIr();
     if (!ir) return {};
-    return (
-      (ir.extensions.mannequin?.bodies as Record<string, CompiledMannequin> | undefined) ?? {}
-    );
+    const compiled =
+      (ir.extensions.mannequin?.bodies as Record<string, CompiledMannequin> | undefined) ?? {};
+    if (!this.presetOverride || Object.keys(compiled).length === 0) {
+      return compiled;
+    }
+    if (
+      this.cachedOverriddenIr === ir &&
+      this.cachedOverriddenPreset === this.presetOverride &&
+      this.cachedOverriddenBodies
+    ) {
+      return this.cachedOverriddenBodies;
+    }
+    const overridden: Record<string, CompiledMannequin> = {};
+    for (const [bodyName, base] of Object.entries(compiled)) {
+      overridden[bodyName] = generateParametricMannequin({
+        name: base.name,
+        preset: this.presetOverride,
+        overrides: {},
+        externalAsset: base.externalAsset,
+        arms: Boolean(base.colliderProxy.arms && base.colliderProxy.arms.length > 0),
+      });
+    }
+    this.cachedOverriddenIr = ir;
+    this.cachedOverriddenPreset = this.presetOverride;
+    this.cachedOverriddenBodies = overridden;
+    return overridden;
   }
 
   getPrimaryMannequin(): CompiledMannequin | null {

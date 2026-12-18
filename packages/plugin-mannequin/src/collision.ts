@@ -168,89 +168,98 @@ export function enforceMannequinClearance(
       y: outPositions[i * 3 + 1],
       z: outPositions[i * 3 + 2],
     };
-    // First project cleanly out of any penetrating/too-close arm capsule along exact analytical normal
-    if (arms && arms.length > 0) {
-      for (const arm of arms) {
-        const res = evaluateTaperedCapsuleDistance(arm, pt.x, pt.y, pt.z);
-        if (res.distanceM < minClearanceM) {
-          const push = minClearanceM - res.distanceM;
-          pt.x += res.nx * push;
-          pt.y += res.ny * push;
-          pt.z += res.nz * push;
-          outPositions[i * 3] = pt.x;
-          outPositions[i * 3 + 1] = pt.y;
-          outPositions[i * 3 + 2] = pt.z;
+
+    // Alternating projection onto outer union boundary of (torso ∪ arm capsules) when arms exist;
+    // single exact torso projection for sleeveless dress forms to preserve deterministic Stage A positions.
+    const hasArms = Boolean(arms && arms.length > 0);
+    const maxIter = hasArms ? 6 : 1;
+    const padM = hasArms ? 0.0005 : 0;
+    for (let iter = 0; iter < maxIter; iter += 1) {
+      // 1. Project out of any penetrating/too-close arm capsule along exact analytical normal
+      if (hasArms) {
+        for (const arm of arms!) {
+          const res = evaluateTaperedCapsuleDistance(arm, pt.x, pt.y, pt.z);
+          if (res.distanceM < minClearanceM) {
+            const push = minClearanceM - res.distanceM + padM;
+            pt.x += res.nx * push;
+            pt.y += res.ny * push;
+            pt.z += res.nz * push;
+          }
         }
       }
-    }
-    const clearance = signedClearanceToMannequinM(mannequin, pt);
-    if (clearance >= minClearanceM) continue;
 
-    // Find exact closest point on torso mesh in local vertical band
-    let bestDistSq = Number.POSITIVE_INFINITY;
-    let closestPt: Point3D = { x: 0, y: pt.y, z: 0 };
-    const band = 0.05;
-    for (let t = 0; t < torsoIdxLen; t += 3) {
-      const i0 = meshIdx[t] * 3;
-      const i1 = meshIdx[t + 1] * 3;
-      const i2 = meshIdx[t + 2] * 3;
-      const y0 = meshPos[i0 + 1], y1 = meshPos[i1 + 1], y2 = meshPos[i2 + 1];
-      if (Math.max(y0, y1, y2) < pt.y - band || Math.min(y0, y1, y2) > pt.y + band) continue;
-      const cand = closestPointOnTriangle(
-        pt,
-        { x: meshPos[i0], y: y0, z: meshPos[i0 + 2] },
-        { x: meshPos[i1], y: y1, z: meshPos[i1 + 2] },
-        { x: meshPos[i2], y: y2, z: meshPos[i2 + 2] },
-      );
-      const dx = pt.x - cand.x, dy = pt.y - cand.y, dz = pt.z - cand.z;
-      const dSq = dx * dx + dy * dy + dz * dz;
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
-        closestPt = cand;
+      // 2. Check full mannequin clearance; since arms were just cleared, any residual deficit is torso
+      const clearance = signedClearanceToMannequinM(mannequin, pt);
+      if (clearance >= minClearanceM - (hasArms ? 1e-4 : 0)) {
+        break;
       }
+
+      let bestDistSq = Number.POSITIVE_INFINITY;
+      let closestPt: Point3D = { x: 0, y: pt.y, z: 0 };
+      const band = 0.05;
+      for (let t = 0; t < torsoIdxLen; t += 3) {
+        const i0 = meshIdx[t] * 3;
+        const i1 = meshIdx[t + 1] * 3;
+        const i2 = meshIdx[t + 2] * 3;
+        const y0 = meshPos[i0 + 1], y1 = meshPos[i1 + 1], y2 = meshPos[i2 + 1];
+        if (Math.max(y0, y1, y2) < pt.y - band || Math.min(y0, y1, y2) > pt.y + band) continue;
+        const cand = closestPointOnTriangle(
+          pt,
+          { x: meshPos[i0], y: y0, z: meshPos[i0 + 2] },
+          { x: meshPos[i1], y: y1, z: meshPos[i1 + 2] },
+          { x: meshPos[i2], y: y2, z: meshPos[i2 + 2] },
+        );
+        const dx = pt.x - cand.x, dy = pt.y - cand.y, dz = pt.z - cand.z;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          closestPt = cand;
+        }
+      }
+
+      const clampedY = Math.max(bounds.min.y, Math.min(bounds.max.y, pt.y));
+      const slice = interpolateColliderSlice(slices, clampedY);
+      let nx = pt.x - closestPt.x;
+      let ny = pt.y - closestPt.y;
+      let nz = pt.z - closestPt.z;
+      if (clearance < 0) {
+        nx = -nx;
+        ny = -ny;
+        nz = -nz;
+      }
+      let len = Math.hypot(nx, ny, nz);
+      if (len < 1e-6) {
+        nx = closestPt.x;
+        ny = 0;
+        nz = closestPt.z - slice.zOffset;
+        len = Math.hypot(nx, nz) || 1;
+      }
+      nx /= len;
+      ny /= len;
+      nz /= len;
+
+      const radialDot = nx * closestPt.x + nz * (closestPt.z - slice.zOffset);
+      if (radialDot < 0 && pt.y < bounds.max.y - 0.02) {
+        const rx = closestPt.x;
+        const rz = closestPt.z - slice.zOffset;
+        const rLen = Math.hypot(rx, rz) || 1;
+        nx = rx / rLen;
+        ny = Math.max(0, ny);
+        nz = rz / rLen;
+        const norm = Math.hypot(nx, ny, nz) || 1;
+        nx /= norm;
+        ny /= norm;
+        nz /= norm;
+      }
+
+      pt.x = closestPt.x + nx * (minClearanceM + padM);
+      pt.y = closestPt.y + ny * (minClearanceM + padM);
+      pt.z = closestPt.z + nz * (minClearanceM + padM);
     }
 
-    // Compute outward direction away from mannequin spine centerline
-    const clampedY = Math.max(bounds.min.y, Math.min(bounds.max.y, pt.y));
-    const slice = interpolateColliderSlice(slices, clampedY);
-    let nx = pt.x - closestPt.x;
-    let ny = pt.y - closestPt.y;
-    let nz = pt.z - closestPt.z;
-    if (clearance < 0) {
-      // Point is inside: invert vector so it pushes OUT of closest surface point
-      nx = -nx;
-      ny = -ny;
-      nz = -nz;
-    }
-    let len = Math.hypot(nx, ny, nz);
-    if (len < 1e-6) {
-      nx = closestPt.x;
-      ny = 0;
-      nz = closestPt.z - slice.zOffset;
-      len = Math.hypot(nx, nz) || 1;
-    }
-    nx /= len;
-    ny /= len;
-    nz /= len;
-
-    // Ensure radial component points outward relative to torso spine
-    const radialDot = nx * closestPt.x + nz * (closestPt.z - slice.zOffset);
-    if (radialDot < 0 && pt.y < bounds.max.y - 0.02) {
-      const rx = closestPt.x;
-      const rz = closestPt.z - slice.zOffset;
-      const rLen = Math.hypot(rx, rz) || 1;
-      nx = rx / rLen;
-      ny = Math.max(0, ny);
-      nz = rz / rLen;
-      const norm = Math.hypot(nx, ny, nz) || 1;
-      nx /= norm;
-      ny /= norm;
-      nz /= norm;
-    }
-
-    outPositions[i * 3] = closestPt.x + nx * minClearanceM;
-    outPositions[i * 3 + 1] = closestPt.y + ny * minClearanceM;
-    outPositions[i * 3 + 2] = closestPt.z + nz * minClearanceM;
+    outPositions[i * 3] = pt.x;
+    outPositions[i * 3 + 1] = pt.y;
+    outPositions[i * 3 + 2] = pt.z;
   }
 
   // Second safety pass: eliminate any triangle-edge chord grazing sharp convex ridges

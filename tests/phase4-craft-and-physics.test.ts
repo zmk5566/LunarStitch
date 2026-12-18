@@ -3,7 +3,11 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { createLunarRuntime } from '@lunarstitch/plugin-dsh';
-import { evaluateMannequinSdf } from '@lunarstitch/plugin-mannequin';
+import {
+  evaluateMannequinSdf,
+  generateParametricMannequin,
+  MANNEQUIN_PRESETS,
+} from '@lunarstitch/plugin-mannequin';
 
 const ROOT_DIR = resolve(import.meta.dirname, '..');
 const APPAREL_DIR = resolve(ROOT_DIR, 'examples/apparel');
@@ -170,6 +174,82 @@ test('Phase 4.3: Accordion gussets, #5 brass zipper gusset strip, and twin D-rin
     zipMetric.meanGapMm >= 2.5 && zipMetric.meanGapMm <= 7.0,
     `Top #5 zipper track should hold tight interlocking gauge (got ${zipMetric.meanGapMm}mm)`,
   );
+
+  await rt.dispose();
+});
+
+test('Atelier sculpted Half/Full arm visuals and ASTM Male S-XL presets with live override', async () => {
+  // 1. Verify full ASTM Male S-XL preset catalog & masculine anatomical proportions vs Female M
+  for (const id of ['male-s', 'male-m', 'male-l', 'male-xl']) {
+    assert.ok(MANNEQUIN_PRESETS[id], `Missing ASTM male preset ${id}`);
+  }
+  const femaleM = generateParametricMannequin({ name: 'f', preset: 'female-m', arms: true });
+  const maleM = generateParametricMannequin({ name: 'm', preset: 'male-m', arms: true });
+
+  assert.ok(
+    maleM.landmarks.shoulder_l.position.x > femaleM.landmarks.shoulder_l.position.x + 0.02,
+    'Male M shoulders must be anatomically broader than Female M',
+  );
+  assert.ok(
+    maleM.landmarks.cf_bust.position.y - maleM.landmarks.cf_waist.position.y >
+      femaleM.landmarks.cf_bust.position.y - femaleM.landmarks.cf_waist.position.y + 0.04,
+    'Male M pectoral chest line must sit anatomically higher above waist than Female M bust',
+  );
+  const maleMaxBustMound = Math.max(...maleM.colliderProxy.slices.map((s) => s.bustMound));
+  const femaleMaxBustMound = Math.max(...femaleM.colliderProxy.slices.map((s) => s.bustMound));
+  assert.ok(
+    maleMaxBustMound < femaleMaxBustMound * 0.4,
+    `Male M chest must have flatter pectoral profile (${maleMaxBustMound} vs ${femaleMaxBustMound})`,
+  );
+
+  // 2. Verify pure sleeveless torso shell + separate sculpted Half & Full arm visuals
+  assert.equal(
+    maleM.mesh.torsoIndexCount,
+    maleM.mesh.indices.length,
+    'mannequin.mesh must remain strictly the pure sleeveless torso shell',
+  );
+  assert.ok(maleM.armVisuals, 'Mannequin with arms=true must expose sculpted armVisuals');
+  assert.ok(maleM.armVisuals!.halfLinen.indices.length > 500);
+  assert.ok(maleM.armVisuals!.halfEndCaps.indices.length > 100);
+  assert.ok(maleM.armVisuals!.fullLinen.indices.length > maleM.armVisuals!.halfLinen.indices.length);
+  assert.ok(maleM.armVisuals!.fullEndCaps.indices.length > 100);
+  assert.ok(maleM.armVisuals!.halfTapes.length >= 4);
+  assert.ok(maleM.armVisuals!.fullTapes.length >= 4);
+
+  // Full draping arm must exhibit natural forward elbow flexion (+Z forward reach at wrist vs shoulder)
+  const fullPos = maleM.armVisuals!.fullLinen.positions;
+  let maxArmZ = -Infinity;
+  for (let i = 0; i < fullPos.length; i += 3) {
+    if (fullPos[i + 2] > maxArmZ) maxArmZ = fullPos[i + 2];
+  }
+  assert.ok(
+    maxArmZ > maleM.colliderProxy.arms![0].start.z + 0.08,
+    `Full draping arm should flex naturally forward at elbow (maxArmZ=${maxArmZ.toFixed(3)})`,
+  );
+
+  // 3. Verify live MannequinService.setPresetOverride('male-m') preserves arms & stays collision-free
+  const src = await readFile(resolve(APPAREL_DIR, 'tailored-short-sleeve-top.lunar'), 'utf8');
+  const rt = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': src },
+    autoCompile: false,
+  });
+  await rt.ready;
+  await rt.lunar.compileFromVfs('/src/project.lunar');
+
+  assert.equal(rt.mannequin!.getPrimaryMannequin()!.preset, 'female-m');
+  rt.mannequin!.setPresetOverride('male-m');
+  const switched = rt.mannequin!.getPrimaryMannequin()!;
+  assert.equal(switched.preset, 'male-m');
+  assert.equal(switched.colliderProxy.arms?.length, 2, 'Live preset override must preserve arms=true');
+  assert.ok(switched.armVisuals, 'Overridden male form must retain sculpted armVisuals');
+  assert.equal(
+    rt.mannequin!.getCollisionAudit()?.collisionFree,
+    true,
+    'Stage A wrap after live Male M preset switch must remain collision-free',
+  );
+
+  rt.mannequin!.resetPresetOverride();
+  assert.equal(rt.mannequin!.getPrimaryMannequin()!.preset, 'female-m');
 
   await rt.dispose();
 });

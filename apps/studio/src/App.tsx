@@ -533,6 +533,7 @@ export function App() {
     setProposals([]);
     runtime.mannequin?.clearCustomStlForm();
     runtime.mannequin?.setExternalArrangement(null);
+    runtime.mannequin?.resetPresetOverride();
     runtime.mannequin?.resetStrapPostureAuto();
     runtime.mannequin?.resetSupportFormModeAuto();
     setExampleId(nextId);
@@ -690,6 +691,18 @@ export function App() {
     setMesherRev((r) => r + 1);
     await refreshAll();
   };
+
+  const handleChangeMannequinPreset = useCallback(
+    (preset: string) => {
+      stopAndResetPhysics();
+      runtime.mannequin?.setPresetOverride(preset);
+      setSceneRev((r) => r + 1);
+      void (async () => {
+        setVfsFiles(await runtime.vfs.walk('/'));
+      })();
+    },
+    [runtime, stopAndResetPhysics],
+  );
 
   const handleChangeBagArrangement = useCallback(
     (mode: BagArrangementPreference) => {
@@ -2316,6 +2329,7 @@ export function App() {
             onSelectPanel={setSelectedPanel}
             onHoverSurface={setHoveredSurface}
             onUpdateMesherConfig={handleUpdateMesherConfig}
+            onChangeMannequinPreset={handleChangeMannequinPreset}
             onChangeBagArrangement={handleChangeBagArrangement}
             onChangeStrapPosture={handleChangeStrapPosture}
             onChangeSupportFormMode={handleChangeSupportFormMode}
