@@ -114,7 +114,7 @@ export interface SeamBridgeSpec {
 
 export interface BoundClosureVisual {
   name: string;
-  kind: 'magnetic_snap' | 'tuck_lock' | 'turn_lock';
+  kind: 'magnetic_snap' | 'tuck_lock' | 'turn_lock' | 'button';
   panelA: string;
   pointA: BoundSurfacePoint;
   tangentA: BoundSurfacePoint;
@@ -1110,6 +1110,69 @@ export function compileCraftVisuals(
         colorHex: colorNum,
         initiallyClosed: cl.initiallyClosed,
       });
+
+      // For garment button closures (`kind === 'button'`), also compile the authentic
+      // stitched vertical keyhole buttonhole perimeter onto the outer overlapping placket (`panelA`)!
+      if (cl.kind === 'button') {
+        const bhLen = Math.max(cl.diameterMm + 3.5, cl.holeDiameterMm);
+        const halfL = bhLen * 0.5;
+        const lipOffset = Math.max(1.4, cl.diameterMm * 0.14);
+        const ux = Math.cos(cl.angleRad);
+        const uy = Math.sin(cl.angleRad);
+        const px = -uy;
+        const py = ux;
+        const segs = Math.max(6, Math.round(bhLen / 2.2));
+        const nOff = 0.00048;
+        const threadHex = 0xd9a441;
+        for (const side of [-1, 1]) {
+          for (let k = 0; k < segs; k += 1) {
+            const s0 = -halfL + (k / segs) * bhLen;
+            const s1 = -halfL + ((k + 1) / segs) * bhLen;
+            const a = bindPoint2DToMesh(
+              pmA,
+              cl.localXA + ux * s0 + px * (lipOffset * side),
+              cl.localYA + uy * s0 + py * (lipOffset * side),
+            );
+            const b = bindPoint2DToMesh(
+              pmA,
+              cl.localXA + ux * s1 + px * (lipOffset * side),
+              cl.localYA + uy * s1 + py * (lipOffset * side),
+            );
+            if (a && b) {
+              stitches.push({
+                panelName: panelA.name,
+                start: a,
+                end: b,
+                radiusM: 0.00054,
+                normalOffsetM: nOff,
+                bothFaces: false,
+                slantRad: 0,
+                colorHex: threadHex,
+                kind: 'bartack',
+              });
+            }
+          }
+        }
+        for (const endSign of [-1, 1]) {
+          const ex = cl.localXA + ux * (halfL * endSign);
+          const ey = cl.localYA + uy * (halfL * endSign);
+          const a = bindPoint2DToMesh(pmA, ex - px * lipOffset, ey - py * lipOffset);
+          const b = bindPoint2DToMesh(pmA, ex + px * lipOffset, ey + py * lipOffset);
+          if (a && b) {
+            stitches.push({
+              panelName: panelA.name,
+              start: a,
+              end: b,
+              radiusM: 0.0006,
+              normalOffsetM: nOff + 0.00008,
+              bothFaces: false,
+              slantRad: 0,
+              colorHex: threadHex,
+              kind: 'bartack',
+            });
+          }
+        }
+      }
     }
   }
 
@@ -2087,6 +2150,57 @@ export function createMagneticSnapSocketGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+/**
+ * L4 Authentic 4-Hole Dish-Rimmed Workwear Shirt Button (normalized unit radius in XZ, +Y outward).
+ * Raised bevel outer rim + concave inner dish + central cross-thread boss for crisp close-up craft!
+ */
+export function createShirtButtonGeometry(): THREE.BufferGeometry {
+  const profile = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.92, 0.0),
+    new THREE.Vector2(1.0, 0.09),
+    new THREE.Vector2(1.0, 0.24),
+    new THREE.Vector2(0.88, 0.34),
+    new THREE.Vector2(0.72, 0.34),
+    new THREE.Vector2(0.62, 0.21),
+    new THREE.Vector2(0.28, 0.21),
+    new THREE.Vector2(0.22, 0.29),
+    new THREE.Vector2(0.0, 0.3),
+  ];
+  const geo = new THREE.LatheGeometry(profile, 28);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * L4 Dark Recessed Keyhole Buttonhole Opening Slit (oriented along +X tangent of `panelA`).
+ */
+export function createButtonholeSlitGeometry(): THREE.BufferGeometry {
+  const s = new THREE.Shape();
+  const halfL = 1.15;
+  const r = 0.14;
+  s.absarc(-halfL + r, 0, r, Math.PI * 0.5, Math.PI * 1.5, false);
+  s.absarc(halfL - r, 0, r * 1.25, -Math.PI * 0.5, Math.PI * 0.5, false);
+  s.closePath();
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.06,
+    bevelEnabled: false,
+    curveSegments: 10,
+  });
+  geo.rotateX(-Math.PI / 2);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * L4 Wrapped-Thread Button Shank Neck anchoring a fastened button down through the buttonhole slit.
+ */
+export function createButtonShankGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.CylinderGeometry(0.24, 0.28, 0.42, 12);
+  geo.translate(0, 0.21, 0);
+  return geo;
+}
+
 export interface ClosureMeshEntry {
   spec: BoundClosureVisual;
   partA: THREE.Mesh;
@@ -2173,7 +2287,28 @@ export function updateClosureVisualMeshes(
     const engaged = engagedByName.get(spec.name) ?? spec.initiallyClosed;
     const r = spec.radiusM;
 
-    if (spec.kind === 'tuck_lock') {
+    if (spec.kind === 'button') {
+      // Authentic "扣上" (button-through-buttonhole) craft:
+      // - `partA` (dark keyhole buttonhole slit): always sits flush on outer face of `panelA` (`front_left`)
+      // - `partB` (sculpted 4-hole shirt button):
+      //     * Engaged (扣上!): passes THROUGH the buttonhole to sit proudly on the OUTER face of `panelA`
+      //       framed by the stitched vertical buttonhole above & below!
+      //     * Open (解开!): retracts cleanly onto its home face on the inner `panelB` (`front_right`),
+      //       exposing both the empty vertical buttonhole on `front_left` and the buttons on `front_right`!
+      orientOnSurface(partA, _posA, _nA, _tA, spec.normalOffsetAM + 0.00012, r, r, 0);
+      if (engaged) {
+        orientOnSurface(partB, _posA, _nA, _tA, spec.normalOffsetAM + 0.0009, r, r, 0);
+        if (latchMesh) {
+          latchMesh.visible = true;
+          orientOnSurface(latchMesh, _posA, _nA, _tA, spec.normalOffsetAM + 0.00005, r, r, 0);
+        }
+      } else {
+        orientOnSurface(partB, _posB, _nB, _tB, spec.normalOffsetBM + 0.0004, r, r, 0);
+        if (latchMesh) {
+          latchMesh.visible = false;
+        }
+      }
+    } else if (spec.kind === 'tuck_lock') {
       // Tuck-lock (插扣): rectangular brass upper flap plate + spring tongue on exterior of panelA (`flap`),
       // and lower brass catch housing on exterior of panelB (`front`)!
       orientOnSurface(partA, _posA, _nA, _tA, spec.normalOffsetAM, r, r * 0.85, 0);

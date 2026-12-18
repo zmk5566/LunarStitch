@@ -3,9 +3,11 @@ lunarstitch 0.2;
 // Dedicated Menswear Showcase: Short-Sleeve Button-Front Work Shirt (ASTM Male M)
 // Demonstrates native Male Size M dress-form drafting (`preset = male-m`, `arms = true`),
 // true split left & right front shirt panels (`bodice_front_right` + `bodice_front_left`)
-// joined at a real Center-Front button placket (5 brass tack buttons on wearer's right front,
-// 5 stitched vertical buttonholes on wearer's left front), twin chest utility pocket bartacks,
-// flat-felled workwear construction seams, eased set-in sleeves, and 2D<->3D turned hems.
+// with real 16mm overlapping button plackets (`placket_overlap = 16mm`), 5 first-class
+// toggleable `closure { kind = button; }` fasteners (button passing through stitched
+// vertical buttonhole on the outer left placket, live Buttons Open/Closed toggle!),
+// twin chest utility pocket bartacks, flat-felled workwear seams, eased set-in sleeves,
+// and strict 2D<->3D turned-hem placket & cuff finishes.
 project "Men's Short-Sleeve Work Shirt" {
   units mm;
 
@@ -15,6 +17,7 @@ project "Men's Short-Sleeve Work Shirt" {
   param waist_ease = 136mm;
   param torso_len = 465mm;
   param shirt_drop = 44mm;
+  param placket_lap = 16mm;
   param sleeve_bicep = 380mm;
   param sleeve_cuff = 352mm;
   param sleeve_length = 276mm;
@@ -56,7 +59,7 @@ project "Men's Short-Sleeve Work Shirt" {
     role = garment-sleeve;
   }
 
-  // Wearer's Right Front Half (2D left half; straight Center-Front placket on 2D right carrying buttons)
+  // Wearer's Right Front Half (inner underlap placket carrying 5 antique-brass work buttons along CF)
   panel front_right {
     shape = bodice_front_right;
     part = shirt_body;
@@ -68,17 +71,18 @@ project "Men's Short-Sleeve Work Shirt" {
     neck_width = 78mm;
     neck_drop = 76mm;
     armhole_depth = 242mm;
+    placket_overlap = placket_lap;
     seam_allowance = sa;
     edge_finish = turned_hem;
     origin_x = 0mm;
     origin_y = 0mm;
     mannequin = mens_form;
     body_zone = front_torso;
-    body_offset = 16mm;
+    body_offset = 14.5mm;
     wrap_angle = 156deg;
   }
 
-  // Wearer's Left Front Half (2D right half; straight Center-Front placket on 2D left carrying buttonholes)
+  // Wearer's Left Front Half (outer overlapping placket carrying 5 stitched vertical buttonholes along CF)
   panel front_left {
     shape = bodice_front_left;
     part = shirt_body;
@@ -90,13 +94,14 @@ project "Men's Short-Sleeve Work Shirt" {
     neck_width = 78mm;
     neck_drop = 76mm;
     armhole_depth = 242mm;
+    placket_overlap = placket_lap;
     seam_allowance = sa;
     edge_finish = turned_hem;
-    origin_x = (chest_circ + chest_ease) / 4 + panel_gap;
+    origin_x = (chest_circ + chest_ease) / 4 + placket_lap + panel_gap;
     origin_y = 0mm;
     mannequin = mens_form;
     body_zone = front_torso;
-    body_offset = 16mm;
+    body_offset = 18.5mm;
     wrap_angle = 156deg;
   }
 
@@ -113,11 +118,11 @@ project "Men's Short-Sleeve Work Shirt" {
     armhole_depth = 242mm;
     seam_allowance = sa;
     edge_finish = turned_hem;
-    origin_x = (chest_circ + chest_ease) / 2 + panel_gap * 2;
+    origin_x = (chest_circ + chest_ease) / 2 + placket_lap * 2 + panel_gap * 2;
     origin_y = 0mm;
     mannequin = mens_form;
     body_zone = back_torso;
-    body_offset = 16mm;
+    body_offset = 16.5mm;
     wrap_angle = 156deg;
   }
 
@@ -157,7 +162,7 @@ project "Men's Short-Sleeve Work Shirt" {
     body_offset = 14mm;
   }
 
-  // Sleeve crown, armhole & center-front placket balance notches
+  // Sleeve crown, armhole & placket balance notches
   notch fl_arm_notch      { panel = front_left;   edge = armhole;      fraction = 0.35; kind = single; }
   notch fr_cf_notch       { panel = front_right;  edge = center_front; fraction = 0.50; kind = single; }
   notch fl_cf_notch       { panel = front_left;   edge = center_front; fraction = 0.50; kind = single; }
@@ -172,32 +177,101 @@ project "Men's Short-Sleeve Work Shirt" {
   grainline sl_grain { panel = sleeve_left;  length = 160mm; angle = 90deg; }
   grainline sr_grain { panel = sleeve_right; length = 160mm; angle = 90deg; }
 
-  // Center-Front placket seam paths
-  path fr_cf        { kind = panel_edge; panel = front_right; edge = center_front; }
-  path fl_cf        { kind = panel_edge; panel = front_left;  edge = center_front; }
+  // First-class paired button-through-buttonhole closures (menswear left-over-right placket!)
+  // Side A (`front_left`): outer overlapping placket carrying stitched vertical keyhole buttonholes at CF (`x_a = placket_lap`)
+  // Side B (`front_right`): inner underlap placket carrying sculpted 4-hole work buttons at CF (`x_b = half_front_chest`)
+  closure placket_btn_1 {
+    kind = button;
+    panel_a = front_left;
+    x_a = placket_lap;
+    y_a = 396mm;
+    panel_b = front_right;
+    x_b = (chest_circ + chest_ease) / 4;
+    y_b = 396mm;
+    diameter = 13.5mm;
+    hole_diameter = 18mm;
+    holding_force = 32N;
+    stack_thickness = 1.8mm;
+    angle = 90deg;
+    finish = antique_brass;
+    closed = true;
+  }
 
-  // Menswear placket convention:
-  // - Wearer's Right Front (`front_right`): 5 dark antique-brass tack buttons along placket
-  // - Wearer's Left Front (`front_left`):   5 vertical stitched buttonholes along placket
-  hardware placket_btn_1 { kind = tack_button; panel = front_right; path = fr_cf; fraction = 0.90; inset = 14mm; diameter = 13.5mm; finish = antique_brass; }
-  hardware placket_btn_2 { kind = tack_button; panel = front_right; path = fr_cf; fraction = 0.72; inset = 14mm; diameter = 13.5mm; finish = antique_brass; }
-  hardware placket_btn_3 { kind = tack_button; panel = front_right; path = fr_cf; fraction = 0.54; inset = 14mm; diameter = 13.5mm; finish = antique_brass; }
-  hardware placket_btn_4 { kind = tack_button; panel = front_right; path = fr_cf; fraction = 0.36; inset = 14mm; diameter = 13.5mm; finish = antique_brass; }
-  hardware placket_btn_5 { kind = tack_button; panel = front_right; path = fr_cf; fraction = 0.18; inset = 14mm; diameter = 13.5mm; finish = antique_brass; }
+  closure placket_btn_2 {
+    kind = button;
+    panel_a = front_left;
+    x_a = placket_lap;
+    y_a = 316mm;
+    panel_b = front_right;
+    x_b = (chest_circ + chest_ease) / 4;
+    y_b = 316mm;
+    diameter = 13.5mm;
+    hole_diameter = 18mm;
+    holding_force = 32N;
+    stack_thickness = 1.8mm;
+    angle = 90deg;
+    finish = antique_brass;
+    closed = true;
+  }
 
-  hardware placket_bh_1  { kind = buttonhole;  panel = front_left;  path = fl_cf; fraction = 0.10; inset = 14mm; length = 18mm; angle = 90deg; finish = gold; }
-  hardware placket_bh_2  { kind = buttonhole;  panel = front_left;  path = fl_cf; fraction = 0.28; inset = 14mm; length = 18mm; angle = 90deg; finish = gold; }
-  hardware placket_bh_3  { kind = buttonhole;  panel = front_left;  path = fl_cf; fraction = 0.46; inset = 14mm; length = 18mm; angle = 90deg; finish = gold; }
-  hardware placket_bh_4  { kind = buttonhole;  panel = front_left;  path = fl_cf; fraction = 0.64; inset = 14mm; length = 18mm; angle = 90deg; finish = gold; }
-  hardware placket_bh_5  { kind = buttonhole;  panel = front_left;  path = fl_cf; fraction = 0.82; inset = 14mm; length = 18mm; angle = 90deg; finish = gold; }
+  closure placket_btn_3 {
+    kind = button;
+    panel_a = front_left;
+    x_a = placket_lap;
+    y_a = 236mm;
+    panel_b = front_right;
+    x_b = (chest_circ + chest_ease) / 4;
+    y_b = 236mm;
+    diameter = 13.5mm;
+    hole_diameter = 18mm;
+    holding_force = 32N;
+    stack_thickness = 1.8mm;
+    angle = 90deg;
+    finish = antique_brass;
+    closed = true;
+  }
+
+  closure placket_btn_4 {
+    kind = button;
+    panel_a = front_left;
+    x_a = placket_lap;
+    y_a = 156mm;
+    panel_b = front_right;
+    x_b = (chest_circ + chest_ease) / 4;
+    y_b = 156mm;
+    diameter = 13.5mm;
+    hole_diameter = 18mm;
+    holding_force = 32N;
+    stack_thickness = 1.8mm;
+    angle = 90deg;
+    finish = antique_brass;
+    closed = true;
+  }
+
+  closure placket_btn_5 {
+    kind = button;
+    panel_a = front_left;
+    x_a = placket_lap;
+    y_a = 76mm;
+    panel_b = front_right;
+    x_b = (chest_circ + chest_ease) / 4;
+    y_b = 76mm;
+    diameter = 13.5mm;
+    hole_diameter = 18mm;
+    holding_force = 32N;
+    stack_thickness = 1.8mm;
+    angle = 90deg;
+    finish = antique_brass;
+    closed = true;
+  }
 
   // Twin chest utility pocket top-corner bartack reinforcements (one pocket per split front panel!)
-  hardware pocket_r_in   { kind = bartack; panel = front_right; x = (chest_circ + chest_ease) / 4 - 44mm;  y = 330mm; length = 9mm; angle = 0deg; finish = gold; }
+  hardware pocket_r_in   { kind = bartack; panel = front_right; x = (chest_circ + chest_ease) / 4 - 46mm;  y = 330mm; length = 9mm; angle = 0deg; finish = gold; }
   hardware pocket_r_out  { kind = bartack; panel = front_right; x = (chest_circ + chest_ease) / 4 - 148mm; y = 330mm; length = 9mm; angle = 0deg; finish = gold; }
-  hardware pocket_l_in   { kind = bartack; panel = front_left;  x = 44mm;  y = 330mm; length = 9mm; angle = 0deg; finish = gold; }
-  hardware pocket_l_out  { kind = bartack; panel = front_left;  x = 148mm; y = 330mm; length = 9mm; angle = 0deg; finish = gold; }
+  hardware pocket_l_in   { kind = bartack; panel = front_left;  x = placket_lap + 46mm;  y = 330mm; length = 9mm; angle = 0deg; finish = gold; }
+  hardware pocket_l_out  { kind = bartack; panel = front_left;  x = placket_lap + 148mm; y = 330mm; length = 9mm; angle = 0deg; finish = gold; }
 
-  // Bodice side & shoulder seam paths
+  // Bodice side & shoulder seam paths (Notice: Center Front is authentically OPEN & fastened only by the 5 buttons!)
   path fl_side      { kind = panel_edge; panel = front_left;  edge = side; }
   path b_side_l     { kind = panel_edge; panel = back_shirt;  edge = side_left; }
   path fr_side      { kind = panel_edge; panel = front_right; edge = side; }
@@ -223,8 +297,7 @@ project "Men's Short-Sleeve Work Shirt" {
   path sr_under_r   { kind = panel_edge; panel = sleeve_right; edge = underarm_right; }
   path sr_under_l   { kind = panel_edge; panel = sleeve_right; edge = underarm_left; }
 
-  // Center-Front button placket closure + heavy-duty flat-felled workwear seams + eased armholes
-  seam center_front_placket { type = lockstitch;  path_a = fr_cf;       path_b = fl_cf;        thread = work_ochre; seam_allowance = sa; }
+  // Heavy-duty flat-felled workwear structural seams + eased set-in armholes
   seam side_left_body       { type = flat_felled; path_a = fl_side;     path_b = b_side_l;     thread = work_ochre; seam_allowance = sa; }
   seam side_right_body      { type = flat_felled; path_a = fr_side;     path_b = b_side_r;     thread = work_ochre; seam_allowance = sa; }
   seam shoulder_left_body   { type = flat_felled; path_a = fl_shoulder; path_b = b_shoulder_l; thread = work_ochre; seam_allowance = sa; }

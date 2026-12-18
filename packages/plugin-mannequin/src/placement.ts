@@ -582,6 +582,8 @@ export function buildScenePanelMeshes(
       const meta = (panel.metadata ?? {}) as Record<string, unknown>;
       const splitSide =
         meta.splitSide === 'left' || meta.splitSide === 'right' ? meta.splitSide : undefined;
+      const placketOverlapMm =
+        typeof meta.placketOverlapMm === 'number' ? meta.placketOverlapMm : 0;
       const bodiceTopY = yNeckBase + 0.008;
       const torsoSpanY = Math.max(0.25, bodiceTopY - yWaist);
       // Respect authored bodice length (longer inner shirts extend below waist; cropped outer vests end higher)
@@ -605,30 +607,42 @@ export function buildScenePanelMeshes(
 
       // Center-front x anchor in 2D pattern coordinates:
       // - Full bodice: midpoint of panel bounding box
-      // - Split left front (2D right half, wearer's left): CF is at b.minX (dxMm >= 0 -> world +X)
-      // - Split right front (2D left half, wearer's right): CF is at b.maxX (dxMm <= 0 -> world -X)
+      // - Split left front (2D right half, wearer's left): CF sits inset `placketOverlapMm` from b.minX
+      // - Split right front (2D left half, wearer's right): CF sits inset `placketOverlapMm` from b.maxX
+      // So both front halves cleanly cross x=0 by `placketOverlapMm`, forming a real double-layer button placket!
       const cfX =
-        splitSide === 'left' ? b.minX : splitSide === 'right' ? b.maxX : panelCenterX;
-      const fullHalfWMm = splitSide ? Math.max(1e-3, b.maxX - b.minX) : panelHalfW;
+        splitSide === 'left'
+          ? b.minX + placketOverlapMm
+          : splitSide === 'right'
+            ? b.maxX - placketOverlapMm
+            : panelCenterX;
+      const fullHalfWMm =
+        splitSide === 'left'
+          ? Math.max(1e-3, b.maxX - cfX)
+          : splitSide === 'right'
+            ? Math.max(1e-3, cfX - b.minX)
+            : panelHalfW;
 
       const shoulderSlice = sliceAtY(slices, yShoulder);
       const shoulderHalfM = shoulderSlice.rx;
       const collarRadiusX = neckHalfWidth + offsetM * 1.1;
 
       const raw = buildMesh(56, 28, (_u, v, pxMm, pyMm, rowSpan) => {
-        const rowHalfW = splitSide
-          ? Math.max(1e-3, rowSpan.xMax - rowSpan.xMin)
-          : Math.max(1e-3, (rowSpan.xMax - rowSpan.xMin) / 2);
+        const rowHalfW =
+          splitSide === 'left'
+            ? Math.max(1e-3, rowSpan.xMax - cfX)
+            : splitSide === 'right'
+              ? Math.max(1e-3, cfX - rowSpan.xMin)
+              : Math.max(1e-3, (rowSpan.xMax - rowSpan.xMin) / 2);
         const dxMm = pxMm - cfX;
         const absDxMm = Math.abs(dxMm);
-        const signX =
-          splitSide === 'left' ? 1 : splitSide === 'right' ? -1 : dxMm >= 0 ? 1 : -1;
+        const signX = dxMm >= 0 ? 1 : -1;
         // Back panel is turned 180° around Y (right-side-out facing -Z), so 2D left (-X) maps
         // to world +X (meeting front's 2D right side_right & shoulder_right cleanly!).
         const worldSignX = isBack ? -signX : signX;
         const yRaw = bodiceTopY - (1 - v) * effectiveSpanY;
 
-        // Base cylindrical wrap from waist through bust/underarm
+        // Base cylindrical wrap from waist through bust/underarm (placket overlap smoothly crosses CF theta=0!)
         const normX =
           v <= armholeV
             ? Math.max(-1, Math.min(1, dxMm / rowHalfW))

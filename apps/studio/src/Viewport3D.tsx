@@ -29,6 +29,8 @@ import {
   applySeamCreaseNormals,
   compileCraftVisuals,
   createArchedStitchGeometry,
+  createButtonholeSlitGeometry,
+  createButtonShankGeometry,
   createCraftRivetGeometry,
   createDRingGeometry,
   createGrommetGeometry,
@@ -37,6 +39,7 @@ import {
   createMagneticSnapStudGeometry,
   createPrickingPunchGeometry,
   createSeamBridgeGeometry,
+  createShirtButtonGeometry,
   createTackButtonGeometry,
   createTuckLockBoxGeometry,
   createTuckLockTongueGeometry,
@@ -1344,6 +1347,39 @@ export function Viewport3D({
           (physicsSnapshot?.closureStates ?? []).map((s) => [s.name, s.engaged]),
         );
         for (const cl of craft.closures) {
+          if (cl.kind === 'button') {
+            const slitMat = new THREE.MeshStandardMaterial({
+              color: 0x1b2018,
+              roughness: 0.94,
+              metalness: 0.02,
+            });
+            const btnMat = new THREE.MeshPhysicalMaterial({
+              color: cl.colorHex,
+              metalness: 0.56,
+              roughness: 0.3,
+              clearcoat: 0.48,
+              clearcoatRoughness: 0.18,
+            });
+            const shankMat = new THREE.MeshStandardMaterial({
+              color: 0x3b3124,
+              roughness: 0.85,
+              metalness: 0.05,
+            });
+            const slitMesh = new THREE.Mesh(createButtonholeSlitGeometry(), slitMat);
+            slitMesh.renderOrder = 11;
+            const buttonMesh = new THREE.Mesh(createShirtButtonGeometry(), btnMat);
+            buttonMesh.renderOrder = 13;
+            const shankMesh = new THREE.Mesh(createButtonShankGeometry(), shankMat);
+            shankMesh.renderOrder = 12;
+            group.add(slitMesh, buttonMesh, shankMesh);
+            closureMeshListRef.current.push({
+              spec: cl,
+              partA: slitMesh,
+              partB: buttonMesh,
+              latchMesh: shankMesh,
+            });
+            continue;
+          }
           const matA = new THREE.MeshPhysicalMaterial({
             color: cl.colorHex,
             metalness: 0.62,
@@ -1912,26 +1948,31 @@ export function Viewport3D({
                   : 'Empty'}
             </button>
           )}
-          {!mannequin && hasClosures && bagArrangement === '3d' && (() => {
-            const anyMagnetic = Object.values(ir?.closures ?? {}).some(
-              (c) => c.kind === 'magnetic_snap',
-            );
+          {hasClosures && (mannequin || bagArrangement === '3d') && (() => {
+            const closureVals = Object.values(ir?.closures ?? {});
+            const anyButton = closureVals.some((c) => c.kind === 'button');
+            const anyMagnetic = closureVals.some((c) => c.kind === 'magnetic_snap');
+            const label = anyButton ? 'Buttons' : anyMagnetic ? 'Snap' : 'Tuck-Lock';
             return (
               <button
                 className={closuresEngagedCount > 0 ? 'primary' : ''}
                 onClick={onToggleClosures}
                 title={
-                  anyMagnetic
+                  anyButton
                     ? closuresEngagedCount > 0
-                      ? 'Magnetic snaps closed — click to open (or drag flap outward with Grab in Interactive mode!)'
-                      : 'Magnetic snaps open — click to close (or drag flap near front studs to auto-snap!)'
-                    : closuresEngagedCount > 0
-                      ? 'Mechanical tuck-locks latched — click to unlock'
-                      : 'Mechanical tuck-locks unlocked — click to latch'
+                      ? 'Shirt buttons fastened through overlapping left placket — click to unbutton (or drag placket open with Grab in Interactive mode)'
+                      : 'Shirt buttons unbuttoned — click to button up overlapping placket'
+                    : anyMagnetic
+                      ? closuresEngagedCount > 0
+                        ? 'Magnetic snaps closed — click to open (or drag flap outward with Grab in Interactive mode!)'
+                        : 'Magnetic snaps open — click to close (or drag flap near front studs to auto-snap!)'
+                      : closuresEngagedCount > 0
+                        ? 'Mechanical tuck-locks latched — click to unlock'
+                        : 'Mechanical tuck-locks unlocked — click to latch'
                 }
               >
-                {anyMagnetic ? 'Snap' : 'Tuck-Lock'}: {closuresEngagedCount > 0 ? 'Closed' : 'Open'}{' '}
-                ({closuresEngagedCount}/{closuresTotalCount})
+                {label}: {closuresEngagedCount > 0 ? 'Closed' : 'Open'} ({closuresEngagedCount}/
+                {closuresTotalCount})
               </button>
             );
           })()}

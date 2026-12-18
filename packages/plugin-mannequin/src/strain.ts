@@ -247,9 +247,16 @@ export function auditMannequinFit(
   };
 
   if (bodicePanels.length > 0) {
-    const bustRaw = bodicePanels.reduce((s, p) => s + p.width, 0);
+    // Subtract overlapping placket extension (`placketOverlapMm`) so buttoned circumference is measured accurately
+    const bustRaw = bodicePanels.reduce(
+      (s, p) => s + p.width - Number((p.metadata?.placketOverlapMm as number | undefined) ?? 0),
+      0,
+    );
     const waistRaw = bodicePanels.reduce(
-      (s, p) => s + Number((p.metadata?.waistWidth as number | undefined) ?? p.width),
+      (s, p) =>
+        s +
+        Number((p.metadata?.waistWidth as number | undefined) ?? p.width) -
+        Number((p.metadata?.placketOverlapMm as number | undefined) ?? 0),
       0,
     );
     const bodiceNames = new Set(bodicePanels.map((p) => p.name));

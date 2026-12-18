@@ -283,15 +283,17 @@ test("Dedicated Menswear Showcase: Men's Short-Sleeve Work Shirt compiles and so
   assert.equal(rt.mannequin!.getDefaultPreset(), 'male-m');
   assert.equal(mannequin.colliderProxy.arms?.length, 2);
 
-  // Verify 5-panel split-front construction + authentic workwear hardware
+  // Verify 5-panel split-front overlapping-placket construction + 5 first-class button closures (no sewn CF seam!)
   assert.equal(Object.keys(res.ir!.panels).length, 5, 'Button-front work shirt must have 5 cut panels (split left/right fronts + back + 2 sleeves)');
   assert.equal(res.ir!.panels.front_right.shape, 'bodice_front_right');
   assert.equal(res.ir!.panels.front_left.shape, 'bodice_front_left');
-  assert.ok(res.ir!.seams.center_front_placket, 'Must include center_front_placket seam joining front_right & front_left');
+  assert.equal(res.ir!.panels.front_left.metadata?.placketOverlapMm, 16);
+  assert.equal(res.ir!.panels.front_right.metadata?.placketOverlapMm, 16);
+  assert.equal(res.ir!.seams.center_front_placket, undefined, 'Button-front placket must be genuinely open & fastened by button closures, not sewn shut');
 
+  const btnClosures = Object.values(res.ir!.closures).filter((c) => c.kind === 'button');
+  assert.equal(btnClosures.length, 5, 'Must compile 5 first-class paired button closures');
   const hwList = Object.values(res.ir!.hardware);
-  assert.equal(hwList.filter((h) => h.kind === 'tack_button').length, 5);
-  assert.equal(hwList.filter((h) => h.kind === 'buttonhole').length, 5);
   assert.equal(hwList.filter((h) => h.kind === 'bartack').length, 4);
   assert.equal(res.ir!.seams.side_right_body.type, 'flat_felled');
 
@@ -304,9 +306,27 @@ test("Dedicated Menswear Showcase: Men's Short-Sleeve Work Shirt compiles and so
   assert.equal(report.converged, true, `Work shirt Pro must converge (maxV=${report.finalMaxVelocityMs})`);
   assert.equal(snapshot.collisionAudit?.collisionFree, true, 'Post-Pro work shirt must be collision-free');
   assert.ok(snapshot.seamGapSummary.meanGapMm < 0.25);
+  assert.equal(snapshot.closureStates?.length, 5);
+  assert.ok(
+    snapshot.closureStates!.every((c) => c.engaged && c.gapMm < 6.0),
+    `All 5 shirt buttons must stay cleanly buttoned through overlapping placket (${JSON.stringify(snapshot.closureStates)})`,
+  );
+
+  // Verify live unbuttoning releases all 5 buttons and visibly parts the placket
+  const opened0 = rt.physics!.setAllClosuresEngaged(false)!;
+  assert.ok(opened0.closureStates!.every((c) => !c.engaged), 'Unbuttoning must disengage all 5 buttons');
+  let openSnap = opened0;
+  for (let f = 0; f < 25; f += 1) {
+    openSnap = rt.physics!.step()!;
+  }
+  assert.ok(openSnap.closureStates!.every((c) => !c.engaged), 'Buttons must remain unbuttoned while stepping');
+  const maxOpenGapMm = Math.max(...openSnap.closureStates!.map((c) => c.gapMm));
+  assert.ok(maxOpenGapMm > 8.0, `Unbuttoned placket should visibly part open (maxOpenGapMm=${maxOpenGapMm})`);
 
   const svg = await rt.vfs.readText('/out/project.svg');
-  assert.ok(svg.includes('id="HARDWARE"') && svg.includes('id="EDGE_FINISH"'));
+  const dxf = await rt.vfs.readText('/out/project.dxf');
+  assert.ok(svg.includes('data-closure-kind="button"') && svg.includes('id="HARDWARE"') && svg.includes('id="EDGE_FINISH"'));
+  assert.ok(dxf.includes('\nHARDWARE\n'));
 
   await rt.dispose();
 });

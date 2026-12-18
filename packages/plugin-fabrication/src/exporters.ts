@@ -305,7 +305,66 @@ export function exportLayeredSvg(
     const halfProng = cl.prongSpacingMm * 0.5;
     const slitHalf = 1.6;
 
-    if (cl.kind === 'tuck_lock') {
+    if (cl.kind === 'button') {
+      // First-class garment button closure:
+      // - Side A (outer placket, e.g. front_left): authentic tailored vertical keyhole buttonhole symbol
+      // - Side B (inner placket, e.g. front_right): 4-hole button placement circle + cross-stitch X mark
+      if (side === 'a') {
+        const halfL = Math.max(6, cl.holeDiameterMm * 0.5);
+        const lipR = Math.max(1.5, cl.diameterMm * 0.13);
+        hardwareElements.push(
+          {
+            id: `cl-bh-slit-${cl.name}-${side}`,
+            kind: 'line',
+            points: [xform(-halfL, 0), xform(halfL, 0)],
+            attributes: attrs,
+          },
+          {
+            id: `cl-bh-bar0-${cl.name}-${side}`,
+            kind: 'line',
+            points: [xform(-halfL, -lipR * 1.15), xform(-halfL, lipR * 1.15)],
+            attributes: attrs,
+          },
+          {
+            id: `cl-bh-bar1-${cl.name}-${side}`,
+            kind: 'line',
+            points: [xform(halfL, -lipR * 1.15), xform(halfL, lipR * 1.15)],
+            attributes: attrs,
+          },
+          {
+            id: `cl-bh-eye-${cl.name}-${side}`,
+            kind: 'circle',
+            center: xform(halfL * 0.72, 0),
+            radius: lipR * 0.78,
+            attributes: attrs,
+          },
+        );
+      } else {
+        const outerR = cl.diameterMm * 0.5;
+        const xR = Math.max(1.8, outerR * 0.32);
+        hardwareElements.push(
+          {
+            id: `cl-btn-outer-${cl.name}-${side}`,
+            kind: 'circle',
+            center: point,
+            radius: outerR,
+            attributes: attrs,
+          },
+          {
+            id: `cl-btn-x1-${cl.name}-${side}`,
+            kind: 'line',
+            points: [xform(-xR, -xR), xform(xR, xR)],
+            attributes: attrs,
+          },
+          {
+            id: `cl-btn-x2-${cl.name}-${side}`,
+            kind: 'line',
+            points: [xform(-xR, xR), xform(xR, -xR)],
+            attributes: attrs,
+          },
+        );
+      }
+    } else if (cl.kind === 'tuck_lock') {
       // Authentic rectangular satchel tuck-lock (插扣): flap tongue plate + 2 rivet holes on side A;
       // lower spring catch housing + twin vertical prong slits + bottom release tab on side B!
       const hwW = cl.diameterMm * 0.45;
@@ -627,7 +686,22 @@ export function exportLayeredDxf(
     });
     const halfProng = cl.prongSpacingMm * 0.5;
     const slitHalf = 1.6;
-    if (cl.kind === 'tuck_lock') {
+    if (cl.kind === 'button') {
+      if (side === 'a') {
+        const halfL = Math.max(6, cl.holeDiameterMm * 0.5);
+        const lipR = Math.max(1.5, cl.diameterMm * 0.13);
+        output += polyline([xform(-halfL, 0), xform(halfL, 0)], 'HARDWARE', false);
+        output += polyline([xform(-halfL, -lipR * 1.15), xform(-halfL, lipR * 1.15)], 'HARDWARE', false);
+        output += polyline([xform(halfL, -lipR * 1.15), xform(halfL, lipR * 1.15)], 'HARDWARE', false);
+        output += circle(xform(halfL * 0.72, 0), lipR * 0.78, 'HARDWARE');
+      } else {
+        const outerR = cl.diameterMm * 0.5;
+        const xR = Math.max(1.8, outerR * 0.32);
+        output += circle(point, outerR, 'HARDWARE');
+        output += polyline([xform(-xR, -xR), xform(xR, xR)], 'HARDWARE', false);
+        output += polyline([xform(-xR, xR), xform(xR, -xR)], 'HARDWARE', false);
+      }
+    } else if (cl.kind === 'tuck_lock') {
       const hwW = cl.diameterMm * 0.45;
       const hwH = cl.diameterMm * (side === 'a' ? 0.38 : 0.48);
       output += polyline(

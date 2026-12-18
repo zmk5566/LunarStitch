@@ -185,8 +185,12 @@ export function buildSplitBodiceFront(
   x: number,
   y: number,
 ): ShapeCompileResult {
-  const halfW = positiveLengthMm(props.width, `${panelName}.width`); // half-front chest width
+  const halfW = positiveLengthMm(props.width, `${panelName}.width`); // half-front chest width (from CF to side)
   const height = positiveLengthMm(props.height, `${panelName}.height`);
+  const placketOverlapMm =
+    props.placket_overlap !== undefined
+      ? nonNegativeLengthMm(props.placket_overlap, `${panelName}.placket_overlap`)
+      : 0;
   const waistW = optLength(props, 'waist_width', halfW * 0.9, panelName);
   const shoulderW = optLength(props, 'shoulder_width', halfW * 0.86, panelName);
   const neckW = optLength(props, 'neck_width', halfW * 0.31, panelName);
@@ -195,6 +199,7 @@ export function buildSplitBodiceFront(
   const armholeDepth = optLength(props, 'armhole_depth', height * 0.47, panelName);
   const seamAllowanceMm = optSeamAllowance(props, panelName, 12);
 
+  const totalW = halfW + placketOverlapMm;
   const yWaist = y;
   const yArmhole = y + height - armholeDepth;
   const yShoulderTip = y + height - shoulderDrop;
@@ -203,14 +208,16 @@ export function buildSplitBodiceFront(
   const armholeInset = halfW * 0.22;
 
   if (side === 'left') {
-    // Wearer's left front = 2D right half: CF at x, outer side at x + halfW
-    const cfX = x;
-    const pWaistCf: Point2D = { x: cfX, y: yWaist };
+    // Wearer's left front = 2D right half: outer placket edge at x, anatomical CF line at x + placketOverlapMm
+    const placketEdgeX = x;
+    const cfX = x + placketOverlapMm;
+    const pWaistCf: Point2D = { x: placketEdgeX, y: yWaist };
     const pWaistOut: Point2D = { x: cfX + waistW, y: yWaist };
     const pUnderarm: Point2D = { x: cfX + halfW, y: yArmhole };
     const pShoulderOut: Point2D = { x: cfX + shoulderW, y: yShoulderTip };
     const pNeckTop: Point2D = { x: cfX + neckW, y: yHps };
     const pNeckCf: Point2D = { x: cfX, y: yNeckCf };
+    const pNeckPlacket: Point2D = { x: placketEdgeX, y: yNeckCf };
 
     const hemEdge: Point2D[] = [pWaistCf, pWaistOut];
     const sideEdge = sampleCubicBezier(
@@ -232,7 +239,7 @@ export function buildSplitBodiceFront(
       14,
     );
     const shoulderEdge: Point2D[] = [pShoulderOut, pNeckTop];
-    const necklineEdge = sampleCubicBezier(
+    const necklineCurve = sampleCubicBezier(
       {
         p0: pNeckTop,
         c1: { x: cfX + neckW * 0.85, y: yNeckCf + (yHps - yNeckCf) * 0.22 },
@@ -241,7 +248,9 @@ export function buildSplitBodiceFront(
       },
       12,
     );
-    const cfEdge: Point2D[] = [pNeckCf, pWaistCf];
+    const necklineEdge: Point2D[] =
+      placketOverlapMm > 0 ? [...necklineCurve, pNeckPlacket] : necklineCurve;
+    const cfEdge: Point2D[] = [pNeckPlacket, pWaistCf];
 
     const sewOutline = dedupeAdjacent([
       ...hemEdge,
@@ -254,7 +263,7 @@ export function buildSplitBodiceFront(
     const outline = seamAllowanceMm > 0 ? offsetPolygon(sewOutline, seamAllowanceMm) : sewOutline;
 
     return {
-      width: halfW,
+      width: totalW,
       height,
       outline,
       sewOutline,
@@ -274,7 +283,8 @@ export function buildSplitBodiceFront(
       metadata: {
         sloper: 'bodice_front_left',
         splitSide: 'left',
-        waistWidth: waistW,
+        placketOverlapMm,
+        waistWidth: waistW + placketOverlapMm,
         shoulderWidth: shoulderW,
         neckWidth: neckW,
         neckDrop,
@@ -283,18 +293,20 @@ export function buildSplitBodiceFront(
     };
   }
 
-  // Wearer's right front = 2D left half: outer side at x, CF at x + halfW
+  // Wearer's right front = 2D left half: outer side at x, anatomical CF line at x + halfW, placket edge at x + totalW
   const cfX = x + halfW;
+  const placketEdgeX = x + totalW;
   const pWaistOut: Point2D = { x: cfX - waistW, y: yWaist };
-  const pWaistCf: Point2D = { x: cfX, y: yWaist };
+  const pWaistCf: Point2D = { x: placketEdgeX, y: yWaist };
+  const pNeckPlacket: Point2D = { x: placketEdgeX, y: yNeckCf };
   const pNeckCf: Point2D = { x: cfX, y: yNeckCf };
   const pNeckTop: Point2D = { x: cfX - neckW, y: yHps };
   const pShoulderOut: Point2D = { x: cfX - shoulderW, y: yShoulderTip };
   const pUnderarm: Point2D = { x: cfX - halfW, y: yArmhole };
 
   const hemEdge: Point2D[] = [pWaistOut, pWaistCf];
-  const cfEdge: Point2D[] = [pWaistCf, pNeckCf];
-  const necklineEdge = sampleCubicBezier(
+  const cfEdge: Point2D[] = [pWaistCf, pNeckPlacket];
+  const necklineCurve = sampleCubicBezier(
     {
       p0: pNeckCf,
       c1: { x: cfX - neckW * 0.45, y: yNeckCf },
@@ -303,6 +315,8 @@ export function buildSplitBodiceFront(
     },
     12,
   );
+  const necklineEdge: Point2D[] =
+    placketOverlapMm > 0 ? [pNeckPlacket, ...necklineCurve] : necklineCurve;
   const shoulderEdge: Point2D[] = [pNeckTop, pShoulderOut];
   const armholeEdge = sampleCubicBezier(
     {
@@ -334,7 +348,7 @@ export function buildSplitBodiceFront(
   const outline = seamAllowanceMm > 0 ? offsetPolygon(sewOutline, seamAllowanceMm) : sewOutline;
 
   return {
-    width: halfW,
+    width: totalW,
     height,
     outline,
     sewOutline,
@@ -354,7 +368,8 @@ export function buildSplitBodiceFront(
     metadata: {
       sloper: 'bodice_front_right',
       splitSide: 'right',
-      waistWidth: waistW,
+      placketOverlapMm,
+      waistWidth: waistW + placketOverlapMm,
       shoulderWidth: shoulderW,
       neckWidth: neckW,
       neckDrop,

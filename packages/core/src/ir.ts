@@ -274,7 +274,7 @@ export interface CompiledHardware {
   };
 }
 
-export type ClosureKind = 'magnetic_snap' | 'tuck_lock' | 'turn_lock';
+export type ClosureKind = 'magnetic_snap' | 'tuck_lock' | 'turn_lock' | 'button';
 
 export interface CompiledClosure {
   name: string;

@@ -1458,7 +1458,10 @@ export class UnifiedAvbdThinShellSolver {
         const normalSignB = dotAB >= 0 ? 1 : -1;
         const initDistM = Math.hypot(ax - bx, ay - by, az - bz);
 
-        const kClasp = Math.max(4500, Math.min(9500, cl.holdingForceN * 480));
+        const kClasp =
+          cl.kind === 'button'
+            ? Math.max(1800, Math.min(3600, cl.holdingForceN * 90))
+            : Math.max(4500, Math.min(9500, cl.holdingForceN * 480));
         this.closures.push({
           name: cl.closureName,
           kind: cl.kind,
@@ -2044,23 +2047,35 @@ export class UnifiedAvbdThinShellSolver {
         cl.rearmRequired = true;
         cl.cooldownSec = 0.4;
         cl.lastTensionN = 0;
-        // Subtle outward release impulse in Interactive mode so opening the clasp visibly pops the flap free
-        if (wasEngaged && this.mode === 'interactive') {
+        // Subtle outward release impulse so opening the clasp/buttons visibly parts it free
+        if (wasEngaged) {
           const [nx, ny, nz] = this.evalClosureSideBNormal(cl);
-          const kick = 0.08;
+          const kick = cl.kind === 'button' ? 0.14 : 0.08;
+          // For shirt buttons, apply a gentle lateral placket-parting impulse away from center X=0
+          const axAvg = (pos[cl.a0 * 3] + pos[cl.a1 * 3] + pos[cl.a2 * 3]) / 3;
+          const bxAvg = (pos[cl.b0 * 3] + pos[cl.b1 * 3] + pos[cl.b2 * 3]) / 3;
+          const sideKickA = cl.kind === 'button' ? (axAvg >= bxAvg ? 0.16 : -0.16) : 0;
+          const sideKickB = cl.kind === 'button' ? -sideKickA * 0.7 : 0;
           for (const v of [cl.a0, cl.a1, cl.a2]) {
             if (!this.pinnedVertices.has(v)) {
-              this.vel[v * 3] += nx * kick;
+              this.vel[v * 3] += nx * kick + sideKickA;
               this.vel[v * 3 + 1] += ny * kick;
               this.vel[v * 3 + 2] += nz * kick;
+            }
+          }
+          if (sideKickB !== 0) {
+            for (const v of [cl.b0, cl.b1, cl.b2]) {
+              if (!this.pinnedVertices.has(v)) {
+                this.vel[v * 3] += sideKickB;
+              }
             }
           }
           // Slightly nudge A clear of B if flush
           for (const v of [cl.a0, cl.a1, cl.a2]) {
             if (!this.pinnedVertices.has(v)) {
-              pos[v * 3] += nx * 0.0015;
-              pos[v * 3 + 1] += ny * 0.0015;
-              pos[v * 3 + 2] += nz * 0.0015;
+              pos[v * 3] += nx * 0.0018;
+              pos[v * 3 + 1] += ny * 0.0018;
+              pos[v * 3 + 2] += nz * 0.0018;
             }
           }
         }
@@ -4116,6 +4131,33 @@ export class UnifiedAvbdThinShellSolver {
       },
       history,
     };
+  }
+
+  /**
+   * Warm-starts solver vertex coordinates from an existing converged `PanelMesh3D[]` snapshot
+   * (e.g., transitioning seamlessly from off-thread Worker Pro solve to Interactive unbuttoning/Grab).
+   */
+  hydrateFromPanelMeshes(meshes: PanelMesh3D[], simTimeSeconds = 1.0): void {
+    const byName = new Map(meshes.map((m) => [m.panelName, m]));
+    for (const spec of this.solverIr.panels) {
+      const pm = byName.get(spec.panelName);
+      if (!pm || pm.positions.length !== spec.vertexCount * 3) continue;
+      for (let i = 0; i < spec.vertexCount; i += 1) {
+        const d3 = this.dofOfVertex[spec.vertexOffset + i] * 3;
+        this.pos[d3] = pm.positions[i * 3];
+        this.pos[d3 + 1] = pm.positions[i * 3 + 1];
+        this.pos[d3 + 2] = pm.positions[i * 3 + 2];
+        this.prevPos[d3] = this.pos[d3];
+        this.prevPos[d3 + 1] = this.pos[d3 + 1];
+        this.prevPos[d3 + 2] = this.pos[d3 + 2];
+        this.vel[d3] = 0;
+        this.vel[d3 + 1] = 0;
+        this.vel[d3 + 2] = 0;
+      }
+    }
+    this.simTimeSeconds = Math.max(this.simTimeSeconds, simTimeSeconds);
+    this.lastTelemetry.simTimeSeconds = this.simTimeSeconds;
+    this.lastTelemetry.stitchProgress = 1;
   }
 
   /**

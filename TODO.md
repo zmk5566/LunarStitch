@@ -36,7 +36,7 @@
 - [x] **L1–L4 Tactile Craft Rendering (Strict Single Source of Truth)**:
   - [x] 3D arched stitches (14° slanted waxed saddle stitch + 32° French pricking-iron slits, denim twin topstitch, lockstitch, backtack), solid true-thickness leather shells, seam puckering & hot fileteuse crease groove
   - [x] First-class **`edge_finish`** craft (`rolled_hem`, `turned_hem`, `bias_bound`, `overlock_hem`) matching 2D `EDGE_FINISH` layer & fold ticks 1:1 with 3D hem/binding stitches
-  - [x] First-class hardware (`rivet`, `tack_button`, `grommet`, `buttonhole`, `bartack`, **`d_ring`**) and bag closures (hidden ultra-thin centered flat `magnetic_snap` disc with pull-open & auto-snap + mechanical `tuck_lock` craft)
+  - [x] First-class hardware (`rivet`, `tack_button`, `grommet`, `buttonhole`, `bartack`, **`d_ring`**) and interactive paired closures (garment **`button`** through overlapping stitched keyhole placket with live `Buttons: Closed / Open` + bag hidden flat `magnetic_snap` & mechanical `tuck_lock`)
   - [x] First-class **`zipper`** craft (`#5` brass interlocking 3D metal teeth, dark woven tape bridge, and sculpted slider puller matching 2D `ZIPPER` layer 1:1)
 - [x] **Cybernetic DSH Toolset & Live Bridge (`@lunarstitch/plugin-dsh`, `/cybernetic` VFS mount)**:
   - [x] `lunar_diagnose_fit`, `lunar_patch_param`, `lunar_evaluate_proposal`, `lunar_render_views`, `lunar_grade_audit`, `lunar_auto_optimize`

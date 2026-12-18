@@ -759,13 +759,15 @@ export function App() {
       svc.setMode('interactive');
       snap = svc.initializeFromScene({ mode: 'interactive' });
       if (snap) setPhysicsSnapshot(snap);
+    } else if (solverMode === 'pro') {
+      setSolverMode('interactive');
     }
     const states = snap?.closureStates ?? [];
     const anyEngaged = states.some((c) => c.engaged);
     const nextSnap = svc.setAllClosuresEngaged(!anyEngaged);
     if (nextSnap) setPhysicsSnapshot(nextSnap);
     if (!simRunning) setSimRunning(true);
-  }, [runtime, simRunning]);
+  }, [runtime, simRunning, solverMode]);
 
   const handleSwitchAllClosureKind = useCallback(
     async (nextKind: ClosureKind) => {
@@ -1378,49 +1380,73 @@ export function App() {
                   </div>
                 )}
 
-                {compiledClosures.length > 0 && (
-                  <div className="plugin-card" style={{ marginTop: 8 }}>
-                    <div className="plugin-card-head">
-                      <strong style={{ fontFamily: 'var(--mono)', fontSize: 11.5 }}>
-                        Bag Closures ({closuresEngagedCount}/{closuresTotalCount})
-                      </strong>
-                      <span className="status-pill ok">
-                        {closuresEngagedCount > 0 ? 'Latched' : 'Open'}
-                      </span>
+                {compiledClosures.length > 0 && (() => {
+                  const isButtonPlacket = compiledClosures.some((c) => c.kind === 'button');
+                  return (
+                    <div className="plugin-card" style={{ marginTop: 8 }}>
+                      <div className="plugin-card-head">
+                        <strong style={{ fontFamily: 'var(--mono)', fontSize: 11.5 }}>
+                          {isButtonPlacket ? 'Button Placket' : 'Bag Closures'} ({closuresEngagedCount}/
+                          {closuresTotalCount})
+                        </strong>
+                        <span className="status-pill ok">
+                          {isButtonPlacket
+                            ? closuresEngagedCount > 0
+                              ? 'Buttoned'
+                              : 'Unbuttoned'
+                            : closuresEngagedCount > 0
+                              ? 'Latched'
+                              : 'Open'}
+                        </span>
+                      </div>
+                      {!isButtonPlacket ? (
+                        <div className="control-row" style={{ marginTop: 8 }}>
+                          <label htmlFor="closure-kind-select">Clasp Hardware</label>
+                          <select
+                            id="closure-kind-select"
+                            value={compiledClosures[0].kind}
+                            onChange={(e) =>
+                              void handleSwitchAllClosureKind(e.target.value as ClosureKind)
+                            }
+                          >
+                            <option value="magnetic_snap">Magnetic Disc (Hidden Flat · 14mm)</option>
+                            <option value="tuck_lock">Tuck-Lock (Mechanical Brass · 22mm)</option>
+                          </select>
+                        </div>
+                      ) : (
+                        <div className="kv-grid" style={{ marginTop: 6 }}>
+                          <span>Fastener Craft</span>
+                          <span>
+                            4-Hole Button ({compiledClosures[0].diameterMm}mm) + Keyhole Slit (
+                            {compiledClosures[0].holeDiameterMm}mm)
+                          </span>
+                        </div>
+                      )}
+                      <div className="kv-grid" style={{ marginTop: 6 }}>
+                        {compiledClosures.map((cl) => {
+                          const live = liveClosureStates?.find((s) => s.name === cl.name);
+                          const engaged = live ? live.engaged : cl.initiallyClosed;
+                          return (
+                            <div key={cl.name} style={{ display: 'contents' }}>
+                              <span>{cl.name}</span>
+                              <span>
+                                {cl.kind === 'button'
+                                  ? engaged
+                                    ? `Buttoned${live ? ` · ${live.gapMm.toFixed(1)}mm · ${live.tensionN.toFixed(1)}N` : ''}`
+                                    : `Open${live ? ` · ${live.gapMm.toFixed(1)}mm` : ''}`
+                                  : `${engaged ? 'Closed' : 'Open'}${live ? ` · ${live.gapMm.toFixed(1)}mm` : ''} · ${
+                                      cl.kind === 'magnetic_snap'
+                                        ? `${cl.holdingForceN}N mag`
+                                        : 'Mechanical'
+                                    }`}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <div className="control-row" style={{ marginTop: 8 }}>
-                      <label htmlFor="closure-kind-select">Clasp Hardware</label>
-                      <select
-                        id="closure-kind-select"
-                        value={compiledClosures[0].kind}
-                        onChange={(e) =>
-                          void handleSwitchAllClosureKind(e.target.value as ClosureKind)
-                        }
-                      >
-                        <option value="magnetic_snap">Magnetic Disc (Hidden Flat · 14mm)</option>
-                        <option value="tuck_lock">Tuck-Lock (Mechanical Brass · 22mm)</option>
-                      </select>
-                    </div>
-                    <div className="kv-grid" style={{ marginTop: 6 }}>
-                      {compiledClosures.map((cl) => {
-                        const live = liveClosureStates?.find((s) => s.name === cl.name);
-                        const engaged = live ? live.engaged : cl.initiallyClosed;
-                        return (
-                          <div key={cl.name} style={{ display: 'contents' }}>
-                            <span>{cl.name}</span>
-                            <span>
-                              {engaged ? 'Closed' : 'Open'}
-                              {live ? ` · ${live.gapMm.toFixed(1)}mm` : ''} ·{' '}
-                              {cl.kind === 'magnetic_snap'
-                                ? `${cl.holdingForceN}N mag`
-                                : 'Mechanical'}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 <div className="section-label">Materials ({materialNames.length})</div>
                 {materialNames.map((mName) => {

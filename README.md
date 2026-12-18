@@ -32,7 +32,7 @@ LunarStitch v2 is a clean-slate architectural reboot built directly on **Cordis*
 - **Apparel + Mannequin (7)**:
   - `Tailored Linen Bodice Block` — curved slopers, waist darts, notches, turned-hem finish
   - `Tailored Short-Sleeve Top` — **set-in sleeves & ~9–13% sleeve-cap ease** over anatomical mannequin arms (`arms = true`)
-  - `Men's Short-Sleeve Work Shirt` — **native ASTM `Male M` 5-panel button-front menswear shirt** (`bodice_front_right` + `bodice_front_left`, 5 antique-brass placket buttons & stitched vertical buttonholes, utility chest pocket bartacks, flat-felled twill seams, eased set-in sleeves)
+  - `Men's Short-Sleeve Work Shirt` — **native ASTM `Male M` 5-panel button-front menswear shirt** (`bodice_front_right` + `bodice_front_left` with `placket_overlap = 16mm`, 5 first-class toggleable `closure { kind = button; }` fasteners passing through stitched keyhole buttonholes with live `Buttons: Closed / Open`, utility chest pocket bartacks, flat-felled twill seams, eased set-in sleeves)
   - `Layered Shirt & Vest Ensemble` — **sequential multi-layer garment stacking** (`layer_order = 0` ivory poplin base shirt + `layer_order = 1` bias-bound deep-forest wool-twill over-vest)
   - `DIS Fit-Study Studio Vest` — Cybernetic DIS Co-Design showcase (`Diagnose → Auto-Refine → Before/After Visual Diff → Trace JSON`)
   - `Draped Circular Capelet` — couture half-annulus silk-crepe capelet (`shape = polygon`, `edge_finish = rolled_hem`, custom Cordis `capelet-shoulder-drape@1` strategy)
