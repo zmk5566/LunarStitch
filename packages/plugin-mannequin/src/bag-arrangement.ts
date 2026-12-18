@@ -85,6 +85,9 @@ function isInteriorLikeLayer(layer: string): boolean {
 
 export type StrapPosture = 'hang' | 'rest';
 
+/** Vertical clearance (meters) lifting a hanging bag cleanly above the tabletop so the strap carries full load. */
+export const HANG_SUSPENSION_LIFT_M = 0.068;
+
 export interface DetectedBagStrap {
   panelName: string;
   anchorLocalMm?: { x: number; y: number };
@@ -291,21 +294,22 @@ function buildRestingStrapMapper(
   const alongX = panel.width >= panel.height;
   const strapLenM = (alongX ? panel.width : panel.height) * 0.001;
   const strapWidthM = (alongX ? panel.height : panel.width) * 0.001;
-  const yTable = 0.014;
-  const backClearZ = Math.min(backWallZ, anchorA[2], anchorB[2]) - 0.036;
+  const yTable = 0.006;
+  const backClearZ = Math.min(backWallZ, anchorA[2], anchorB[2]) - 0.022;
 
   const evalCurvePoint = (t: number, H: number): Vec3 => {
-    const sDown = smoothstep01(t / 0.22) * smoothstep01((1 - t) / 0.22);
+    // Drop rapidly downward onto the tabletop near both anchors so the strap rests with zero backward tug on the bag!
+    const sDown = smoothstep01(t / 0.14) * smoothstep01((1 - t) / 0.14);
+    const sBack = smoothstep01(t / 0.24) * smoothstep01((1 - t) / 0.24);
     const xLine = (1 - t) * anchorA[0] + t * anchorB[0];
     const yLine = (1 - t) * anchorA[1] + t * anchorB[1];
     const zLine = (1 - t) * anchorA[2] + t * anchorB[2];
 
-    // Gentle outward flare near anchors prevents clipping the bag's side walls
     const flareSign = anchorB[0] >= anchorA[0] ? -1 : 1;
-    const xFlare = flareSign * 0.028 * Math.sin(2 * Math.PI * t);
+    const xFlare = flareSign * 0.024 * Math.sin(2 * Math.PI * t);
     const x = xLine + xFlare;
     const y = yLine * (1 - sDown) + yTable * sDown;
-    const z = zLine * (1 - sDown) + backClearZ * sDown - H * Math.pow(Math.sin(Math.PI * t), 1.15);
+    const z = zLine * (1 - sBack) + backClearZ * sBack - H * Math.pow(Math.sin(Math.PI * t), 1.15);
     return [x, y, z];
   };
 
@@ -407,12 +411,17 @@ function buildOverTopFlapMapper(
   frontClearanceM = 0.008,
 ): PanelPointMapper {
   const dirZ = frontTopZ >= backTopZ ? 1 : -1;
-  const backRollZ = backTopZ - dirZ * 0.004;
+  const backRollZ = backTopZ - dirZ * 0.0035;
   const frontRollZ = frontTopZ + dirZ * frontClearanceM;
   const depth = Math.max(0.025, Math.abs(frontRollZ - backRollZ));
-  const radius = depth / 2;
-  const arcLen = Math.PI * radius; // smooth 180-deg semi-cylindrical roll over top opening
-  const zMid = (backRollZ + frontRollZ) * 0.5;
+  // Realistic flat-top satchel fold with crisp 8.5 mm rounded front & back shoulders
+  // (avoids an oversized semicircular balloon eating excess flap length before front closure!)
+  const rShoulder = Math.min(0.0085, depth * 0.32);
+  const flatSpan = Math.max(0, depth - 2 * rShoulder);
+  const quarterArc = Math.PI * 0.5 * rShoulder;
+  const topRouteLen = 2 * quarterArc + flatSpan;
+  const backCenterZ = backRollZ + dirZ * rShoulder;
+  const frontCenterZ = frontRollZ - dirZ * rShoulder;
   const halfW = panel.width * 0.5 * 0.001;
   const climbLen = Math.max(0, bagTopY - hingeStartY);
   const attachOffsetM = flapAttachOffsetMm * 0.001;
@@ -423,17 +432,23 @@ function buildOverTopFlapMapper(
     const sRaw = (attachAtBottomOfFlap ? lyMm : panel.height - lyMm) * 0.001;
     const sFromHinge = sRaw - attachOffsetM;
     if (sFromHinge <= climbLen) {
-      return [wx, hingeStartY + sFromHinge, zMid - dirZ * radius];
+      return [wx, hingeStartY + sFromHinge, backRollZ];
     }
-    const sArc = sFromHinge - climbLen;
-    if (sArc <= arcLen) {
-      const theta = (sArc / Math.max(1e-6, arcLen)) * Math.PI; // 0 at back -> PI at front
-      const wy = bagTopY + radius * Math.sin(theta);
-      const wz = zMid - dirZ * radius * Math.cos(theta);
-      return [wx, wy, wz];
+    const sTop = sFromHinge - climbLen;
+    if (sTop <= quarterArc) {
+      const th = (sTop / Math.max(1e-6, quarterArc)) * (Math.PI * 0.5);
+      return [wx, bagTopY + rShoulder * Math.sin(th), backCenterZ - dirZ * rShoulder * Math.cos(th)];
     }
-    const drop = sArc - arcLen;
-    return [wx, bagTopY - drop, zMid + dirZ * radius];
+    if (sTop <= quarterArc + flatSpan) {
+      const u = sTop - quarterArc;
+      return [wx, bagTopY + rShoulder, backCenterZ + dirZ * u];
+    }
+    if (sTop <= topRouteLen) {
+      const th = ((sTop - quarterArc - flatSpan) / Math.max(1e-6, quarterArc)) * (Math.PI * 0.5);
+      return [wx, bagTopY + rShoulder * Math.cos(th), frontCenterZ + dirZ * rShoulder * Math.sin(th)];
+    }
+    const drop = sTop - topRouteLen;
+    return [wx, bagTopY - drop, frontRollZ];
   };
 }
 
@@ -821,7 +836,23 @@ export function buildSeamGraphFoldedMeshes(
       return null; // Unrecognized topology -> fall back cleanly to flat tabletop
     }
 
-    const gussetDepthM = Math.min(uGussetPanel.width, uGussetPanel.height) * 0.001;
+    let gussetDepthM = Math.min(uGussetPanel.width, uGussetPanel.height) * 0.001;
+    // Prefer the true finished depth between the two paired stitch rails on the gusset strip
+    // (excludes outer seam allowances so Stage A starts at true finished bag depth instead of shrinking 15mm!)
+    const rail0 =
+      uGussetLinks[0].panelA === uGussetPanel.name
+        ? uGussetLinks[0].pathA
+        : uGussetLinks[0].pathB;
+    const rail1 =
+      uGussetLinks[1].panelA === uGussetPanel.name
+        ? uGussetLinks[1].pathA
+        : uGussetLinks[1].pathB;
+    const midR0 = localPathMidpoint(rail0, uGussetPanel);
+    const midR1 = localPathMidpoint(rail1, uGussetPanel);
+    const railSepM = Math.hypot(midR0.x - midR1.x, midR0.y - midR1.y) * 0.001;
+    if (railSepM > 0.012 && railSepM < gussetDepthM) {
+      gussetDepthM = railSepM;
+    }
     const halfD = gussetDepthM * 0.5;
     const faceLinks = uGussetLinks.slice(0, 2);
     const face0Name =
@@ -904,7 +935,13 @@ export function buildSeamGraphFoldedMeshes(
         for (const n of placedNeighbors) {
           const otherPanel = ir.panels[n.other];
           const midOther = localPathMidpoint(n.otherPath, otherPanel);
-          const pt3 = mappers.get(n.other)!(midOther.x, midOther.y);
+          let pt3 = mappers.get(n.other)!(midOther.x, midOther.y);
+          // Offset exterior lap-sewn strap anchor slightly outside its host wall normal so the
+          // strap ribbon's transverse width never clips an interior shaping form at Stage A!
+          const hostFrame = frames.get(n.other);
+          if (hostFrame) {
+            pt3 = add3(pt3, scale3(hostFrame.normal, 0.006));
+          }
           const midMine = localPathMidpoint(n.myPath, panel);
           const uMine = (alongX ? midMine.x : midMine.y) / strapSpan;
 
@@ -992,11 +1029,18 @@ export function buildSeamGraphFoldedMeshes(
             otherPanel && otherName !== flapAnchor.other && isInteriorLikeLayer(otherPanel.layer),
           );
         });
-        const frontClearanceM = hasInnerFacing ? 0.011 : 0.007;
+        const frontClearanceM = hasInnerFacing ? 0.0095 : 0.006;
+        const dirZ = endZ >= startZ ? 1 : -1;
+        const backRollZ = startZ - dirZ * 0.0035;
+        const frontRollZ = endZ + dirZ * frontClearanceM;
+        const depth = Math.max(0.025, Math.abs(frontRollZ - backRollZ));
+        const rShoulder = Math.min(0.0085, depth * 0.32);
+        // Position shoulder center so the flat top of the flap clears the bag top opening by +3mm
+        const shoulderCenterY = Math.max(hingeStartY + 0.004, bagTopY - rShoulder + 0.003);
         const mapper = buildOverTopFlapMapper(
           panel,
           hingeStartY,
-          rollTopY,
+          shoulderCenterY,
           startZ,
           endZ,
           attachAtBottom,
@@ -1006,14 +1050,10 @@ export function buildSeamGraphFoldedMeshes(
         mappers.set(panel.name, mapper);
         // Record exact front-draped planar frame matching buildOverTopFlapMapper's downward front drop
         // so interior facings (e.g. `flap_facing`) align right-side-up with zero seam inversion!
-        const dirZ = endZ >= startZ ? 1 : -1;
-        const backRollZ = startZ - dirZ * 0.004;
-        const frontRollZ = endZ + dirZ * frontClearanceM;
-        const depth = Math.max(0.025, Math.abs(frontRollZ - backRollZ));
-        const arcLen = Math.PI * (depth * 0.5);
-        const climbLen = Math.max(0, rollTopY - hingeStartY);
-        const zFront = (backRollZ + frontRollZ) * 0.5 + dirZ * (depth * 0.5);
-        const frontDropOriginY = rollTopY + climbLen + arcLen + flapAttachOffsetMm * 0.001;
+        const topRouteLen = Math.max(0, depth - 2 * rShoulder) + Math.PI * rShoulder;
+        const climbLen = Math.max(0, shoulderCenterY - hingeStartY);
+        const zFront = frontRollZ;
+        const frontDropOriginY = shoulderCenterY + climbLen + topRouteLen + flapAttachOffsetMm * 0.001;
         frames.set(
           panel.name,
           attachAtBottom
@@ -1139,7 +1179,24 @@ export function buildSeamGraphFoldedMeshes(
     }
   }
 
-  return panels.map((panel) =>
+  const meshes = panels.map((panel) =>
     buildPanelMeshFromMapper(panel, simMeshes?.[panel.name] ?? null, mappers.get(panel.name)!),
   );
+
+  // In `hang` posture, lift the entire bag + strap cleanly above the studio tabletop (28 mm)
+  // so gravity hangs freely from the shoulder strap without snagging/tripping on the floor!
+  if (strapPosture === 'hang' && detectBagStraps(ir).length > 0) {
+    for (const pm of meshes) {
+      for (let i = 1; i < pm.positions.length; i += 3) {
+        pm.positions[i] += HANG_SUSPENSION_LIFT_M;
+      }
+      pm.center = {
+        x: pm.center.x,
+        y: pm.center.y + HANG_SUSPENSION_LIFT_M,
+        z: pm.center.z,
+      };
+    }
+  }
+
+  return meshes;
 }

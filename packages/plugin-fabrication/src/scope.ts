@@ -1,6 +1,7 @@
 import {
   boundsOfPointSets,
   type Bounds2D,
+  type CompiledClosure,
   type CompiledHardware,
   type CompiledPanel,
   type CompiledPath,
@@ -18,6 +19,12 @@ export interface FabricationScope {
   panels: CompiledPanel[];
   paths: CompiledPath[];
   hardware: CompiledHardware[];
+  closures: Array<{
+    closure: CompiledClosure;
+    side: 'a' | 'b';
+    panel: string;
+    point: Point2D;
+  }>;
   coordinates: {
     mode: 'preserve' | 'local';
     translationMm: Point2D;
@@ -92,6 +99,16 @@ export function createFabricationScope(ir: LunarIr, options: ScopeOptions = {}):
       point: shift(hw.point),
     }));
 
+  const closures: FabricationScope['closures'] = [];
+  for (const cl of Object.values(ir.closures ?? {})) {
+    if (selectedNames.has(cl.panelA)) {
+      closures.push({ closure: cl, side: 'a', panel: cl.panelA, point: shift(cl.pointA) });
+    }
+    if (selectedNames.has(cl.panelB)) {
+      closures.push({ closure: cl, side: 'b', panel: cl.panelB, point: shift(cl.pointB) });
+    }
+  }
+
   const outputBounds: Bounds2D = {
     minX: sourceBounds.minX + translationMm.x,
     minY: sourceBounds.minY + translationMm.y,
@@ -109,6 +126,7 @@ export function createFabricationScope(ir: LunarIr, options: ScopeOptions = {}):
     panels,
     paths,
     hardware,
+    closures,
     coordinates: {
       mode: coordinateMode,
       translationMm,

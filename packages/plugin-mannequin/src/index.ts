@@ -3,21 +3,29 @@ import {
   lengthMm,
   nonNegativeLengthMm,
   positiveLengthMm,
+  positiveMassKg,
   type CompiledSupportForm,
   type PanelMesh3D,
   type ResolvedPropertyValue,
   type SceneSeamAudit,
   type SimMesh2D,
   type SolverIR,
+  type SupportFormDynamicsMode,
 } from '@lunarstitch/core';
 import { VirtualComputedMount } from '@lunarstitch/vfs';
 import {
   buildSeamGraphFoldedMeshes,
   detectBagStraps,
+  HANG_SUSPENSION_LIFT_M,
   type StrapPosture,
 } from './bag-arrangement.ts';
 import { auditMannequinCollisions, type SceneCollisionAudit } from './collision.ts';
-import { generateRoundedBoxForm, generateTaperedBoxForm, parseStlForm } from './forms.ts';
+import {
+  generateRoundedBoxForm,
+  generateTaperedBoxForm,
+  parseStlForm,
+  transformSupportForm,
+} from './forms.ts';
 import {
   generateParametricMannequin,
   MANNEQUIN_PRESETS,
@@ -42,21 +50,75 @@ declare module '@deepseek-ai/cordis' {
 }
 
 export type BagArrangementPreference = '3d' | 'flat';
+export type SupportFormMode = 'dynamic' | 'static' | 'off';
+
+export interface SupportFormPose {
+  name: string;
+  position: [number, number, number];
+  quaternion: [number, number, number, number];
+}
+
+function formRestCenter(form: CompiledSupportForm): [number, number, number] {
+  const c = form.collider;
+  if (c.kind === 'rounded-box-sdf' || c.kind === 'tapered-box-sdf') {
+    return [c.center[0], c.center[1], c.center[2]];
+  }
+  return [
+    0.5 * (c.bounds.min.x + c.bounds.max.x),
+    0.5 * (c.bounds.min.y + c.bounds.max.y),
+    0.5 * (c.bounds.min.z + c.bounds.max.z),
+  ];
+}
+
+function worldToFormLocal(
+  x: number,
+  y: number,
+  z: number,
+  restCenter: readonly [number, number, number],
+  pose: SupportFormPose,
+): [number, number, number] {
+  const dx = x - pose.position[0];
+  const dy = y - pose.position[1];
+  const dz = z - pose.position[2];
+  // Inverse unit quaternion conjugate (-qx, -qy, -qz, qw)
+  const qx = -pose.quaternion[0];
+  const qy = -pose.quaternion[1];
+  const qz = -pose.quaternion[2];
+  const qw = pose.quaternion[3];
+  const tx = 2 * (qy * dz - qz * dy);
+  const ty = 2 * (qz * dx - qx * dz);
+  const tz = 2 * (qx * dy - qy * dx);
+  return [
+    dx + qw * tx + (qy * tz - qz * ty) + restCenter[0],
+    dy + qw * ty + (qz * tx - qx * tz) + restCenter[1],
+    dz + qw * tz + (qx * ty - qy * tx) + restCenter[2],
+  ];
+}
 
 export function auditSupportFormCollisions(
   forms: CompiledSupportForm[],
   panelMeshes: PanelMesh3D[],
+  poses?: SupportFormPose[],
 ): SceneCollisionAudit | null {
   if (forms.length === 0) return null;
   let totalPenetratingVertices = 0;
   let totalIntersectingTriangles = 0;
   let minClearanceMm = Number.POSITIVE_INFINITY;
   const panels: SceneCollisionAudit['panels'] = [];
+  const poseByName = poses ? new Map(poses.map((p) => [p.name, p])) : null;
+  const restCenterByName = new Map(forms.map((f) => [f.name, formRestCenter(f)]));
 
   const minFormDistMm = (x: number, y: number, z: number): number => {
     let dMin = Number.POSITIVE_INFINITY;
     for (const form of forms) {
-      const s = evaluateSupportFormSdf(form, x, y, z);
+      const pose = poseByName?.get(form.name);
+      let qx = x;
+      let qy = y;
+      let qz = z;
+      if (pose) {
+        [qx, qy, qz] = worldToFormLocal(x, y, z, restCenterByName.get(form.name)!, pose);
+      }
+      const s = evaluateSupportFormSdf(form, qx, qy, qz);
       if (s.distanceM < dMin) dMin = s.distanceM;
     }
     return dMin * 1000;
@@ -138,7 +200,7 @@ export class MannequinService extends Service {
 
   private bagArrangement: BagArrangementPreference = '3d';
   private strapPostureOverride: StrapPosture | null = null;
-  private supportFormsEnabled = true;
+  private supportFormModeOverride: SupportFormMode | null = null;
   private customStlForm: CompiledSupportForm | null = null;
   private stateVersion = 0;
 
@@ -216,6 +278,18 @@ export class MannequinService extends Service {
               props.offset_z !== undefined
                 ? lengthMm(props.offset_z, `${block.name}.offset_z`) * 0.001
                 : undefined;
+            const dynamics: SupportFormDynamicsMode | undefined =
+              props.dynamics !== undefined
+                ? String(props.dynamics) === 'dynamic'
+                  ? 'dynamic'
+                  : 'static'
+                : props.mass !== undefined
+                  ? 'dynamic'
+                  : undefined;
+            const massKg =
+              props.mass !== undefined
+                ? positiveMassKg(props.mass, `${block.name}.mass`)
+                : undefined;
 
             if (shape === 'tapered_box') {
               const widthMm = positiveLengthMm(props.width, `${block.name}.width`);
@@ -242,6 +316,8 @@ export class MannequinService extends Service {
                 radiusMm,
                 baseY,
                 centerZ,
+                dynamics,
+                massKg,
               });
             } else {
               const widthMm = positiveLengthMm(props.width ?? { value: 260, dimension: 'length' }, `${block.name}.width`);
@@ -260,6 +336,8 @@ export class MannequinService extends Service {
                 radiusMm,
                 baseY,
                 centerZ,
+                dynamics,
+                massKg,
               });
               if (props.source !== undefined) {
                 form.externalAsset = { vfsPath: String(props.source), format: 'stl' };
@@ -435,13 +513,39 @@ export class MannequinService extends Service {
     this.invalidateCaches();
   }
 
+  getSupportFormMode(): SupportFormMode {
+    if (this.supportFormModeOverride) return this.supportFormModeOverride;
+    const compiled = this.getCompiledSupportForms();
+    if (compiled.length === 0) return 'off';
+    return compiled.some((f) => f.dynamics === 'dynamic') ? 'dynamic' : 'static';
+  }
+
+  setSupportFormMode(mode: SupportFormMode): void {
+    if (this.supportFormModeOverride === mode) return;
+    this.supportFormModeOverride = mode;
+    this.stateVersion += 1;
+    this.invalidateCaches();
+  }
+
+  resetSupportFormModeAuto(): void {
+    if (this.supportFormModeOverride === null) return;
+    this.supportFormModeOverride = null;
+    this.stateVersion += 1;
+    this.invalidateCaches();
+  }
+
   isSupportFormsEnabled(): boolean {
-    return this.supportFormsEnabled;
+    return this.getSupportFormMode() !== 'off';
   }
 
   setSupportFormsEnabled(enabled: boolean): void {
-    if (this.supportFormsEnabled === enabled) return;
-    this.supportFormsEnabled = enabled;
+    const nextMode: SupportFormMode = enabled
+      ? this.getCompiledSupportForms().some((f) => f.dynamics === 'dynamic')
+        ? 'dynamic'
+        : 'static'
+      : 'off';
+    if (this.getSupportFormMode() === nextMode && this.supportFormModeOverride === nextMode) return;
+    this.supportFormModeOverride = enabled ? null : 'off';
     this.stateVersion += 1;
     this.invalidateCaches();
   }
@@ -453,9 +557,11 @@ export class MannequinService extends Service {
       vfsPath: `/assets/${fileName}`,
       label: `${cleanName} (STL)`,
       baseY: 0.01,
+      dynamics: 'dynamic',
+      massKg: 0.45,
     });
     this.customStlForm = form;
-    this.supportFormsEnabled = true;
+    this.supportFormModeOverride = null;
     this.stateVersion += 1;
     this.invalidateCaches();
     return form;
@@ -510,8 +616,17 @@ export class MannequinService extends Service {
   }
 
   getActiveSupportForms(): CompiledSupportForm[] {
-    if (!this.supportFormsEnabled) return [];
-    return this.getCompiledSupportForms();
+    const mode = this.getSupportFormMode();
+    if (mode === 'off') return [];
+    const compiled = this.getCompiledSupportForms();
+    const liftY =
+      this.bagArrangement === '3d' && this.hasBagStrap() && this.getStrapPosture() === 'hang'
+        ? HANG_SUSPENSION_LIFT_M
+        : 0;
+    const dynOverride: SupportFormDynamicsMode = mode;
+    return compiled.map((f) =>
+      transformSupportForm(f, { dyM: liftY, dynamicsOverride: dynOverride }),
+    );
   }
 
   getArrangementMode(): 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet' {
@@ -525,8 +640,9 @@ export class MannequinService extends Service {
     const mesher = this.ctx.lunar.getMesher();
     const simMeshes = mesher ? mesher.meshIr(ir) : null;
     const effectiveStrapPosture = this.getStrapPosture();
+    const effectiveFormMode = this.getSupportFormMode();
     const meshSignature =
-      `${this.stateVersion}:${this.bagArrangement}:${effectiveStrapPosture}:${this.supportFormsEnabled}:` +
+      `${this.stateVersion}:${this.bagArrangement}:${effectiveStrapPosture}:${effectiveFormMode}:` +
       (simMeshes
         ? Object.values(simMeshes)
             .map(

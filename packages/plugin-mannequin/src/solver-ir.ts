@@ -10,6 +10,7 @@ import {
   type SeamResidualMetric,
   type SeamZipperPair,
   type SimMesh2D,
+  type SolverClosurePair,
   type SolverIR,
   type SolverPanelSpec,
   type SolverPinnedGroup,
@@ -493,6 +494,55 @@ export function buildSolverIrAndSeamAudit(params: {
     }
   }
 
+  // Compile first-class bag closures (`magnetic_snap` / `turn_lock`) into barycentric solver bindings
+  const closures: SolverClosurePair[] = [];
+  if (ir.closures) {
+    for (const cl of Object.values(ir.closures)) {
+      const pmA = meshByPanel.get(cl.panelA);
+      const pmB = meshByPanel.get(cl.panelB);
+      const pA = ir.panels[cl.panelA];
+      const pB = ir.panels[cl.panelB];
+      if (!pmA || !pmB || !pA || !pB) continue;
+      const locA = locatePointInPanelMesh2D(pmA, cl.localXA, cl.localYA);
+      const locB = locatePointInPanelMesh2D(pmB, cl.localXB, cl.localYB);
+      if (!locA || !locB) continue;
+      const matA = ir.materials[pA.material];
+      const matB = ir.materials[pB.material];
+      const halfSumM = ((matA?.mechanics.thicknessM ?? 0.0013) + (matB?.mechanics.thicknessM ?? 0.0013)) * 0.5;
+      // Add extra layer clearance if panelA is an outer flap backed by an interior facing (`flap_facing`)
+      const hasInnerFacing = Object.values(ir.seams).some((s) => {
+        const sA = ir.paths[s.pathA]?.panel;
+        const sB = ir.paths[s.pathB]?.panel;
+        const other = sA === cl.panelA ? sB : sB === cl.panelA ? sA : null;
+        return Boolean(other && ir.panels[other] && /interior|facing|lining/i.test(ir.panels[other].layer));
+      });
+      const facingExtraM = hasInnerFacing && !/interior|facing|lining/i.test(pA.layer) ? 0.0032 : 0;
+      const restGapM = Number((halfSumM + cl.stackThicknessMm * 0.001 + facingExtraM).toFixed(5));
+      closures.push({
+        closureName: cl.name,
+        kind: cl.kind,
+        panelA: cl.panelA,
+        triA: locA.tri,
+        baryA: [
+          Number(locA.bary[0].toFixed(4)),
+          Number(locA.bary[1].toFixed(4)),
+          Number(locA.bary[2].toFixed(4)),
+        ],
+        panelB: cl.panelB,
+        triB: locB.tri,
+        baryB: [
+          Number(locB.bary[0].toFixed(4)),
+          Number(locB.bary[1].toFixed(4)),
+          Number(locB.bary[2].toFixed(4)),
+        ],
+        restGapM,
+        holdingForceN: cl.holdingForceN,
+        captureRadiusM: Number((cl.captureRadiusMm * 0.001).toFixed(4)),
+        initiallyClosed: cl.initiallyClosed,
+      });
+    }
+  }
+
   const solverIr: SolverIR = {
     schemaVersion: 'lunarstitch.solver-ir/1',
     projectName: ir.project.name,
@@ -510,6 +560,7 @@ export function buildSolverIrAndSeamAudit(params: {
     triangles,
     panels: panelSpecs,
     seamZippers,
+    ...(closures.length > 0 ? { closures } : {}),
     ...(pinnedVertices.length > 0 ? { pinnedVertices } : {}),
     colliders: {
       groundPlaneY: 0,
@@ -517,6 +568,8 @@ export function buildSolverIrAndSeamAudit(params: {
       supportForms: supportForms.map((f) => ({
         name: f.name,
         kind: f.kind,
+        ...(f.dynamics ? { dynamics: f.dynamics } : {}),
+        ...(f.massKg !== undefined ? { massKg: f.massKg } : {}),
         collider: f.collider,
       })),
     },

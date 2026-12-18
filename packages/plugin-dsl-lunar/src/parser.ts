@@ -38,7 +38,7 @@ export interface LunarAst {
 
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_.-]*/;
 const NUMBER = /^(?:\d+\.\d*|\.\d+|\d+)/;
-const UNIT_SUFFIX = /^(?:kg\/m2|g\/m2|gsm|mm|cm|in|m|deg|rad|%)/;
+const UNIT_SUFFIX = /^(?:kg\/m2|g\/m2|gsm|kg|mm|cm|in|deg|rad|m|g|N|%)(?![A-Za-z0-9_])/;
 
 export function tokenizeLunar(source: string): Token[] {
   const tokens: Token[] = [];

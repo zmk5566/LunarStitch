@@ -359,15 +359,17 @@ project "Lunar Mini Satchel 220" {
     label = "Material hook at mini-satchel strap apex";
   }
 
-  // Interior satchel shaping form (toggleable via Studio Form: IN/OUT).
+  // Interior satchel payload / shaping form (Dynamic 6-DOF gravity-coupled by default; switchable in Studio).
   form satchel_insert {
     shape = rounded_box;
-    width = 190mm;
-    height = 126mm;
-    depth = 34mm;
-    radius = 14mm;
-    base_y = 14mm;
-    label = "Satchel Shaping Form";
+    width = 180mm;
+    height = 114mm;
+    depth = 30mm;
+    radius = 6mm;
+    base_y = 11mm;
+    dynamics = dynamic;
+    mass = 450g;
+    label = "Satchel Payload (450g)";
   }
 
   // First-class antique brass strap-anchor rivets centered between the double transverse stitch rows.
@@ -391,5 +393,33 @@ project "Lunar Mini Satchel 220" {
     hole_diameter = 2.5mm;
     finish = antique_brass;
     both_faces = true;
+  }
+
+  // First-class twin antique-brass closures at the authored front/flap registration zones.
+  // Switchable between `turn_lock` and `magnetic_snap` in Studio or DSL; Interactive mode supports drag-to-unlatch & auto-snap.
+  closure clasp_left {
+    kind = turn_lock;
+    panel_a = flap;
+    x_a = flap_width / 2 - closure_half_spacing;
+    y_a = flap_closure_y;
+    panel_b = front;
+    x_b = face_cut_width / 2 - closure_half_spacing;
+    y_b = front_closure_y;
+    diameter = 20mm;
+    holding_force = 14N;
+    finish = antique_brass;
+  }
+
+  closure clasp_right {
+    kind = turn_lock;
+    panel_a = flap;
+    x_a = flap_width / 2 + closure_half_spacing;
+    y_a = flap_closure_y;
+    panel_b = front;
+    x_b = face_cut_width / 2 + closure_half_spacing;
+    y_b = front_closure_y;
+    diameter = 20mm;
+    holding_force = 14N;
+    finish = antique_brass;
   }
 }

@@ -245,6 +245,43 @@ export interface CompiledHardware {
   };
 }
 
+export type ClosureKind = 'magnetic_snap' | 'turn_lock';
+
+export interface CompiledClosure {
+  name: string;
+  kind: ClosureKind;
+  /** Upper / flap-side panel carrying the clasp bezel (turn_lock) or socket (magnetic_snap). */
+  panelA: string;
+  localXA: number;
+  localYA: number;
+  pointA: Point2D;
+  /** Lower / body-side panel carrying the turn-post (turn_lock) or magnetic stud (magnetic_snap). */
+  panelB: string;
+  localXB: number;
+  localYB: number;
+  pointB: Point2D;
+  /** Outer hardware diameter/width in mm (e.g. 14mm magnetic snap, 18mm turn-lock bezel). */
+  diameterMm: number;
+  /** Center punch/keyhole width in mm for 2D fabrication. */
+  holeDiameterMm: number;
+  /** Prong/rivet mounting spacing in mm for 2D fabrication slots. */
+  prongSpacingMm: number;
+  /** Separation force threshold in Newtons to pop open during Interactive dragging. */
+  holdingForceN: number;
+  /** Auto-snap capture distance in mm when brought back close during Interactive dragging. */
+  captureRadiusMm: number;
+  /** Inter-panel hardware stack thickness in mm when closed. */
+  stackThicknessMm: number;
+  /** Orientation angle in radians in the 2D pattern plane. */
+  angleRad: number;
+  /** Named finish (antique_brass, antique_copper, nickel, gunmetal, gold) or #RRGGBB. */
+  finish: string;
+  /** Resolved sRGB hex color string. */
+  colorHex: string;
+  /** Whether the closure starts engaged/closed. */
+  initiallyClosed: boolean;
+}
+
 export interface CompiledOverlay {
   name: string;
   panel: string;
@@ -391,6 +428,15 @@ export interface CompiledBom {
     items: string[];
   }>;
   hardwareTotal: number;
+  closures: Array<{
+    kind: ClosureKind;
+    finish: string;
+    diameterMm: number;
+    holdingForceN: number;
+    count: number;
+    items: string[];
+  }>;
+  closuresTotal: number;
   reinforcements: Array<{
     kind: Exclude<PanelReinforcementKind, 'none'>;
     label: string;
@@ -434,6 +480,7 @@ export interface LunarIr {
   fixtures: Record<string, CompiledFixture>;
   seams: Record<string, CompiledSeam>;
   hardware: Record<string, CompiledHardware>;
+  closures: Record<string, CompiledClosure>;
   layouts: Record<string, CompiledLayout>;
   /** Plugin-owned domain extensions (e.g., leather, apparel, mannequin). */
   extensions: Record<string, Record<string, unknown>>;
@@ -617,11 +664,17 @@ export type SupportFormCollider =
       triangleCount: number;
     };
 
+export type SupportFormDynamicsMode = 'dynamic' | 'static';
+
 export interface CompiledSupportForm {
   name: string;
   label: string;
   kind: 'rounded_box' | 'tapered_box' | 'stl_mesh';
   sourceMode: 'parametric' | 'vfs-stl';
+  /** 'dynamic' = 6-DOF gravity-coupled rigid payload; 'static' = world-fixed shaping last. */
+  dynamics?: SupportFormDynamicsMode;
+  /** Rigid body mass in kg when dynamics === 'dynamic' (default 0.45 kg). */
+  massKg?: number;
   dimensionsMm: {
     width: number;
     height: number;
@@ -697,6 +750,21 @@ export interface SolverPanelSpec {
   hinges: DihedralHinge[];
 }
 
+export interface SolverClosurePair {
+  closureName: string;
+  kind: ClosureKind;
+  panelA: string;
+  triA: number;
+  baryA: [number, number, number];
+  panelB: string;
+  triB: number;
+  baryB: [number, number, number];
+  restGapM: number;
+  holdingForceN: number;
+  captureRadiusM: number;
+  initiallyClosed: boolean;
+}
+
 export interface SolverPinnedGroup {
   fixtureName: string;
   panelName: string;
@@ -727,6 +795,8 @@ export interface SolverIR {
   triangles: number[];
   panels: SolverPanelSpec[];
   seamZippers: SolverSeamZipper[];
+  /** First-class breakable/auto-snapping bag closures (magnetic_snap / turn_lock). */
+  closures?: SolverClosurePair[];
   /** Optional solver-agnostic pinned vertex groups (e.g., bag strap hanging on a hook fixture). */
   pinnedVertices?: SolverPinnedGroup[];
   colliders: {
@@ -735,6 +805,8 @@ export interface SolverIR {
     supportForms: Array<{
       name: string;
       kind: CompiledSupportForm['kind'];
+      dynamics?: SupportFormDynamicsMode;
+      massKg?: number;
       collider: SupportFormCollider;
     }>;
   };

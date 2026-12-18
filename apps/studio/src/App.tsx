@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   resolvePanelAppearance,
+  type ClosureKind,
   type CompileResult,
   type LunarCapabilitiesSnapshot,
 } from '@lunarstitch/core';
@@ -15,7 +16,11 @@ import {
   type MultiViewRenderBundle,
   type SuggestedControlLever,
 } from '@lunarstitch/plugin-dsh';
-import type { BagArrangementPreference, StrapPosture } from '@lunarstitch/plugin-mannequin';
+import type {
+  BagArrangementPreference,
+  StrapPosture,
+  SupportFormMode,
+} from '@lunarstitch/plugin-mannequin';
 import type { MesherConfig } from '@lunarstitch/plugin-mesher';
 import type { PhysicsFrameSnapshot, SolverMode } from '@lunarstitch/plugin-physics';
 import type { VfsStat } from '@lunarstitch/vfs';
@@ -362,6 +367,7 @@ export function App() {
     setProposals([]);
     runtime.mannequin?.clearCustomStlForm();
     runtime.mannequin?.resetStrapPostureAuto();
+    runtime.mannequin?.resetSupportFormModeAuto();
     setExampleId(nextId);
     setSelectedPanel(null);
     setHoveredSurface(null);
@@ -395,7 +401,7 @@ export function App() {
 
   const handlePatchLunarProperties = useCallback(
     async (
-      blockType: 'material' | 'panel',
+      blockType: 'material' | 'panel' | 'closure' | 'form',
       blockName: string,
       patches: Array<{ prop: string; value: string | null }>,
     ) => {
@@ -464,15 +470,62 @@ export function App() {
     [runtime, stopAndResetPhysics],
   );
 
-  const handleToggleSupportForms = useCallback(() => {
-    stopAndResetPhysics();
-    const cur = runtime.mannequin?.isSupportFormsEnabled() ?? true;
-    runtime.mannequin?.setSupportFormsEnabled(!cur);
-    setSceneRev((r) => r + 1);
-    void (async () => {
+  const handleChangeSupportFormMode = useCallback(
+    (mode: SupportFormMode) => {
+      stopAndResetPhysics();
+      runtime.mannequin?.setSupportFormMode(mode);
+      setSceneRev((r) => r + 1);
+      void (async () => {
+        setVfsFiles(await runtime.vfs.walk('/'));
+      })();
+    },
+    [runtime, stopAndResetPhysics],
+  );
+
+  const handleToggleClosures = useCallback(() => {
+    const svc = runtime.physics;
+    if (!svc) return;
+    let snap = svc.getLastSnapshot();
+    if (!snap) {
+      setSolverMode('interactive');
+      svc.setMode('interactive');
+      snap = svc.initializeFromScene({ mode: 'interactive' });
+      if (snap) setPhysicsSnapshot(snap);
+    }
+    const states = snap?.closureStates ?? [];
+    const anyEngaged = states.some((c) => c.engaged);
+    const nextSnap = svc.setAllClosuresEngaged(!anyEngaged);
+    if (nextSnap) setPhysicsSnapshot(nextSnap);
+    if (!simRunning) setSimRunning(true);
+  }, [runtime, simRunning]);
+
+  const handleSwitchAllClosureKind = useCallback(
+    async (nextKind: ClosureKind) => {
+      const curIr = compileResult?.ok ? compileResult.ir : null;
+      if (!curIr) return;
+      const closureNames = Object.keys(curIr.closures ?? {});
+      if (closureNames.length === 0) return;
+      stopAndResetPhysics();
+      await runtime.ready;
+      let nextSource = await runtime.vfs.readText('/src/project.lunar');
+      const nextDia = nextKind === 'turn_lock' ? '20mm' : '14mm';
+      for (const cName of closureNames) {
+        nextSource = patchLunarBlockProperty(nextSource, 'closure', cName, 'kind', nextKind);
+        nextSource = patchLunarBlockProperty(nextSource, 'closure', cName, 'diameter', nextDia);
+      }
+      await runtime.vfs.writeText('/src/project.lunar', nextSource);
+      const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
+      setCompileResult(compiled);
       setVfsFiles(await runtime.vfs.walk('/'));
-    })();
-  }, [runtime, stopAndResetPhysics]);
+      if (await runtime.vfs.exists('/out/project.svg')) {
+        setSvgText(await runtime.vfs.readText('/out/project.svg'));
+      }
+      if (await runtime.vfs.exists(selectedVfsPath)) {
+        setViewerContent(await runtime.vfs.readText(selectedVfsPath));
+      }
+    },
+    [compileResult, runtime, selectedVfsPath, stopAndResetPhysics],
+  );
 
   const handleLoadStlFile = useCallback(
     (file: File) => {
@@ -719,7 +772,13 @@ export function App() {
   const mannequin = runtime.mannequin?.getPrimaryMannequin() ?? null;
   const supportForms = runtime.mannequin?.getActiveSupportForms() ?? [];
   const allSupportForms = runtime.mannequin?.getCompiledSupportForms() ?? [];
-  const supportFormsEnabled = runtime.mannequin?.isSupportFormsEnabled() ?? true;
+  const supportFormMode = runtime.mannequin?.getSupportFormMode() ?? 'off';
+  const compiledClosures = ir ? Object.values(ir.closures ?? {}) : [];
+  const liveClosureStates = physicsSnapshot?.closureStates ?? null;
+  const closuresTotalCount = compiledClosures.length;
+  const closuresEngagedCount = liveClosureStates
+    ? liveClosureStates.filter((c) => c.engaged).length
+    : compiledClosures.filter((c) => c.initiallyClosed).length;
   const arrangementMode = runtime.mannequin?.getArrangementMode() ?? 'flat-sheet';
   const bagArrangement = runtime.mannequin?.getBagArrangement() ?? '3d';
   const hasBagStrap = runtime.mannequin?.hasBagStrap() ?? false;
@@ -991,6 +1050,47 @@ export function App() {
                           </span>
                         </>
                       )}
+                    </div>
+                  </div>
+                )}
+
+                {compiledClosures.length > 0 && (
+                  <div className="plugin-card" style={{ marginTop: 8 }}>
+                    <div className="plugin-card-head">
+                      <strong style={{ fontFamily: 'var(--mono)', fontSize: 11.5 }}>
+                        Bag Closures ({closuresEngagedCount}/{closuresTotalCount})
+                      </strong>
+                      <span className="status-pill ok">
+                        {closuresEngagedCount > 0 ? 'Latched' : 'Open'}
+                      </span>
+                    </div>
+                    <div className="control-row" style={{ marginTop: 8 }}>
+                      <label htmlFor="closure-kind-select">Clasp Hardware</label>
+                      <select
+                        id="closure-kind-select"
+                        value={compiledClosures[0].kind}
+                        onChange={(e) =>
+                          void handleSwitchAllClosureKind(e.target.value as ClosureKind)
+                        }
+                      >
+                        <option value="turn_lock">Turn-Lock (Visible Brass · 20mm)</option>
+                        <option value="magnetic_snap">Magnetic Snap (Hidden Brass · 14mm)</option>
+                      </select>
+                    </div>
+                    <div className="kv-grid" style={{ marginTop: 6 }}>
+                      {compiledClosures.map((cl) => {
+                        const live = liveClosureStates?.find((s) => s.name === cl.name);
+                        const engaged = live ? live.engaged : cl.initiallyClosed;
+                        return (
+                          <div key={cl.name} style={{ display: 'contents' }}>
+                            <span>{cl.name}</span>
+                            <span>
+                              {engaged ? 'Closed' : 'Open'}
+                              {live ? ` · ${live.gapMm.toFixed(1)}mm` : ''} · {cl.holdingForceN}N
+                            </span>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -1740,7 +1840,10 @@ export function App() {
             mannequin={mannequin}
             supportForms={supportForms}
             hasAnySupportForms={allSupportForms.length > 0}
-            supportFormsEnabled={supportFormsEnabled}
+            supportFormMode={supportFormMode}
+            hasClosures={closuresTotalCount > 0}
+            closuresEngagedCount={closuresEngagedCount}
+            closuresTotalCount={closuresTotalCount}
             arrangementMode={arrangementMode}
             bagArrangement={bagArrangement}
             hasBagStrap={hasBagStrap}
@@ -1767,7 +1870,8 @@ export function App() {
             onUpdateMesherConfig={handleUpdateMesherConfig}
             onChangeBagArrangement={handleChangeBagArrangement}
             onChangeStrapPosture={handleChangeStrapPosture}
-            onToggleSupportForms={handleToggleSupportForms}
+            onChangeSupportFormMode={handleChangeSupportFormMode}
+            onToggleClosures={handleToggleClosures}
             onLoadStlFile={handleLoadStlFile}
             onChangeSolverMode={handleChangeSolverMode}
             onToggleSimRunning={handleToggleSimRunning}

@@ -1,4 +1,8 @@
-import type { CompiledSupportForm, SupportFormMesh } from '@lunarstitch/core';
+import type {
+  CompiledSupportForm,
+  SupportFormDynamicsMode,
+  SupportFormMesh,
+} from '@lunarstitch/core';
 
 /**
  * Generates a smooth, beveled rounded-box support form mesh & exact analytical SDF
@@ -13,6 +17,8 @@ export function generateRoundedBoxForm(options: {
   radiusMm?: number;
   baseY?: number; // bottom Y in meters (default 0.012m inside seam margin)
   centerZ?: number; // center Z offset in meters (default 0)
+  dynamics?: SupportFormDynamicsMode;
+  massKg?: number;
 }): CompiledSupportForm {
   const wM = options.widthMm * 0.001;
   const hM = options.heightMm * 0.001;
@@ -28,6 +34,8 @@ export function generateRoundedBoxForm(options: {
     label: options.label ?? `${options.name} (${Math.round(options.widthMm)}×${Math.round(options.heightMm)}×${Math.round(options.depthMm)}mm)`,
     kind: 'rounded_box',
     sourceMode: 'parametric',
+    ...(options.dynamics ? { dynamics: options.dynamics } : {}),
+    ...(options.massKg !== undefined ? { massKg: options.massKg } : {}),
     dimensionsMm: {
       width: options.widthMm,
       height: options.heightMm,
@@ -61,6 +69,8 @@ export function generateTaperedBoxForm(options: {
   radiusMm?: number;
   baseY?: number;
   centerZ?: number;
+  dynamics?: SupportFormDynamicsMode;
+  massKg?: number;
 }): CompiledSupportForm {
   const wM = options.widthMm * 0.001;
   const hM = options.heightMm * 0.001;
@@ -78,6 +88,8 @@ export function generateTaperedBoxForm(options: {
     label: options.label ?? `${options.name} (tapered form)`,
     kind: 'tapered_box',
     sourceMode: 'parametric',
+    ...(options.dynamics ? { dynamics: options.dynamics } : {}),
+    ...(options.massKg !== undefined ? { massKg: options.massKg } : {}),
     dimensionsMm: {
       width: options.widthMm,
       height: options.heightMm,
@@ -112,6 +124,8 @@ export function parseStlForm(
     label?: string;
     baseY?: number;
     scaleOverride?: number;
+    dynamics?: SupportFormDynamicsMode;
+    massKg?: number;
   },
 ): CompiledSupportForm {
   const rawPositions = isAsciiStl(bytes) ? parseAsciiStl(bytes) : parseBinaryStl(bytes);
@@ -190,6 +204,8 @@ export function parseStlForm(
     label: options.label ?? `${options.name} (STL · ${Math.round(widthM * 1000)}×${Math.round(heightM * 1000)}×${Math.round(depthM * 1000)}mm)`,
     kind: 'stl_mesh',
     sourceMode: 'vfs-stl',
+    ...(options.dynamics ? { dynamics: options.dynamics } : {}),
+    ...(options.massKg !== undefined ? { massKg: options.massKg } : {}),
     dimensionsMm: {
       width: Number((widthM * 1000).toFixed(1)),
       height: Number((heightM * 1000).toFixed(1)),
@@ -205,6 +221,57 @@ export function parseStlForm(
         max: { x: widthM / 2, y: baseY + heightM, z: depthM / 2 },
       },
     },
+  };
+}
+
+/**
+ * Returns a copy of `form` translated along +Y by `dyM` (meters) and/or with overridden dynamics mode.
+ */
+export function transformSupportForm(
+  form: CompiledSupportForm,
+  options: { dyM?: number; dynamicsOverride?: SupportFormDynamicsMode },
+): CompiledSupportForm {
+  const dy = options.dyM ?? 0;
+  const dynamics = options.dynamicsOverride ?? form.dynamics;
+  if (Math.abs(dy) < 1e-9 && dynamics === form.dynamics) return form;
+
+  const positions =
+    Math.abs(dy) < 1e-9
+      ? form.mesh.positions
+      : form.mesh.positions.map((v, i) => (i % 3 === 1 ? v + dy : v));
+
+  const shiftBounds = (b: CompiledSupportForm['collider']['bounds']) => ({
+    min: { x: b.min.x, y: b.min.y + dy, z: b.min.z },
+    max: { x: b.max.x, y: b.max.y + dy, z: b.max.z },
+  });
+
+  const c = form.collider;
+  const nextCollider =
+    c.kind === 'rounded-box-sdf'
+      ? {
+          ...c,
+          center: [c.center[0], c.center[1] + dy, c.center[2]] as [number, number, number],
+          bounds: shiftBounds(c.bounds),
+        }
+      : c.kind === 'tapered-box-sdf'
+        ? {
+            ...c,
+            center: [c.center[0], c.center[1] + dy, c.center[2]] as [number, number, number],
+            bounds: shiftBounds(c.bounds),
+          }
+        : {
+            ...c,
+            bounds: shiftBounds(c.bounds),
+          };
+
+  return {
+    ...form,
+    ...(dynamics ? { dynamics } : {}),
+    mesh: {
+      ...form.mesh,
+      positions,
+    },
+    collider: nextCollider,
   };
 }
 

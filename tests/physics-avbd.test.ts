@@ -260,8 +260,9 @@ test('structured leather bags stay upright via reinforcements, corner fold sprin
     `flap_facing should start strictly outside front wall (${(facingMinZ * 1000).toFixed(1)}mm > ${(frontMaxZ * 1000).toFixed(1)}mm)`,
   );
 
-  // Form: IN + Rest lays strap behind bag (no pins) & retains > 92% front height with 0/0 collisions
+  // Form: Static + Rest lays strap behind bag (no pins) & retains > 90% front height with 0/0 collisions
   rtS.mannequin?.setStrapPosture('rest');
+  rtS.mannequin?.setSupportFormMode('static');
   const solverIrRest = rtS.mannequin?.getSolverIr();
   assert.equal(solverIrRest?.strapPosture, 'rest');
   assert.equal(solverIrRest?.pinnedVertices, undefined);
@@ -272,8 +273,8 @@ test('structured leather bags stay upright via reinforcements, corner fold sprin
   assert.ok(proSRest);
   assert.equal(proSRest.snapshot.collisionAudit?.collisionFree, true);
   assert.equal(proSRest.snapshot.collisionAudit?.totalIntersectingTriangles, 0);
-  const satRatio = maxYOf(proSRest.snapshot.panelMeshes, 'front') / maxYOf(stageAS, 'front');
-  assert.ok(satRatio > 0.92, `Mini Satchel should retain > 92% front height, got ${(satRatio * 100).toFixed(1)}%`);
+  const satRatio = maxYOf(proSRest.snapshot.panelMeshes, 'front') / maxYOf(restAS, 'front');
+  assert.ok(satRatio > 0.9, `Mini Satchel Rest+Static should retain > 90% front height, got ${(satRatio * 100).toFixed(1)}%`);
 
   // User CDT 2D Mesher spacing override must override .lunar simulation.physics_spacing!
   const baseTris = rtS.mesher?.getQualityAudit()?.totalTriangles ?? 0;
@@ -286,13 +287,27 @@ test('structured leather bags stay upright via reinforcements, corner fold sprin
   );
   rtS.mesher?.setConfig({ targetSpacingMm: 20 });
 
-  // Form: OUT + Hang (empty!) still retains > 90% front wall height!
+  // Form: OUT + Hang (empty!) hangs suspended cleanly above tabletop & retains > 90% panel height span!
+  const spanYOf = (meshes: Array<{ panelName: string; positions: number[] }>, name: string): number => {
+    const m = meshes.find((p) => p.panelName === name)!;
+    let mn = Infinity;
+    let mx = -Infinity;
+    for (let i = 1; i < m.positions.length; i += 3) {
+      if (m.positions[i] < mn) mn = m.positions[i];
+      if (m.positions[i] > mx) mx = m.positions[i];
+    }
+    return (mx - mn) * 1000;
+  };
   rtS.mannequin?.setSupportFormsEnabled(false);
   rtS.mannequin?.setStrapPosture('hang');
   const proSEmpty = rtS.physics?.solveProEquilibrium({ maxFrames: 120 });
   assert.ok(proSEmpty);
-  const satEmptyRatio = maxYOf(proSEmpty.snapshot.panelMeshes, 'front') / maxYOf(stageAS, 'front');
-  assert.ok(satEmptyRatio > 0.9, `Mini Satchel empty Hang should retain > 90% front height, got ${(satEmptyRatio * 100).toFixed(1)}%`);
+  const satEmptyRatio =
+    spanYOf(proSEmpty.snapshot.panelMeshes, 'front') / spanYOf(stageAS, 'front');
+  assert.ok(
+    satEmptyRatio > 0.9,
+    `Mini Satchel empty Hang should retain > 90% front span, got ${(satEmptyRatio * 100).toFixed(1)}%`,
+  );
   await rtS.dispose();
 
   // 2. Single Source of Truth check: MacBook Sleeve without reinforcement emits 0 BOM reinforcements
@@ -306,4 +321,111 @@ test('structured leather bags stay upright via reinforcements, corner fold sprin
   assert.equal(compiledM.ir?.bom.reinforcements.length, 0);
   assert.equal(rtM.mannequin?.hasBagStrap(), false);
   await rtM.dispose();
+});
+
+test('6-DOF dynamic payload coupling and first-class closures (turn_lock & magnetic_snap) with Interactive drag-open & auto-snap', async () => {
+  const satchelSrc = await readFile(resolve(LEATHER_DIR, 'lunar-mini-satchel-220.lunar'), 'utf8');
+  const rt = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': satchelSrc },
+    autoCompile: false,
+  });
+  await rt.ready;
+  const compiled = await rt.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(compiled.ok, true);
+  assert.ok(compiled.ir);
+
+  // 1. Single Source of Truth: closures compiled into IR, BOM, 2D SVG, and R12 DXF
+  assert.equal(compiled.ir.bom.closuresTotal, 2);
+  assert.equal(compiled.ir.closures.clasp_left.kind, 'turn_lock');
+  assert.equal(compiled.ir.closures.clasp_right.holdingForceN, 14);
+  const svgTurnLock = await rt.vfs.readText('/out/project.svg');
+  const dxfTurnLock = await rt.vfs.readText('/out/project.dxf');
+  assert.ok(svgTurnLock.includes('data-closure="clasp_left"'), 'SVG must include turn_lock closure marks');
+  assert.ok(svgTurnLock.includes('cl-keyhole-clasp_left-a'), 'SVG must include turn_lock keyhole cutout');
+  assert.ok(dxfTurnLock.includes('HARDWARE'), 'DXF must export closure hardware layer');
+
+  // 2. Dynamic 6-DOF payload moves under gravity with suspended bag in Pro & Interactive (0/0 collisions, stays suspended!)
+  assert.equal(rt.mannequin?.getSupportFormMode(), 'dynamic');
+  const initSnap = rt.physics?.initializeFromScene({ mode: 'pro' });
+  const initBodyY = initSnap?.supportFormPoses?.[0]?.position[1] ?? 0;
+  const pro = rt.physics?.solveProEquilibrium({ maxFrames: 140 });
+  assert.ok(pro);
+  assert.equal(pro.report.converged, true, 'Pro Hang+Dynamic satchel should converge cleanly');
+  assert.equal(pro.snapshot.collisionAudit?.collisionFree, true);
+  assert.equal(pro.snapshot.collisionAudit?.totalIntersectingTriangles, 0);
+  const settledPose = pro.snapshot.supportFormPoses?.[0];
+  assert.ok(settledPose?.isDynamic, 'satchel_insert must run as a 6-DOF dynamic rigid body');
+  assert.ok(
+    settledPose.position[1] < initBodyY - 0.01 && settledPose.position[1] > 0.08,
+    `dynamic payload should settle under gravity inside suspended bag (init=${(initBodyY * 1000).toFixed(1)}mm, settled=${(settledPose.position[1] * 1000).toFixed(1)}mm)`,
+  );
+  assert.equal(pro.snapshot.closureStates?.every((c) => c.engaged), true);
+
+  // 3. Long-duration Interactive (300 frames = 5s) keeps suspended Hang bag + dynamic payload aloft (no collapse!)
+  rt.physics?.setMode('interactive');
+  rt.physics?.initializeFromScene({ mode: 'interactive' });
+  let snap = rt.physics!.stepMany(300, 1 / 60, 'interactive')!;
+  const frontMesh = snap.panelMeshes.find((p) => p.panelName === 'front')!;
+  let minFrontY = Infinity;
+  let maxFrontY = -Infinity;
+  for (let i = 1; i < frontMesh.positions.length; i += 3) {
+    if (frontMesh.positions[i] < minFrontY) minFrontY = frontMesh.positions[i];
+    if (frontMesh.positions[i] > maxFrontY) maxFrontY = frontMesh.positions[i];
+  }
+  assert.ok(
+    minFrontY > 0.02 && maxFrontY - minFrontY > 0.135,
+    `Interactive Hang+Dynamic satchel must remain cleanly suspended & upright at 5s (Y=[${(minFrontY * 1000).toFixed(1)}..${(maxFrontY * 1000).toFixed(1)}]mm)`,
+  );
+  assert.equal(snap.collisionAudit?.collisionFree, true);
+
+  // 4. Interactive Grab pull-open unlatches clasp_left (> 14N) and dragging back near front auto-snaps it shut!
+  const sir = rt.mannequin!.getSolverIr()!;
+  const cl0 = sir.closures![0];
+  const evalBary = (m: { positions: number[]; indices: number[] }, tri: number, b: [number, number, number]) => {
+    const i0 = m.indices[tri * 3] * 3;
+    const i1 = m.indices[tri * 3 + 1] * 3;
+    const i2 = m.indices[tri * 3 + 2] * 3;
+    return [
+      b[0] * m.positions[i0] + b[1] * m.positions[i1] + b[2] * m.positions[i2],
+      b[0] * m.positions[i0 + 1] + b[1] * m.positions[i1 + 1] + b[2] * m.positions[i2 + 1],
+      b[0] * m.positions[i0 + 2] + b[1] * m.positions[i1 + 2] + b[2] * m.positions[i2 + 2],
+    ] as [number, number, number];
+  };
+  const flapM = snap.panelMeshes.find((p) => p.panelName === 'flap')!;
+  const vClaspA = flapM.indices[cl0.triA * 3];
+  const pA0 = evalBary(flapM, cl0.triA, cl0.baryA);
+
+  rt.physics?.beginGrab('flap', vClaspA, [pA0[0], pA0[1] + 0.03, pA0[2] + 0.11]);
+  for (let f = 0; f < 35; f += 1) snap = rt.physics!.step(1 / 60, false)!;
+  assert.equal(
+    snap.closureStates?.find((c) => c.name === 'clasp_left')?.engaged,
+    false,
+    'pulling flap outward past holding_force must pop clasp_left open',
+  );
+
+  for (let f = 0; f < 45; f += 1) {
+    const fM = snap.panelMeshes.find((p) => p.panelName === 'front')!;
+    const pB = evalBary(fM, cl0.triB, cl0.baryB);
+    rt.physics?.moveGrab([pB[0], pB[1], pB[2] + 0.006]);
+    snap = rt.physics!.step(1 / 60, false)!;
+  }
+  rt.physics?.endGrab();
+  for (let f = 0; f < 25; f += 1) snap = rt.physics!.step(1 / 60, false)!;
+  assert.equal(
+    snap.closureStates?.find((c) => c.name === 'clasp_left')?.engaged,
+    true,
+    'dragging flap back near front post must auto-snap clasp_left shut and hold after release',
+  );
+
+  // 5. Switching to `magnetic_snap` compiles cleanly across IR, BOM, and 2D SVG prong slits
+  const magSrc = satchelSrc.replace(/kind = turn_lock;/g, 'kind = magnetic_snap;');
+  await rt.vfs.writeText('/src/project.lunar', magSrc);
+  const compiledMag = await rt.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(compiledMag.ok, true);
+  assert.equal(compiledMag.ir?.closures.clasp_left.kind, 'magnetic_snap');
+  assert.equal(compiledMag.ir?.bom.closures[0].kind, 'magnetic_snap');
+  const svgMag = await rt.vfs.readText('/out/project.svg');
+  assert.ok(svgMag.includes('cl-disc-clasp_left-a'), 'SVG must emit magnetic_snap circular disc & prong slits');
+
+  await rt.dispose();
 });

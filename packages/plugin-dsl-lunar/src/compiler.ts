@@ -8,11 +8,14 @@ import {
   pointInPolygonOrBoundary,
   polygonArea,
   polylineMetrics,
+  positiveForceN,
   positiveLengthMm,
   scalarValue,
+  type ClosureKind,
   type CompiledAnchor,
   type CompiledAssembly,
   type CompiledBom,
+  type CompiledClosure,
   type CompiledFixture,
   type CompiledGather,
   type CompiledHardware,
@@ -48,6 +51,7 @@ const CORE_BLOCK_TYPES = new Set([
   'path',
   'anchor',
   'hardware',
+  'closure',
   'overlay',
   'assembly',
   'gather',
@@ -484,6 +488,118 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     };
   }
 
+  // First-class Paired Bag Closures (`magnetic_snap`, `turn_lock`)
+  // Strictly authored in `.lunar` -> single source of truth across 2D SVG/DXF, BOM, 3D clasps, and AVBD physics!
+  const closures: Record<string, CompiledClosure> = {};
+  for (const block of grouped.get('closure') ?? []) {
+    const props = block.properties;
+    const kind = oneOf(
+      String(props.kind ?? 'magnetic_snap'),
+      ['magnetic_snap', 'turn_lock'] as const,
+      `closure ${block.name}.kind`,
+    ) as ClosureKind;
+
+    const panelAName = nonEmptyText(props.panel_a, `closure ${block.name}.panel_a`);
+    const panelBName = nonEmptyText(props.panel_b, `closure ${block.name}.panel_b`);
+    const panelA = panels[panelAName];
+    const panelB = panels[panelBName];
+    if (!panelA) throw new Error(`closure ${block.name}.panel_a references unknown '${panelAName}'`);
+    if (!panelB) throw new Error(`closure ${block.name}.panel_b references unknown '${panelBName}'`);
+    if (panelA.name === panelB.name) {
+      throw new Error(`closure '${block.name}' must connect two distinct panels`);
+    }
+
+    const lxA = lengthMm(props.x_a, `closure ${block.name}.x_a`);
+    const lyA = lengthMm(props.y_a, `closure ${block.name}.y_a`);
+    const lxB = lengthMm(props.x_b, `closure ${block.name}.x_b`);
+    const lyB = lengthMm(props.y_b, `closure ${block.name}.y_b`);
+    const pointA = { x: panelA.x + lxA, y: panelA.y + lyA };
+    const pointB = { x: panelB.x + lxB, y: panelB.y + lyB };
+
+    if (!pointInPolygonOrBoundary(pointA, panelA.outline)) {
+      throw new Error(
+        `closure '${block.name}' side A (${lxA.toFixed(1)}, ${lyA.toFixed(1)})mm lies outside panel '${panelA.name}'`,
+      );
+    }
+    if (!pointInPolygonOrBoundary(pointB, panelB.outline)) {
+      throw new Error(
+        `closure '${block.name}' side B (${lxB.toFixed(1)}, ${lyB.toFixed(1)})mm lies outside panel '${panelB.name}'`,
+      );
+    }
+
+    const diameterMm =
+      props.diameter !== undefined
+        ? positiveLengthMm(props.diameter, `closure ${block.name}.diameter`)
+        : kind === 'turn_lock'
+          ? 20
+          : 14;
+    const holeDiameterMm =
+      props.hole_diameter !== undefined
+        ? nonNegativeLengthMm(props.hole_diameter, `closure ${block.name}.hole_diameter`)
+        : kind === 'turn_lock'
+          ? 8
+          : 3.5;
+    const prongSpacingMm =
+      props.prong_spacing !== undefined
+        ? positiveLengthMm(props.prong_spacing, `closure ${block.name}.prong_spacing`)
+        : kind === 'turn_lock'
+          ? Math.max(10, diameterMm * 0.68)
+          : Math.max(7, diameterMm * 0.56);
+    const holdingForceN =
+      props.holding_force !== undefined
+        ? positiveForceN(props.holding_force, `closure ${block.name}.holding_force`)
+        : kind === 'turn_lock'
+          ? 16
+          : 12;
+    const captureRadiusMm =
+      props.capture_radius !== undefined
+        ? positiveLengthMm(props.capture_radius, `closure ${block.name}.capture_radius`)
+        : kind === 'turn_lock'
+          ? 24
+          : 28;
+    const stackThicknessMm =
+      props.stack_thickness !== undefined
+        ? nonNegativeLengthMm(props.stack_thickness, `closure ${block.name}.stack_thickness`)
+        : kind === 'turn_lock'
+          ? 3.2
+          : 2.6;
+    const angleRad =
+      props.angle !== undefined
+        ? expectDimension(props.angle, 'angle', `closure ${block.name}.angle`)
+        : 0;
+    const finishRaw = String(props.finish ?? 'antique_brass');
+    const colorHex = /^#[0-9a-fA-F]{6}$/.test(finishRaw)
+      ? finishRaw.toUpperCase()
+      : (HARDWARE_FINISH_HEX[finishRaw.toLowerCase()] ?? '#DCB360');
+    const initiallyClosed =
+      props.closed !== undefined
+        ? booleanValue(props.closed, `closure ${block.name}.closed`)
+        : true;
+
+    closures[block.name] = {
+      name: block.name,
+      kind,
+      panelA: panelA.name,
+      localXA: Number(lxA.toFixed(3)),
+      localYA: Number(lyA.toFixed(3)),
+      pointA: { x: Number(pointA.x.toFixed(3)), y: Number(pointA.y.toFixed(3)) },
+      panelB: panelB.name,
+      localXB: Number(lxB.toFixed(3)),
+      localYB: Number(lyB.toFixed(3)),
+      pointB: { x: Number(pointB.x.toFixed(3)), y: Number(pointB.y.toFixed(3)) },
+      diameterMm,
+      holeDiameterMm,
+      prongSpacingMm: Number(prongSpacingMm.toFixed(2)),
+      holdingForceN,
+      captureRadiusMm,
+      stackThicknessMm,
+      angleRad,
+      finish: finishRaw,
+      colorHex,
+      initiallyClosed,
+    };
+  }
+
   // Overlays
   const overlays: Record<string, CompiledOverlay> = {};
   for (const block of grouped.get('overlay') ?? []) {
@@ -718,7 +834,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     };
   }
 
-  const bom = buildBom(parts, panels, materials, seams, hardware, layouts);
+  const bom = buildBom(parts, panels, materials, seams, hardware, closures, layouts);
   for (const warning of bom.warnings) {
     diagnostics.push({ severity: 'warning', message: warning });
   }
@@ -746,6 +862,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     fixtures,
     seams,
     hardware,
+    closures,
     layouts,
     extensions,
     bom,
@@ -1109,6 +1226,7 @@ function buildBom(
   materials: Record<string, ResolvedMaterial>,
   seams: Record<string, CompiledSeam>,
   hardware: Record<string, CompiledHardware>,
+  closures: Record<string, CompiledClosure>,
   layouts: Record<string, CompiledLayout>,
 ): CompiledBom {
   const panelItems = Object.values(panels).map((panel) => ({
@@ -1212,6 +1330,36 @@ function buildBom(
   }
   const hardwareBom = [...hardwareGroupMap.values()];
 
+  const closureGroupMap = new Map<
+    string,
+    {
+      kind: ClosureKind;
+      finish: string;
+      diameterMm: number;
+      holdingForceN: number;
+      count: number;
+      items: string[];
+    }
+  >();
+  for (const cl of Object.values(closures)) {
+    const key = `${cl.kind}:${cl.finish}:${cl.diameterMm}:${cl.holdingForceN}`;
+    const cur = closureGroupMap.get(key);
+    if (cur) {
+      cur.count += 1;
+      cur.items.push(cl.name);
+    } else {
+      closureGroupMap.set(key, {
+        kind: cl.kind,
+        finish: cl.finish,
+        diameterMm: cl.diameterMm,
+        holdingForceN: cl.holdingForceN,
+        count: 1,
+        items: [cl.name],
+      });
+    }
+  }
+  const closuresBom = [...closureGroupMap.values()];
+
   const reinforcementGroupMap = new Map<
     string,
     {
@@ -1254,6 +1402,8 @@ function buildBom(
     holesTotal: threadItems.reduce((sum, item) => sum + item.holesTotal, 0),
     hardware: hardwareBom,
     hardwareTotal: Object.keys(hardware).length,
+    closures: closuresBom,
+    closuresTotal: Object.keys(closures).length,
     reinforcements: reinforcementsBom,
     reinforcementAreaMm2,
     warnings,

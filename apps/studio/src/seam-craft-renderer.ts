@@ -99,12 +99,33 @@ export interface SeamBridgeSpec {
   isLeather: boolean;
 }
 
+export interface BoundClosureVisual {
+  name: string;
+  kind: 'magnetic_snap' | 'turn_lock';
+  panelA: string;
+  pointA: BoundSurfacePoint;
+  tangentA: BoundSurfacePoint;
+  panelB: string;
+  pointB: BoundSurfacePoint;
+  tangentB: BoundSurfacePoint;
+  radiusM: number;
+  normalOffsetAM: number;
+  normalOffsetBM: number;
+  /** Outward sign (+1 or -1) aligning side A's base normal toward the exterior (+Z away from B). */
+  signA: number;
+  /** Outward sign (+1 or -1) aligning side B's base normal toward A. */
+  signB: number;
+  colorHex: number;
+  initiallyClosed: boolean;
+}
+
 export interface CompiledCraftVisuals {
   stitches: BoundStitchInstance[];
   punches: BoundPunchInstance[];
   hardware: BoundHardwareInstance[];
   tackButtons: BoundHardwareInstance[];
   grommets: BoundHardwareInstance[];
+  closures: BoundClosureVisual[];
   /** Total GPU instances needed for stitches (counting bothFaces as 2). */
   totalStitchInstances: number;
   totalPunchInstances: number;
@@ -637,6 +658,7 @@ export function compileCraftVisuals(
   const hardware: BoundHardwareInstance[] = [];
   const tackButtons: BoundHardwareInstance[] = [];
   const grommets: BoundHardwareInstance[] = [];
+  const closures: BoundClosureVisual[] = [];
   const creasesByPanel = new Map<string, PanelSeamCreaseProfile>();
   const leatherRims: LeatherEdgeRimSpec[] = [];
   const seamBridges: SeamBridgeSpec[] = [];
@@ -648,6 +670,7 @@ export function compileCraftVisuals(
       hardware,
       tackButtons,
       grommets,
+      closures,
       totalStitchInstances: 0,
       totalPunchInstances: 0,
       totalHardwareInstances: 0,
@@ -960,6 +983,83 @@ export function compileCraftVisuals(
         else hardware.push(inst);
       }
     }
+
+    // 1c. First-class paired bag closures (`turn_lock` / `magnetic_snap`) bound to BOTH panels
+    for (const cl of Object.values(ir.closures ?? {})) {
+      const pmA = meshByPanel.get(cl.panelA);
+      const pmB = meshByPanel.get(cl.panelB);
+      const panelA = ir.panels[cl.panelA];
+      const panelB = ir.panels[cl.panelB];
+      if (!pmA || !pmB || !panelA || !panelB) continue;
+
+      const ptA = bindPoint2DToMesh(pmA, cl.localXA, cl.localYA);
+      const ptB = bindPoint2DToMesh(pmB, cl.localXB, cl.localYB);
+      if (!ptA || !ptB) continue;
+
+      const ca = Math.cos(cl.angleRad);
+      const sa = Math.sin(cl.angleRad);
+      const tanA =
+        bindPoint2DToMesh(pmA, cl.localXA + ca * 4.0, cl.localYA + sa * 4.0) ??
+        bindPoint2DToMesh(pmA, cl.localXA - ca * 4.0, cl.localYA - sa * 4.0) ??
+        ptA;
+      const tanB =
+        bindPoint2DToMesh(pmB, cl.localXB + ca * 4.0, cl.localYB + sa * 4.0) ??
+        bindPoint2DToMesh(pmB, cl.localXB - ca * 4.0, cl.localYB - sa * 4.0) ??
+        ptB;
+
+      // Determine Stage-A outward normal orientation so B's outward face points toward A,
+      // and A's outward face points away from B (exterior of flap!)
+      const evalStageAPt = (pm: PanelMesh3D, bp: BoundSurfacePoint): THREE.Vector3 =>
+        new THREE.Vector3(
+          bp.b0 * pm.positions[bp.triV0 * 3] +
+            bp.b1 * pm.positions[bp.triV1 * 3] +
+            bp.b2 * pm.positions[bp.triV2 * 3],
+          bp.b0 * pm.positions[bp.triV0 * 3 + 1] +
+            bp.b1 * pm.positions[bp.triV1 * 3 + 1] +
+            bp.b2 * pm.positions[bp.triV2 * 3 + 1],
+          bp.b0 * pm.positions[bp.triV0 * 3 + 2] +
+            bp.b1 * pm.positions[bp.triV1 * 3 + 2] +
+            bp.b2 * pm.positions[bp.triV2 * 3 + 2],
+        );
+      const evalStageANorm = (pm: PanelMesh3D, bp: BoundSurfacePoint): THREE.Vector3 => {
+        const i0 = bp.triV0 * 3, i1 = bp.triV1 * 3, i2 = bp.triV2 * 3;
+        const a = new THREE.Vector3(pm.positions[i0], pm.positions[i0 + 1], pm.positions[i0 + 2]);
+        const b = new THREE.Vector3(pm.positions[i1], pm.positions[i1 + 1], pm.positions[i1 + 2]);
+        const c = new THREE.Vector3(pm.positions[i2], pm.positions[i2 + 1], pm.positions[i2 + 2]);
+        return b.sub(a).cross(c.sub(a)).normalize();
+      };
+      const wA = evalStageAPt(pmA, ptA);
+      const wB = evalStageAPt(pmB, ptB);
+      const nA = evalStageANorm(pmA, ptA);
+      const nB = evalStageANorm(pmB, ptB);
+      const bToA = wA.clone().sub(wB);
+      const signB = nB.dot(bToA) >= 0 ? 1 : -1;
+      const signA = nA.dot(bToA) >= 0 ? 1 : -1;
+
+      const matA = ir.materials[panelA.material];
+      const matB = ir.materials[panelB.material];
+      const halfA = Math.max(0.0006, ((matA?.thickness ?? 1.3) * 0.5) * 0.001);
+      const halfB = Math.max(0.0006, ((matB?.thickness ?? 1.3) * 0.5) * 0.001);
+      const colorNum = Number.parseInt(cl.colorHex.replace('#', ''), 16) || 0xdcb360;
+
+      closures.push({
+        name: cl.name,
+        kind: cl.kind,
+        panelA: cl.panelA,
+        pointA: ptA,
+        tangentA: tanA,
+        panelB: cl.panelB,
+        pointB: ptB,
+        tangentB: tanB,
+        radiusM: Math.max(0.005, cl.diameterMm * 0.5 * 0.001),
+        normalOffsetAM: halfA + 0.00025,
+        normalOffsetBM: halfB + 0.00025,
+        signA,
+        signB,
+        colorHex: colorNum,
+        initiallyClosed: cl.initiallyClosed,
+      });
+    }
   }
 
   // 2. Compile delicate tailored dart stitching along every cut-open & zipped dart slit
@@ -1093,6 +1193,7 @@ export function compileCraftVisuals(
     hardware,
     tackButtons,
     grommets,
+    closures,
     totalStitchInstances,
     totalPunchInstances,
     totalHardwareInstances,
@@ -1715,6 +1816,255 @@ export function createGrommetGeometry(): THREE.BufferGeometry {
   geo.translate(0, 0.24, 0);
   geo.scale(1, 1.6, 1);
   return geo;
+}
+
+/**
+ * L4 Authentic Satchel Turn-Lock Escutcheon Bezel (旋锁盖板):
+ * Beveled rounded-stadium antique-brass frame with true hollow keyhole cutout in the center!
+ * Normalized: half-width = 1.0 along X, half-height = 0.68 along Z, sits on Y = 0..0.28 along +Y.
+ */
+export function createTurnLockBezelGeometry(): THREE.BufferGeometry {
+  const roundedRectShape = (rx: number, ry: number, cr: number): THREE.Shape => {
+    const s = new THREE.Shape();
+    const r = Math.min(cr, rx * 0.95, ry * 0.95);
+    s.moveTo(-rx + r, -ry);
+    s.lineTo(rx - r, -ry);
+    s.quadraticCurveTo(rx, -ry, rx, -ry + r);
+    s.lineTo(rx, ry - r);
+    s.quadraticCurveTo(rx, ry, rx - r, ry);
+    s.lineTo(-rx + r, ry);
+    s.quadraticCurveTo(-rx, ry, -rx, ry - r);
+    s.lineTo(-rx, -ry + r);
+    s.quadraticCurveTo(-rx, -ry, -rx + r, -ry);
+    return s;
+  };
+  const outer = roundedRectShape(1.0, 0.68, 0.36);
+  const hole = new THREE.Path();
+  const hx = 0.44;
+  const hy = 0.26;
+  const hr = 0.16;
+  hole.moveTo(-hx + hr, -hy);
+  hole.lineTo(hx - hr, -hy);
+  hole.quadraticCurveTo(hx, -hy, hx, -hy + hr);
+  hole.lineTo(hx, hy - hr);
+  hole.quadraticCurveTo(hx, hy, hx - hr, hy);
+  hole.lineTo(-hx + hr, hy);
+  hole.quadraticCurveTo(-hx, hy, -hx, hy - hr);
+  hole.lineTo(-hx, -hy + hr);
+  hole.quadraticCurveTo(-hx, -hy, -hx + hr, -hy);
+  outer.holes.push(hole);
+
+  const geo = new THREE.ExtrudeGeometry(outer, {
+    depth: 0.18,
+    bevelEnabled: true,
+    bevelThickness: 0.06,
+    bevelSize: 0.05,
+    bevelSegments: 3,
+    curveSegments: 16,
+  });
+  // ExtrudeGeometry extrudes along +Z; rotate so base sits on XZ plane and extrudes along +Y!
+  geo.rotateX(-Math.PI / 2);
+  geo.translate(0, 0.06, 0);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * L4 Turn-Lock Rotating Thumb-Turn Latch Bar (旋锁锁舌):
+ * Crisp oblong thumb-turn bar protruding along +Y with rounded ends; rotates 90 deg between
+ * Locked (crossed over bezel) and Open (aligned with keyhole slot)!
+ */
+export function createTurnLockLatchGeometry(): THREE.BufferGeometry {
+  const s = new THREE.Shape();
+  const rx = 0.56;
+  const ry = 0.16;
+  const r = 0.14;
+  s.moveTo(-rx + r, -ry);
+  s.lineTo(rx - r, -ry);
+  s.quadraticCurveTo(rx, -ry, rx, -ry + r);
+  s.lineTo(rx, ry - r);
+  s.quadraticCurveTo(rx, ry, rx - r, ry);
+  s.lineTo(-rx + r, ry);
+  s.quadraticCurveTo(-rx, ry, -rx, ry - r);
+  s.lineTo(-rx, -ry + r);
+  s.quadraticCurveTo(-rx, -ry, -rx + r, -ry);
+
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.36,
+    bevelEnabled: true,
+    bevelThickness: 0.06,
+    bevelSize: 0.04,
+    bevelSegments: 2,
+    curveSegments: 12,
+  });
+  geo.rotateX(-Math.PI / 2);
+  geo.translate(0, 0.22, 0);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * L4 Magnetic Snap Stud (磁吸公扣): beveled brass disc with raised central magnetic post.
+ */
+export function createMagneticSnapStudGeometry(): THREE.BufferGeometry {
+  const profile = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(1.0, 0.0),
+    new THREE.Vector2(1.0, 0.22),
+    new THREE.Vector2(0.86, 0.32),
+    new THREE.Vector2(0.42, 0.34),
+    new THREE.Vector2(0.4, 0.72),
+    new THREE.Vector2(0.28, 0.86),
+    new THREE.Vector2(0.0, 0.88),
+  ];
+  const geo = new THREE.LatheGeometry(profile, 24);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * L4 Magnetic Snap Socket (磁吸母扣): beveled brass disc with recessed central magnetic well.
+ */
+export function createMagneticSnapSocketGeometry(): THREE.BufferGeometry {
+  const profile = [
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(1.0, 0.0),
+    new THREE.Vector2(1.0, 0.3),
+    new THREE.Vector2(0.88, 0.44),
+    new THREE.Vector2(0.54, 0.44),
+    new THREE.Vector2(0.48, 0.18),
+    new THREE.Vector2(0.0, 0.16),
+  ];
+  const geo = new THREE.LatheGeometry(profile, 24);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+export interface ClosureMeshEntry {
+  spec: BoundClosureVisual;
+  partA: THREE.Mesh;
+  partB: THREE.Mesh;
+  latchMesh?: THREE.Mesh;
+}
+
+/**
+ * Updates all 3D closure hardware meshes (`turn_lock` bezel + rotating latch bar; `magnetic_snap`
+ * stud + socket) in-place at 60fps from live deformed panel positions, normals, and engaged state!
+ */
+export function updateClosureVisualMeshes(
+  entries: ClosureMeshEntry[],
+  panelMeshesByName: Map<string, PanelMesh3D>,
+  normalsByPanel: Map<string, Float32Array>,
+  engagedByName: Map<string, boolean>,
+): void {
+  const _nA = new THREE.Vector3();
+  const _nB = new THREE.Vector3();
+  const _tA = new THREE.Vector3();
+  const _tB = new THREE.Vector3();
+  const _posA = new THREE.Vector3();
+  const _posB = new THREE.Vector3();
+  const _xAxis = new THREE.Vector3();
+  const _zAxis = new THREE.Vector3();
+  const _rot = new THREE.Matrix4();
+  const _q = new THREE.Quaternion();
+  const _qSpin = new THREE.Quaternion();
+  const _yAxis = new THREE.Vector3(0, 1, 0);
+
+  const orientOnSurface = (
+    mesh: THREE.Mesh,
+    pos: THREE.Vector3,
+    norm: THREE.Vector3,
+    tanPt: THREE.Vector3,
+    normalOffsetM: number,
+    scaleXZ: number,
+    scaleY: number,
+    spinRad = 0,
+  ) => {
+    _xAxis.copy(tanPt).sub(pos);
+    if (_xAxis.lengthSq() < 1e-10) _xAxis.set(1, 0, 0);
+    else _xAxis.normalize();
+    _xAxis.addScaledVector(norm, -_xAxis.dot(norm));
+    if (_xAxis.lengthSq() < 1e-8) _xAxis.set(1, 0, 0);
+    else _xAxis.normalize();
+    _zAxis.crossVectors(_xAxis, norm).normalize();
+
+    _rot.set(
+      _xAxis.x, norm.x, _zAxis.x, 0,
+      _xAxis.y, norm.y, _zAxis.y, 0,
+      _xAxis.z, norm.z, _zAxis.z, 0,
+      0, 0, 0, 1,
+    );
+    _q.setFromRotationMatrix(_rot);
+    if (Math.abs(spinRad) > 1e-4) {
+      _qSpin.setFromAxisAngle(_yAxis, spinRad);
+      _q.multiply(_qSpin);
+    }
+    mesh.position.set(
+      pos.x + norm.x * normalOffsetM,
+      pos.y + norm.y * normalOffsetM,
+      pos.z + norm.z * normalOffsetM,
+    );
+    mesh.quaternion.copy(_q);
+    mesh.scale.set(scaleXZ, scaleY, scaleXZ);
+  };
+
+  for (const entry of entries) {
+    const { spec, partA, partB, latchMesh } = entry;
+    const pmA = panelMeshesByName.get(spec.panelA);
+    const pmB = panelMeshesByName.get(spec.panelB);
+    const normsA = normalsByPanel.get(spec.panelA);
+    const normsB = normalsByPanel.get(spec.panelB);
+    if (!pmA || !pmB || !normsA || !normsB) continue;
+
+    evalBoundPoint(spec.pointA, pmA.positions, normsA, _posA, _nA);
+    evalBoundPoint(spec.tangentA, pmA.positions, normsA, _tA, _p1);
+    evalBoundPoint(spec.pointB, pmB.positions, normsB, _posB, _nB);
+    evalBoundPoint(spec.tangentB, pmB.positions, normsB, _tB, _p1);
+    _nA.multiplyScalar(spec.signA);
+    _nB.multiplyScalar(spec.signB);
+
+    const engaged = engagedByName.get(spec.name) ?? spec.initiallyClosed;
+    const r = spec.radiusM;
+
+    if (spec.kind === 'turn_lock') {
+      // Side A: beveled oval brass escutcheon bezel mounted visibly on flap EXTERIOR
+      orientOnSurface(partA, _posA, _nA, _tA, spec.normalOffsetAM, r, r, 0);
+      // Side B: brass pedestal plate on front exterior
+      orientOnSurface(partB, _posB, _nB, _tB, spec.normalOffsetBM, r * 0.72, r * 0.55, 0);
+      // Rotating thumb-turn latch bar: sits through the bezel (locked at 90 deg!) when engaged,
+      // or stays upright (0 deg aligned with keyhole!) on front pedestal when open!
+      if (latchMesh) {
+        if (engaged) {
+          orientOnSurface(
+            latchMesh,
+            _posA,
+            _nA,
+            _tA,
+            spec.normalOffsetAM + r * 0.06,
+            r * 0.92,
+            r * 0.92,
+            Math.PI * 0.5,
+          );
+        } else {
+          orientOnSurface(
+            latchMesh,
+            _posB,
+            _nB,
+            _tB,
+            spec.normalOffsetBM + r * 0.16,
+            r * 0.85,
+            r * 0.85,
+            0,
+          );
+        }
+      }
+    } else {
+      // Magnetic snap: socket on inner face of flap (-nA facing toward front), stud on outer face of front (+nB)
+      const innerNormalA = _nA.clone().negate();
+      orientOnSurface(partA, _posA, innerNormalA, _tA, spec.normalOffsetAM + 0.0018, r, r * 0.45, 0);
+      orientOnSurface(partB, _posB, _nB, _tB, spec.normalOffsetBM, r, r * 0.52, 0);
+    }
+  }
 }
 
 /**

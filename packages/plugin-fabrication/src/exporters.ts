@@ -243,6 +243,125 @@ export function exportLayeredSvg(
     }
   }
 
+  // First-class paired bag closures (`turn_lock` bezel + keyhole + prongs; `magnetic_snap` disc + prong slits)
+  for (const entry of scope.closures) {
+    const { closure: cl, side, panel, point } = entry;
+    const attrs = {
+      'data-closure': cl.name,
+      'data-closure-kind': cl.kind,
+      'data-closure-side': side,
+      'data-panel': panel,
+    };
+    const ca = Math.cos(cl.angleRad);
+    const sa = Math.sin(cl.angleRad);
+    const px = -sa;
+    const py = ca;
+    const xform = (lx: number, ly: number): Point2D => ({
+      x: point.x + ca * lx + px * ly,
+      y: point.y + sa * lx + py * ly,
+    });
+    const halfProng = cl.prongSpacingMm * 0.5;
+    const slitHalf = 1.6;
+
+    if (cl.kind === 'turn_lock') {
+      const hwW = cl.diameterMm * 0.5;
+      const hwH = cl.diameterMm * 0.34;
+      const rectPts = (rx: number, ry: number): Point2D[] => [
+        xform(-rx, -ry),
+        xform(rx, -ry),
+        xform(rx, ry),
+        xform(-rx, ry),
+      ];
+      hardwareElements.push({
+        id: `cl-frame-${cl.name}-${side}`,
+        kind: 'polygon',
+        points: rectPts(hwW, hwH),
+        attributes: attrs,
+      });
+      if (side === 'a') {
+        // Flap escutcheon keyhole cutout + flanking prong holes
+        const slotRx = Math.max(2.5, cl.holeDiameterMm * 0.5);
+        const slotRy = Math.max(1.8, cl.holeDiameterMm * 0.32);
+        hardwareElements.push(
+          {
+            id: `cl-keyhole-${cl.name}-${side}`,
+            kind: 'polygon',
+            points: rectPts(slotRx, slotRy),
+            attributes: attrs,
+          },
+          {
+            id: `cl-prong-l-${cl.name}-${side}`,
+            kind: 'circle',
+            center: xform(-halfProng, 0),
+            radius: 1.1,
+            attributes: attrs,
+          },
+          {
+            id: `cl-prong-r-${cl.name}-${side}`,
+            kind: 'circle',
+            center: xform(halfProng, 0),
+            radius: 1.1,
+            attributes: attrs,
+          },
+        );
+      } else {
+        // Body turn-post base plate + twin prong slits + center cross
+        hardwareElements.push(
+          {
+            id: `cl-slit-l-${cl.name}-${side}`,
+            kind: 'line',
+            points: [xform(-halfProng, -slitHalf), xform(-halfProng, slitHalf)],
+            attributes: attrs,
+          },
+          {
+            id: `cl-slit-r-${cl.name}-${side}`,
+            kind: 'line',
+            points: [xform(halfProng, -slitHalf), xform(halfProng, slitHalf)],
+            attributes: attrs,
+          },
+          {
+            id: `cl-post-${cl.name}-${side}`,
+            kind: 'circle',
+            center: point,
+            radius: Math.max(1.8, cl.holeDiameterMm * 0.28),
+            attributes: attrs,
+          },
+        );
+      }
+    } else {
+      // Magnetic snap: circular disc footprint + center guide + authentic parallel prong slits
+      const outerR = cl.diameterMm * 0.5;
+      hardwareElements.push(
+        {
+          id: `cl-disc-${cl.name}-${side}`,
+          kind: 'circle',
+          center: point,
+          radius: outerR,
+          attributes: attrs,
+        },
+        {
+          id: `cl-center-${cl.name}-${side}`,
+          kind: 'circle',
+          center: point,
+          radius: Math.max(1.2, cl.holeDiameterMm * 0.5),
+          attributes: attrs,
+        },
+        {
+          id: `cl-slit-l-${cl.name}-${side}`,
+          kind: 'line',
+          points: [xform(-halfProng, -slitHalf), xform(-halfProng, slitHalf)],
+          attributes: attrs,
+        },
+        {
+          id: `cl-slit-r-${cl.name}-${side}`,
+          kind: 'line',
+          points: [xform(halfProng, -slitHalf), xform(halfProng, slitHalf)],
+          attributes: attrs,
+        },
+      );
+    }
+  }
+
   const pluginLayers = collectPluginLayers(ir, scope, contributors);
   if (hardwareElements.length > 0) {
     pluginLayers.push({
@@ -363,6 +482,49 @@ export function exportLayeredDxf(
         'HARDWARE',
         false,
       );
+    }
+  }
+
+  for (const entry of scope.closures) {
+    const { closure: cl, side, point } = entry;
+    const ca = Math.cos(cl.angleRad);
+    const sa = Math.sin(cl.angleRad);
+    const px = -sa;
+    const py = ca;
+    const xform = (lx: number, ly: number): Point2D => ({
+      x: point.x + ca * lx + px * ly,
+      y: point.y + sa * lx + py * ly,
+    });
+    const halfProng = cl.prongSpacingMm * 0.5;
+    const slitHalf = 1.6;
+    if (cl.kind === 'turn_lock') {
+      const hwW = cl.diameterMm * 0.5;
+      const hwH = cl.diameterMm * 0.34;
+      output += polyline(
+        [xform(-hwW, -hwH), xform(hwW, -hwH), xform(hwW, hwH), xform(-hwW, hwH)],
+        'HARDWARE',
+        true,
+      );
+      if (side === 'a') {
+        const sRx = Math.max(2.5, cl.holeDiameterMm * 0.5);
+        const sRy = Math.max(1.8, cl.holeDiameterMm * 0.32);
+        output += polyline(
+          [xform(-sRx, -sRy), xform(sRx, -sRy), xform(sRx, sRy), xform(-sRx, sRy)],
+          'HARDWARE',
+          true,
+        );
+        output += circle(xform(-halfProng, 0), 1.1, 'HARDWARE');
+        output += circle(xform(halfProng, 0), 1.1, 'HARDWARE');
+      } else {
+        output += polyline([xform(-halfProng, -slitHalf), xform(-halfProng, slitHalf)], 'HARDWARE', false);
+        output += polyline([xform(halfProng, -slitHalf), xform(halfProng, slitHalf)], 'HARDWARE', false);
+        output += circle(point, Math.max(1.8, cl.holeDiameterMm * 0.28), 'HARDWARE');
+      }
+    } else {
+      output += circle(point, cl.diameterMm * 0.5, 'HARDWARE');
+      output += circle(point, Math.max(1.2, cl.holeDiameterMm * 0.5), 'HARDWARE');
+      output += polyline([xform(-halfProng, -slitHalf), xform(-halfProng, slitHalf)], 'HARDWARE', false);
+      output += polyline([xform(halfProng, -slitHalf), xform(halfProng, slitHalf)], 'HARDWARE', false);
     }
   }
 

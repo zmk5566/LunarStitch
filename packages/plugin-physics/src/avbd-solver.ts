@@ -1,4 +1,4 @@
-import type { CompiledSupportForm, PanelMesh3D, SolverIR } from '@lunarstitch/core';
+import type { ClosureKind, CompiledSupportForm, PanelMesh3D, SolverIR } from '@lunarstitch/core';
 import type { CompiledMannequin } from '@lunarstitch/plugin-mannequin';
 import {
   buildFastMannequinCollider,
@@ -154,6 +154,102 @@ interface SeamFoldSpring {
   cPrev: number;
 }
 
+export interface DynamicSupportBodyPose {
+  name: string;
+  position: [number, number, number];
+  quaternion: [number, number, number, number];
+  linearVelocity: [number, number, number];
+  angularVelocity: [number, number, number];
+  massKg: number;
+  isDynamic: boolean;
+}
+
+export interface ClosureLiveState {
+  name: string;
+  kind: ClosureKind;
+  engaged: boolean;
+  gapMm: number;
+  tensionN: number;
+  holdingForceN: number;
+}
+
+interface DynamicRigidBody {
+  name: string;
+  formIndex: number;
+  colliderIndex: number;
+  baseCollider: FastCollider;
+  restCenter: [number, number, number];
+  halfExtents: [number, number, number];
+  cornerRadius: number;
+  massKg: number;
+  invMass: number;
+  /** Local principal inertia diagonal [Ixx, Iyy, Izz] in kg*m^2. */
+  localInertia: [number, number, number];
+  // Live 6-DOF state
+  pos: [number, number, number];
+  prevPos: [number, number, number];
+  inertiaPos: [number, number, number];
+  vel: [number, number, number];
+  quat: [number, number, number, number]; // [qx, qy, qz, qw]
+  prevQuat: [number, number, number, number];
+  inertiaQuat: [number, number, number, number];
+  omega: [number, number, number];
+  // Row-major 3x3 rotation matrices for current quat & start-of-substep prevQuat
+  rot: Float64Array;
+  prevRot: Float64Array;
+  // Active contact vertex indices & rigid-face contact indices touching this body this substep
+  contactVerts: number[];
+  contactFaces: number[];
+}
+
+interface ClosureConstraint {
+  name: string;
+  kind: ClosureKind;
+  panelA: string;
+  panelB: string;
+  a0: number;
+  a1: number;
+  a2: number;
+  wa0: number;
+  wa1: number;
+  wa2: number;
+  b0: number;
+  b1: number;
+  b2: number;
+  wb0: number;
+  wb1: number;
+  wb2: number;
+  restGapM: number;
+  initialDistM: number;
+  normalSignB: number;
+  kClasp: number;
+  betaClasp: number;
+  holdingForceN: number;
+  captureRadiusM: number;
+  initiallyClosed: boolean;
+  engaged: boolean;
+  manualLockedOpen: boolean;
+  rearmRequired: boolean;
+  cooldownSec: number;
+  lastTensionN: number;
+  lastGapMm: number;
+  // Start-of-substep scalar stretch C = max(0, d - targetDist) for exact central-force Rayleigh damping
+  cPrev: number;
+}
+
+/**
+ * Unilateral Long-Range Attachment (LRA, Kim et al. SIGGRAPH 2012) inextensible tether
+ * for pinned leather straps: eliminates N^2 Gauss-Seidel bungee-cord elongation on long
+ * 1D hanging ribbons while adding ZERO force when slack or curving naturally!
+ */
+interface LraTether {
+  anchorX: number;
+  anchorY: number;
+  anchorZ: number;
+  maxLenM: number;
+  kLra: number;
+}
+
 interface RigidFaceContact {
   v0: number;
   v1: number;
@@ -166,9 +262,18 @@ interface RigidFaceContact {
   nz: number;
   offset: number;
   kc: number;
+  bodyIdx: number; // -1 for static collider, >= 0 for dynamic rigid body
+  localPx: number;
+  localPy: number;
+  localPz: number;
+  localNx: number;
+  localNy: number;
+  localNz: number;
+  effMargin: number;
 }
 
 interface ActiveGrab {
+  panelName: string;
   vertexIndex: number;
   target: [number, number, number];
   falloff: Array<[number, number]>; // [vertexIdx, weight]
@@ -177,6 +282,85 @@ interface ActiveGrab {
 function smoothstep(t: number): number {
   const c = Math.max(0, Math.min(1, t));
   return c * c * (3 - 2 * c);
+}
+
+function quatToRotMatrix(q: readonly [number, number, number, number], out: Float64Array): void {
+  const x = q[0], y = q[1], z = q[2], w = q[3];
+  const xx = x * x, yy = y * y, zz = z * z;
+  const xy = x * y, xz = x * z, yz = y * z;
+  const wx = w * x, wy = w * y, wz = w * z;
+  out[0] = 1 - 2 * (yy + zz);
+  out[1] = 2 * (xy - wz);
+  out[2] = 2 * (xz + wy);
+  out[3] = 2 * (xy + wz);
+  out[4] = 1 - 2 * (xx + zz);
+  out[5] = 2 * (yz - wx);
+  out[6] = 2 * (xz - wy);
+  out[7] = 2 * (yz + wx);
+  out[8] = 1 - 2 * (xx + yy);
+}
+
+function integrateQuatByDelta(
+  q: [number, number, number, number],
+  dx: number,
+  dy: number,
+  dz: number,
+): void {
+  const angle = Math.hypot(dx, dy, dz);
+  if (angle < 1e-12) return;
+  const half = angle * 0.5;
+  const s = Math.sin(half) / angle;
+  const dqx = dx * s;
+  const dqy = dy * s;
+  const dqz = dz * s;
+  const dqw = Math.cos(half);
+  // Left-multiply in world frame: q_new = dq * q
+  const qx = q[0], qy = q[1], qz = q[2], qw = q[3];
+  const nx = dqw * qx + dqx * qw + dqy * qz - dqz * qy;
+  const ny = dqw * qy - dqx * qz + dqy * qw + dqz * qx;
+  const nz = dqw * qz + dqx * qy - dqy * qx + dqz * qw;
+  const nw = dqw * qw - dqx * qx - dqy * qy - dqz * qz;
+  const inv = 1 / (Math.hypot(nx, ny, nz, nw) || 1);
+  q[0] = nx * inv;
+  q[1] = ny * inv;
+  q[2] = nz * inv;
+  q[3] = nw * inv;
+}
+
+/**
+ * Computes world-space axis-angle rotation vector `theta` mapping `qFrom` -> `qTo`
+ * (`qTo ≈ exp(theta/2) * qFrom`), shortest-arc guaranteed!
+ */
+function quatDeltaAxisAngle(
+  qTo: readonly [number, number, number, number],
+  qFrom: readonly [number, number, number, number],
+  out: [number, number, number],
+): void {
+  // qRel = qTo * conj(qFrom)
+  const fx = -qFrom[0], fy = -qFrom[1], fz = -qFrom[2], fw = qFrom[3];
+  const tx = qTo[0], ty = qTo[1], tz = qTo[2], tw = qTo[3];
+  let rx = tw * fx + tx * fw + ty * fz - tz * fy;
+  let ry = tw * fy - tx * fz + ty * fw + tz * fx;
+  let rz = tw * fz + tx * fy - ty * fx + tz * fw;
+  let rw = tw * fw - tx * fx - ty * fy - tz * fz;
+  if (rw < 0) {
+    rx = -rx;
+    ry = -ry;
+    rz = -rz;
+    rw = -rw;
+  }
+  const sinHalf = Math.hypot(rx, ry, rz);
+  if (sinHalf < 1e-10) {
+    out[0] = 2 * rx;
+    out[1] = 2 * ry;
+    out[2] = 2 * rz;
+    return;
+  }
+  const angle = 2 * Math.atan2(sinHalf, Math.min(1, rw));
+  const scale = angle / sinHalf;
+  out[0] = rx * scale;
+  out[1] = ry * scale;
+  out[2] = rz * scale;
 }
 
 /**
@@ -274,11 +458,19 @@ export class UnifiedAvbdThinShellSolver {
   // Per-substep linearized convex contact half-spaces (SIGGRAPH 2024 VBD Sec 3.5):
   // detected ONCE per substep so all inner VBD iterations minimize an exact convex quadratic!
   private readonly contactActive: Uint8Array;
+  private readonly contactBodyIdx: Int32Array;
   private readonly contactVertDist: Float32Array;
   private readonly contactPlaneNx: Float64Array;
   private readonly contactPlaneNy: Float64Array;
   private readonly contactPlaneNz: Float64Array;
   private readonly contactPlaneOffset: Float64Array; // n . p_surface + margin (so phi(x) = offset - n . x)
+  private readonly contactLocalPx: Float64Array;
+  private readonly contactLocalPy: Float64Array;
+  private readonly contactLocalPz: Float64Array;
+  private readonly contactLocalNx: Float64Array;
+  private readonly contactLocalNy: Float64Array;
+  private readonly contactLocalNz: Float64Array;
+  private readonly contactEffMargin: Float64Array;
 
   // Elements
   private readonly membraneTris: MembraneTri[] = [];
@@ -286,6 +478,10 @@ export class UnifiedAvbdThinShellSolver {
   private readonly dartPairs: DartZipperPair[] = [];
   private readonly seamPairs: SeamZipperPair[] = [];
   private readonly seamFoldSprings: SeamFoldSpring[] = [];
+  private readonly closures: ClosureConstraint[] = [];
+  private readonly dynamicBodies: DynamicRigidBody[] = [];
+  private readonly staticFormMeta: Array<{ name: string; restCenter: [number, number, number] }> = [];
+  private readonly colliderDynamicBodyIdx: number[] = [];
 
   // Vertex-centric CSR adjacency tables (zero heap allocations in hot loop!)
   private vTriOff!: Int32Array;
@@ -308,6 +504,11 @@ export class UnifiedAvbdThinShellSolver {
   private vFoldOff!: Int32Array;
   private vFoldIdx!: Int32Array;
   private vFoldSide!: Uint8Array; // 0 = vA, 1 = vB
+
+  private vClosureOff!: Int32Array;
+  private vClosureIdx!: Int32Array;
+  private vClosureSide!: Uint8Array; // 0 = side A, 1 = side B
+  private vClosureWeight!: Float64Array;
 
   private readonly colliders: FastCollider[] = [];
   private readonly triSpatialHash = new TriangleSpatialHash(0.025);
@@ -356,6 +557,7 @@ export class UnifiedAvbdThinShellSolver {
   private readonly grabWeightByVertex = new Map<number, number>();
   private readonly defaultPinnedVertices = new Map<number, [number, number, number]>();
   private readonly pinnedVertices = new Map<number, [number, number, number]>();
+  private readonly lraTetherByVertex = new Map<number, LraTether>();
 
   private tick = 0;
   private simTimeSeconds = 0;
@@ -390,7 +592,7 @@ export class UnifiedAvbdThinShellSolver {
 
     this.mode = options.mode ?? 'interactive';
     this.substeps = options.substeps ?? 2;
-    this.iterations = options.iterations ?? (this.mode === 'pro' ? 12 : 6);
+    this.iterations = options.iterations ?? (this.mode === 'pro' ? 12 : 8);
     this.gravityY = options.gravityY ?? -9.81;
     this.stitchRampSeconds = options.stitchRampSeconds ?? (this.mode === 'pro' ? 0.35 : 0.45);
     this.enableGroundPlane = options.enableGroundPlane ?? mannequins.length === 0;
@@ -433,17 +635,120 @@ export class UnifiedAvbdThinShellSolver {
     this.contactStiffOfVertex = new Float64Array(this.vertexCount);
     this.isSeamVertex = new Uint8Array(this.vertexCount);
     this.contactActive = new Uint8Array(this.vertexCount);
+    this.contactBodyIdx = new Int32Array(this.vertexCount);
+    this.contactBodyIdx.fill(-1);
     this.contactVertDist = new Float32Array(this.vertexCount);
     this.contactPlaneNx = new Float64Array(this.vertexCount);
     this.contactPlaneNy = new Float64Array(this.vertexCount);
     this.contactPlaneNz = new Float64Array(this.vertexCount);
     this.contactPlaneOffset = new Float64Array(this.vertexCount);
+    this.contactLocalPx = new Float64Array(this.vertexCount);
+    this.contactLocalPy = new Float64Array(this.vertexCount);
+    this.contactLocalPz = new Float64Array(this.vertexCount);
+    this.contactLocalNx = new Float64Array(this.vertexCount);
+    this.contactLocalNy = new Float64Array(this.vertexCount);
+    this.contactLocalNz = new Float64Array(this.vertexCount);
+    this.contactEffMargin = new Float64Array(this.vertexCount);
 
     for (const m of mannequins) {
       this.colliders.push(buildFastMannequinCollider(m));
+      this.colliderDynamicBodyIdx.push(-1);
     }
-    for (const f of supportForms) {
-      this.colliders.push(buildFastSupportFormCollider(f));
+    for (let fIdx = 0; fIdx < supportForms.length; fIdx += 1) {
+      const f = supportForms[fIdx];
+      const baseCollider = buildFastSupportFormCollider(f);
+      const fc = f.collider;
+      const restCenter: [number, number, number] =
+        fc.kind === 'rounded-box-sdf' || fc.kind === 'tapered-box-sdf'
+          ? [fc.center[0], fc.center[1], fc.center[2]]
+          : [
+              0.5 * (fc.bounds.min.x + fc.bounds.max.x),
+              0.5 * (fc.bounds.min.y + fc.bounds.max.y),
+              0.5 * (fc.bounds.min.z + fc.bounds.max.z),
+            ];
+
+      if (f.dynamics === 'dynamic') {
+        const halfExtents: [number, number, number] =
+          fc.kind === 'rounded-box-sdf'
+            ? [fc.halfExtents[0], fc.halfExtents[1], fc.halfExtents[2]]
+            : fc.kind === 'tapered-box-sdf'
+              ? [
+                  Math.max(fc.bottomHalfExtents[0], fc.topHalfExtents[0]),
+                  fc.height * 0.5,
+                  Math.max(fc.bottomHalfExtents[1], fc.topHalfExtents[1]),
+                ]
+              : [
+                  0.5 * (fc.bounds.max.x - fc.bounds.min.x),
+                  0.5 * (fc.bounds.max.y - fc.bounds.min.y),
+                  0.5 * (fc.bounds.max.z - fc.bounds.min.z),
+                ];
+        const cornerRadius =
+          fc.kind === 'rounded-box-sdf' || fc.kind === 'tapered-box-sdf' ? fc.radius : 0.006;
+        const massKg = Math.max(0.05, f.massKg ?? 0.45);
+        const w = 2 * halfExtents[0];
+        const h = 2 * halfExtents[1];
+        const d = 2 * halfExtents[2];
+        const ixx = Math.max(1.5e-4, (massKg * (h * h + d * d)) / 12);
+        const iyy = Math.max(1.5e-4, (massKg * (w * w + d * d)) / 12);
+        const izz = Math.max(1.5e-4, (massKg * (w * w + h * h)) / 12);
+        const bodyIdx = this.dynamicBodies.length;
+        const colliderIdx = this.colliders.length;
+        const rot = new Float64Array(9);
+        const prevRot = new Float64Array(9);
+        const body: DynamicRigidBody = {
+          name: f.name,
+          formIndex: fIdx,
+          colliderIndex: colliderIdx,
+          baseCollider,
+          restCenter,
+          halfExtents,
+          cornerRadius,
+          massKg,
+          invMass: 1 / massKg,
+          localInertia: [ixx, iyy, izz],
+          pos: [restCenter[0], restCenter[1], restCenter[2]],
+          prevPos: [restCenter[0], restCenter[1], restCenter[2]],
+          inertiaPos: [restCenter[0], restCenter[1], restCenter[2]],
+          vel: [0, 0, 0],
+          quat: [0, 0, 0, 1],
+          prevQuat: [0, 0, 0, 1],
+          inertiaQuat: [0, 0, 0, 1],
+          omega: [0, 0, 0],
+          rot,
+          prevRot,
+          contactVerts: [],
+          contactFaces: [],
+        };
+        quatToRotMatrix(body.quat, body.rot);
+        quatToRotMatrix(body.prevQuat, body.prevRot);
+        this.dynamicBodies.push(body);
+
+        // World-space dynamic collider wrapper (O(1) local transform -> base SDF -> rotate normal back)
+        const wrapped: FastCollider = {
+          id: baseCollider.id,
+          query(wx, wy, wz, out) {
+            const R = body.rot;
+            const dx = wx - body.pos[0];
+            const dy = wy - body.pos[1];
+            const dz = wz - body.pos[2];
+            const lx = R[0] * dx + R[3] * dy + R[6] * dz + body.restCenter[0];
+            const ly = R[1] * dx + R[4] * dy + R[7] * dz + body.restCenter[1];
+            const lz = R[2] * dx + R[5] * dy + R[8] * dz + body.restCenter[2];
+            if (!baseCollider.query(lx, ly, lz, out)) return false;
+            const lnx = out.nx, lny = out.ny, lnz = out.nz;
+            out.nx = R[0] * lnx + R[1] * lny + R[2] * lnz;
+            out.ny = R[3] * lnx + R[4] * lny + R[5] * lnz;
+            out.nz = R[6] * lnx + R[7] * lny + R[8] * lnz;
+            return true;
+          },
+        };
+        this.colliders.push(wrapped);
+        this.colliderDynamicBodyIdx.push(bodyIdx);
+      } else {
+        this.staticFormMeta.push({ name: f.name, restCenter });
+        this.colliders.push(baseCollider);
+        this.colliderDynamicBodyIdx.push(-1);
+      }
     }
 
     this.compileConstraints();
@@ -459,11 +764,14 @@ export class UnifiedAvbdThinShellSolver {
     }
 
     // Apply solver-agnostic fixture pins from SolverIR (e.g., hanging strap apex on hook)
+    // AND build Long-Range Attachment (LRA) inextensible tethers along each pinned strap panel
+    // so long hanging straps never suffer N^2 Gauss-Seidel bungee elongation!
     if (solverIr.pinnedVertices && solverIr.pinnedVertices.length > 0) {
       const specByName = new Map(solverIr.panels.map((p) => [p.panelName, p]));
       for (const group of solverIr.pinnedVertices) {
         const spec = specByName.get(group.panelName);
         if (!spec) continue;
+        const pinnedLocal: number[] = [];
         for (const localIdx of group.localVertexIndices) {
           if (localIdx < 0 || localIdx >= spec.vertexCount) continue;
           const dof = this.dofOfVertex[spec.vertexOffset + localIdx];
@@ -474,6 +782,55 @@ export class UnifiedAvbdThinShellSolver {
           ];
           this.defaultPinnedVertices.set(dof, anchorPos);
           this.pinnedVertices.set(dof, anchorPos);
+          pinnedLocal.push(localIdx);
+        }
+        if (pinnedLocal.length > 0) {
+          // Compute centroid of pinned hook in both 2D rest space and 3D world space
+          let pin2x = 0, pin2y = 0, pin3x = 0, pin3y = 0, pin3z = 0;
+          for (const li of pinnedLocal) {
+            const orig = spec.vertexOffset + li;
+            pin2x += solverIr.restCoordsMm[orig * 2];
+            pin2y += solverIr.restCoordsMm[orig * 2 + 1];
+            const d3 = this.dofOfVertex[orig] * 3;
+            pin3x += this.pos[d3];
+            pin3y += this.pos[d3 + 1];
+            pin3z += this.pos[d3 + 2];
+          }
+          pin2x /= pinnedLocal.length;
+          pin2y /= pinnedLocal.length;
+          pin3x /= pinnedLocal.length;
+          pin3y /= pinnedLocal.length;
+          pin3z /= pinnedLocal.length;
+
+          const strainAllow = Math.max(0.012, Math.min(0.03, spec.mechanics.workingStrainX));
+          const kLra = 9000;
+          for (let li = 0; li < spec.vertexCount; li += 1) {
+            const orig = spec.vertexOffset + li;
+            const dof = this.dofOfVertex[orig];
+            if (this.pinnedVertices.has(dof)) continue;
+            const d2Mm = Math.hypot(
+              solverIr.restCoordsMm[orig * 2] - pin2x,
+              solverIr.restCoordsMm[orig * 2 + 1] - pin2y,
+            );
+            if (d2Mm < 15) continue;
+            const d3InitM = Math.hypot(
+              this.pos[dof * 3] - pin3x,
+              this.pos[dof * 3 + 1] - pin3y,
+              this.pos[dof * 3 + 2] - pin3z,
+            );
+            // Unilateral max distance = max(2D material geodesic, 3D Stage-A distance) * (1 + workingStrain)
+            const maxLenM = Math.max(d2Mm * 0.001, d3InitM) * (1 + strainAllow);
+            const existing = this.lraTetherByVertex.get(dof);
+            if (!existing || maxLenM < existing.maxLenM) {
+              this.lraTetherByVertex.set(dof, {
+                anchorX: pin3x,
+                anchorY: pin3y,
+                anchorZ: pin3z,
+                maxLenM,
+                kLra,
+              });
+            }
+          }
         }
       }
     }
@@ -692,9 +1049,13 @@ export class UnifiedAvbdThinShellSolver {
               );
               const areaSum = (triAreas[h.triangles[0]] ?? 2e-4) + (triAreas[h.triangles[1]] ?? 2e-4);
               if (restChordM > 0.004) {
+                // Reinforced structural bends (e.g. salpa U-gusset) hold crisp molded curvature;
+                // supple unreinforced flaps drape naturally onto clasps instead of springing open!
+                const moldGain = reinf ? 2.2 : 0.35;
+                const moldMax = reinf ? 260 : 45;
                 const kMold = Math.max(
-                  1.5,
-                  Math.min(260, (2.2 * bendModulusD) / Math.max(1e-4, areaSum)),
+                  1.0,
+                  Math.min(moldMax, (moldGain * bendModulusD) / Math.max(1e-4, areaSum)),
                 );
                 this.seamFoldSprings.push({
                   vA: v2,
@@ -1030,6 +1391,85 @@ export class UnifiedAvbdThinShellSolver {
         }
       }
     }
+
+    // 6. First-Class Paired Bag Closures (`turn_lock` / `magnetic_snap`)
+    // Locks in-plane alignment + exact outward normal standoff (pA == pB + restGapM * nB),
+    // supporting Interactive drag-to-unlatch above `holdingForceN` and auto-snap within `captureRadiusM`!
+    if (ir.closures && ir.closures.length > 0) {
+      for (const cl of ir.closures) {
+        const pA = panelByName.get(cl.panelA);
+        const pB = panelByName.get(cl.panelB);
+        if (!pA || !pB) continue;
+        const tA = (pA.triangleOffset + cl.triA) * 3;
+        const tB = (pB.triangleOffset + cl.triB) * 3;
+        if (tA + 2 >= ir.triangles.length || tB + 2 >= ir.triangles.length) continue;
+
+        const a0 = this.dofOfVertex[ir.triangles[tA]];
+        const a1 = this.dofOfVertex[ir.triangles[tA + 1]];
+        const a2 = this.dofOfVertex[ir.triangles[tA + 2]];
+        const b0 = this.dofOfVertex[ir.triangles[tB]];
+        const b1 = this.dofOfVertex[ir.triangles[tB + 1]];
+        const b2 = this.dofOfVertex[ir.triangles[tB + 2]];
+        const [wa0, wa1, wa2] = cl.baryA;
+        const [wb0, wb1, wb2] = cl.baryB;
+
+        const ax = wa0 * this.pos[a0 * 3] + wa1 * this.pos[a1 * 3] + wa2 * this.pos[a2 * 3];
+        const ay = wa0 * this.pos[a0 * 3 + 1] + wa1 * this.pos[a1 * 3 + 1] + wa2 * this.pos[a2 * 3 + 1];
+        const az = wa0 * this.pos[a0 * 3 + 2] + wa1 * this.pos[a1 * 3 + 2] + wa2 * this.pos[a2 * 3 + 2];
+        const bx = wb0 * this.pos[b0 * 3] + wb1 * this.pos[b1 * 3] + wb2 * this.pos[b2 * 3];
+        const by = wb0 * this.pos[b0 * 3 + 1] + wb1 * this.pos[b1 * 3 + 1] + wb2 * this.pos[b2 * 3 + 1];
+        const bz = wb0 * this.pos[b0 * 3 + 2] + wb1 * this.pos[b1 * 3 + 2] + wb2 * this.pos[b2 * 3 + 2];
+
+        // Compute side-B triangle normal and orient it toward side A at Stage A (t=0)
+        const e1x = this.pos[b1 * 3] - this.pos[b0 * 3];
+        const e1y = this.pos[b1 * 3 + 1] - this.pos[b0 * 3 + 1];
+        const e1z = this.pos[b1 * 3 + 2] - this.pos[b0 * 3 + 2];
+        const e2x = this.pos[b2 * 3] - this.pos[b0 * 3];
+        const e2y = this.pos[b2 * 3 + 1] - this.pos[b0 * 3 + 1];
+        const e2z = this.pos[b2 * 3 + 2] - this.pos[b0 * 3 + 2];
+        const nx = e1y * e2z - e1z * e2y;
+        const ny = e1z * e2x - e1x * e2z;
+        const nz = e1x * e2y - e1y * e2x;
+        const dotAB = nx * (ax - bx) + ny * (ay - by) + nz * (az - bz);
+        const normalSignB = dotAB >= 0 ? 1 : -1;
+        const initDistM = Math.hypot(ax - bx, ay - by, az - bz);
+
+        const kClasp = Math.max(4500, Math.min(9500, cl.holdingForceN * 480));
+        this.closures.push({
+          name: cl.closureName,
+          kind: cl.kind,
+          panelA: cl.panelA,
+          panelB: cl.panelB,
+          a0,
+          a1,
+          a2,
+          wa0,
+          wa1,
+          wa2,
+          b0,
+          b1,
+          b2,
+          wb0,
+          wb1,
+          wb2,
+          restGapM: cl.restGapM,
+          initialDistM: Math.max(cl.restGapM, initDistM),
+          normalSignB,
+          kClasp,
+          betaClasp: 0.005 * this.dampingScale,
+          holdingForceN: cl.holdingForceN,
+          captureRadiusM: cl.captureRadiusM,
+          initiallyClosed: cl.initiallyClosed,
+          engaged: cl.initiallyClosed,
+          manualLockedOpen: !cl.initiallyClosed,
+          rearmRequired: !cl.initiallyClosed,
+          cooldownSec: 0,
+          lastTensionN: 0,
+          lastGapMm: initDistM * 1000,
+          cPrev: 0,
+        });
+      }
+    }
   }
 
   /**
@@ -1175,6 +1615,41 @@ export class UnifiedAvbdThinShellSolver {
       this.vFoldIdx[pB] = f;
       this.vFoldSide[pB] = 1;
     }
+
+    // 6. Vertex -> Paired Bag Closures
+    const cDeg = new Int32Array(nV);
+    for (let c = 0; c < this.closures.length; c += 1) {
+      const cl = this.closures[c];
+      if (cl.wa0 > 1e-4) cDeg[cl.a0] += 1;
+      if (cl.wa1 > 1e-4) cDeg[cl.a1] += 1;
+      if (cl.wa2 > 1e-4) cDeg[cl.a2] += 1;
+      if (cl.wb0 > 1e-4) cDeg[cl.b0] += 1;
+      if (cl.wb1 > 1e-4) cDeg[cl.b1] += 1;
+      if (cl.wb2 > 1e-4) cDeg[cl.b2] += 1;
+    }
+    this.vClosureOff = new Int32Array(nV + 1);
+    for (let i = 0; i < nV; i += 1) this.vClosureOff[i + 1] = this.vClosureOff[i] + cDeg[i];
+    const totalCRefs = this.vClosureOff[nV];
+    this.vClosureIdx = new Int32Array(totalCRefs);
+    this.vClosureSide = new Uint8Array(totalCRefs);
+    this.vClosureWeight = new Float64Array(totalCRefs);
+    const cCur = new Int32Array(this.vClosureOff);
+    const pushCl = (v: number, cIdx: number, side: number, w: number) => {
+      if (w <= 1e-4) return;
+      const ptr = cCur[v]++;
+      this.vClosureIdx[ptr] = cIdx;
+      this.vClosureSide[ptr] = side;
+      this.vClosureWeight[ptr] = w;
+    };
+    for (let c = 0; c < this.closures.length; c += 1) {
+      const cl = this.closures[c];
+      pushCl(cl.a0, c, 0, cl.wa0);
+      pushCl(cl.a1, c, 0, cl.wa1);
+      pushCl(cl.a2, c, 0, cl.wa2);
+      pushCl(cl.b0, c, 1, cl.wb0);
+      pushCl(cl.b1, c, 1, cl.wb1);
+      pushCl(cl.b2, c, 1, cl.wb2);
+    }
   }
 
   /**
@@ -1319,10 +1794,52 @@ export class UnifiedAvbdThinShellSolver {
     this.inertiaTarget.set(this.restPos3d);
     this.vel.fill(0);
     this.contactActive.fill(0);
+    this.contactBodyIdx.fill(-1);
     this.activeVtCount = 0;
     this.activeRigidFaceCount = 0;
     this.vtHead.fill(-1);
     this.rfHead.fill(-1);
+    for (const body of this.dynamicBodies) {
+      body.pos[0] = body.restCenter[0];
+      body.pos[1] = body.restCenter[1];
+      body.pos[2] = body.restCenter[2];
+      body.prevPos[0] = body.restCenter[0];
+      body.prevPos[1] = body.restCenter[1];
+      body.prevPos[2] = body.restCenter[2];
+      body.inertiaPos[0] = body.restCenter[0];
+      body.inertiaPos[1] = body.restCenter[1];
+      body.inertiaPos[2] = body.restCenter[2];
+      body.vel[0] = 0;
+      body.vel[1] = 0;
+      body.vel[2] = 0;
+      body.quat[0] = 0;
+      body.quat[1] = 0;
+      body.quat[2] = 0;
+      body.quat[3] = 1;
+      body.prevQuat[0] = 0;
+      body.prevQuat[1] = 0;
+      body.prevQuat[2] = 0;
+      body.prevQuat[3] = 1;
+      body.inertiaQuat[0] = 0;
+      body.inertiaQuat[1] = 0;
+      body.inertiaQuat[2] = 0;
+      body.inertiaQuat[3] = 1;
+      body.omega[0] = 0;
+      body.omega[1] = 0;
+      body.omega[2] = 0;
+      quatToRotMatrix(body.quat, body.rot);
+      quatToRotMatrix(body.prevQuat, body.prevRot);
+      body.contactVerts.length = 0;
+      body.contactFaces.length = 0;
+    }
+    for (const cl of this.closures) {
+      cl.engaged = cl.initiallyClosed;
+      cl.manualLockedOpen = !cl.initiallyClosed;
+      cl.rearmRequired = !cl.initiallyClosed;
+      cl.cooldownSec = 0;
+      cl.lastTensionN = 0;
+      cl.cPrev = 0;
+    }
     for (const dp of this.dartPairs) {
       dp.mu = dp.baseMu;
       dp.lx = 0;
@@ -1387,7 +1904,13 @@ export class UnifiedAvbdThinShellSolver {
         this.grabWeightByVertex.set(dof, w);
       }
     }
-    this.activeGrab = { vertexIndex: globalIdx, target, falloff };
+    this.activeGrab = { panelName, vertexIndex: globalIdx, target, falloff };
+    // Allow dragging an explicitly opened flap back onto the body to auto-snap shut!
+    for (const cl of this.closures) {
+      if (cl.manualLockedOpen && (cl.panelA === panelName || cl.panelB === panelName)) {
+        cl.manualLockedOpen = false;
+      }
+    }
   }
 
   moveGrab(target: [number, number, number]): void {
@@ -1433,6 +1956,100 @@ export class UnifiedAvbdThinShellSolver {
     return this.activeRigidFaceCount;
   }
 
+  getDynamicBodyCount(): number {
+    return this.dynamicBodies.length;
+  }
+
+  getSupportFormPoses(): DynamicSupportBodyPose[] {
+    const out: DynamicSupportBodyPose[] = [];
+    for (const body of this.dynamicBodies) {
+      out.push({
+        name: body.name,
+        position: [body.pos[0], body.pos[1], body.pos[2]],
+        quaternion: [body.quat[0], body.quat[1], body.quat[2], body.quat[3]],
+        linearVelocity: [body.vel[0], body.vel[1], body.vel[2]],
+        angularVelocity: [body.omega[0], body.omega[1], body.omega[2]],
+        massKg: body.massKg,
+        isDynamic: true,
+      });
+    }
+    for (const st of this.staticFormMeta) {
+      out.push({
+        name: st.name,
+        position: [st.restCenter[0], st.restCenter[1], st.restCenter[2]],
+        quaternion: [0, 0, 0, 1],
+        linearVelocity: [0, 0, 0],
+        angularVelocity: [0, 0, 0],
+        massKg: 0,
+        isDynamic: false,
+      });
+    }
+    return out;
+  }
+
+  getClosureStates(): ClosureLiveState[] {
+    return this.closures.map((cl) => ({
+      name: cl.name,
+      kind: cl.kind,
+      engaged: cl.engaged,
+      gapMm: Number(cl.lastGapMm.toFixed(2)),
+      tensionN: Number(cl.lastTensionN.toFixed(2)),
+      holdingForceN: cl.holdingForceN,
+    }));
+  }
+
+  setAllClosuresEngaged(engaged: boolean): void {
+    const pos = this.pos;
+    for (const cl of this.closures) {
+      if (engaged) {
+        cl.engaged = true;
+        cl.manualLockedOpen = false;
+        cl.rearmRequired = false;
+        cl.cooldownSec = 0;
+      } else {
+        const wasEngaged = cl.engaged;
+        cl.engaged = false;
+        cl.manualLockedOpen = true;
+        cl.rearmRequired = true;
+        cl.cooldownSec = 0.4;
+        cl.lastTensionN = 0;
+        // Subtle outward release impulse in Interactive mode so opening the clasp visibly pops the flap free
+        if (wasEngaged && this.mode === 'interactive') {
+          const [nx, ny, nz] = this.evalClosureSideBNormal(cl);
+          const kick = 0.08;
+          for (const v of [cl.a0, cl.a1, cl.a2]) {
+            if (!this.pinnedVertices.has(v)) {
+              this.vel[v * 3] += nx * kick;
+              this.vel[v * 3 + 1] += ny * kick;
+              this.vel[v * 3 + 2] += nz * kick;
+            }
+          }
+          // Slightly nudge A clear of B if flush
+          for (const v of [cl.a0, cl.a1, cl.a2]) {
+            if (!this.pinnedVertices.has(v)) {
+              pos[v * 3] += nx * 0.0015;
+              pos[v * 3 + 1] += ny * 0.0015;
+              pos[v * 3 + 2] += nz * 0.0015;
+            }
+          }
+        }
+      }
+    }
+    this.stableFrameStreak = 0;
+  }
+
+  private evalClosureSideBNormal(cl: ClosureConstraint): [number, number, number] {
+    const pos = this.pos;
+    const b0 = cl.b0 * 3, b1 = cl.b1 * 3, b2 = cl.b2 * 3;
+    const e1x = pos[b1] - pos[b0], e1y = pos[b1 + 1] - pos[b0 + 1], e1z = pos[b1 + 2] - pos[b0 + 2];
+    const e2x = pos[b2] - pos[b0], e2y = pos[b2 + 1] - pos[b0 + 1], e2z = pos[b2 + 2] - pos[b0 + 2];
+    const nx = (e1y * e2z - e1z * e2y) * cl.normalSignB;
+    const ny = (e1z * e2x - e1x * e2z) * cl.normalSignB;
+    const nz = (e1x * e2y - e1y * e2x) * cl.normalSignB;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    return [nx / len, ny / len, nz / len];
+  }
+
   /**
    * Snapshots start-of-substep membrane strains & hinge dihedral angles for
    * rigid-motion-invariant Rayleigh strain-rate damping.
@@ -1474,6 +2091,24 @@ export class UnifiedAvbdThinShellSolver {
         Math.hypot(pos[a3] - pos[b3], pos[a3 + 1] - pos[b3 + 1], pos[a3 + 2] - pos[b3 + 2]) -
         sf.restChordM;
     }
+
+    for (let c = 0; c < this.closures.length; c += 1) {
+      const cl = this.closures[c];
+      if (!cl.engaged) {
+        cl.cPrev = 0;
+        continue;
+      }
+      const a0 = cl.a0 * 3, a1 = cl.a1 * 3, a2 = cl.a2 * 3;
+      const b0 = cl.b0 * 3, b1 = cl.b1 * 3, b2 = cl.b2 * 3;
+      const ax = cl.wa0 * pos[a0] + cl.wa1 * pos[a1] + cl.wa2 * pos[a2];
+      const ay = cl.wa0 * pos[a0 + 1] + cl.wa1 * pos[a1 + 1] + cl.wa2 * pos[a2 + 1];
+      const az = cl.wa0 * pos[a0 + 2] + cl.wa1 * pos[a1 + 2] + cl.wa2 * pos[a2 + 2];
+      const bx = cl.wb0 * pos[b0] + cl.wb1 * pos[b1] + cl.wb2 * pos[b2];
+      const by = cl.wb0 * pos[b0 + 1] + cl.wb1 * pos[b1 + 1] + cl.wb2 * pos[b2 + 1];
+      const bz = cl.wb0 * pos[b0 + 2] + cl.wb1 * pos[b1 + 2] + cl.wb2 * pos[b2 + 2];
+      const d = Math.hypot(ax - bx, ay - by, az - bz);
+      cl.cPrev = Math.max(0, d - cl.restGapM);
+    }
   }
 
   /**
@@ -1484,12 +2119,19 @@ export class UnifiedAvbdThinShellSolver {
   private detectSubstepContacts(): void {
     const nVerts = this.vertexCount;
     this.contactActive.fill(0);
+    this.contactBodyIdx.fill(-1);
     this.activeRigidFaceCount = 0;
     this.rfHead.fill(-1);
     this.rfRefCount = 0;
     this.activeVtCount = 0;
     this.vtHead.fill(-1);
     this.vtRefCount = 0;
+    for (let b = 0; b < this.dynamicBodies.length; b += 1) {
+      const body = this.dynamicBodies[b];
+      body.contactVerts.length = 0;
+      body.contactFaces.length = 0;
+      quatToRotMatrix(body.quat, body.rot);
+    }
 
     const pos = this.pos;
     const out = this.queryOut;
@@ -1497,7 +2139,7 @@ export class UnifiedAvbdThinShellSolver {
 
     if (this.colliders.length > 0) {
       this.contactVertDist.fill(1.0);
-      // 1a. Per-vertex rigid collider half-spaces
+      // 1a. Per-vertex rigid collider half-spaces (static & 6-DOF dynamic bodies)
       for (let i = 0; i < nVerts; i += 1) {
         if (this.invMass[i] === 0 || this.pinnedVertices.has(i)) continue;
         const i3 = i * 3;
@@ -1508,6 +2150,7 @@ export class UnifiedAvbdThinShellSolver {
 
         let bestDist = margin + detectBand;
         let hit = false;
+        let bestColliderIdx = -1;
         let bNx = 0;
         let bNy = 1;
         let bNz = 0;
@@ -1515,6 +2158,7 @@ export class UnifiedAvbdThinShellSolver {
           if (!this.colliders[c].query(px, py, pz, out)) continue;
           if (out.distanceM < bestDist) {
             bestDist = out.distanceM;
+            bestColliderIdx = c;
             bNx = out.nx;
             bNy = out.ny;
             bNz = out.nz;
@@ -1523,16 +2167,35 @@ export class UnifiedAvbdThinShellSolver {
         }
         if (hit) {
           this.contactVertDist[i] = bestDist;
-          // Curvature-aware ridge margin: smoothly lifts upward-sloping curved ridges
-          // (e.g., shoulder cap where ny > 0.15) so CDT triangle chords clear convex ridges cleanly,
-          // while keeping vertical waist/bust clearance razor-tight!
-          const ridgeBoost = bNy > 0.06 ? (bNy - 0.06) * 0.0098 : 0;
-          const effMargin = margin + ridgeBoost;
+          const bodyIdx = this.colliderDynamicBodyIdx[bestColliderIdx] ?? -1;
+          // Curvature-aware ridge margin on static mannequins/forms; crisp leather-thickness margin (+1.6mm)
+          // on dynamic rigid payloads so they nest cleanly inside finished gusset depth & sit flat on the base!
+          const ridgeBoost = bodyIdx < 0 && bNy > 0.06 ? (bNy - 0.06) * 0.0098 : 0;
+          const effMargin =
+            bodyIdx >= 0 ? this.thicknessOfVertex[i] * 0.5 + 0.0016 : margin + ridgeBoost;
           this.contactActive[i] = 1;
-          this.contactPlaneNx[i] = bNx;
-          this.contactPlaneNy[i] = bNy;
-          this.contactPlaneNz[i] = bNz;
-          this.contactPlaneOffset[i] = bNx * px + bNy * py + bNz * pz - bestDist + effMargin;
+          this.contactBodyIdx[i] = bodyIdx;
+          this.contactEffMargin[i] = effMargin;
+          if (bodyIdx >= 0) {
+            const body = this.dynamicBodies[bodyIdx];
+            const R = body.rot;
+            // World surface point on body: s = p - bestDist * n
+            const sx = px - bestDist * bNx - body.pos[0];
+            const sy = py - bestDist * bNy - body.pos[1];
+            const sz = pz - bestDist * bNz - body.pos[2];
+            this.contactLocalPx[i] = R[0] * sx + R[3] * sy + R[6] * sz;
+            this.contactLocalPy[i] = R[1] * sx + R[4] * sy + R[7] * sz;
+            this.contactLocalPz[i] = R[2] * sx + R[5] * sy + R[8] * sz;
+            this.contactLocalNx[i] = R[0] * bNx + R[3] * bNy + R[6] * bNz;
+            this.contactLocalNy[i] = R[1] * bNx + R[4] * bNy + R[7] * bNz;
+            this.contactLocalNz[i] = R[2] * bNx + R[5] * bNy + R[8] * bNz;
+            body.contactVerts.push(i);
+          } else {
+            this.contactPlaneNx[i] = bNx;
+            this.contactPlaneNy[i] = bNy;
+            this.contactPlaneNz[i] = bNz;
+            this.contactPlaneOffset[i] = bNx * px + bNy * py + bNz * pz - bestDist + effMargin;
+          }
         }
       }
 
@@ -1548,7 +2211,28 @@ export class UnifiedAvbdThinShellSolver {
         nz: number,
         offset: number,
         kc: number,
+        bodyIdx: number,
+        cx: number,
+        cy: number,
+        cz: number,
+        bestDist: number,
+        effMargin: number,
       ): void => {
+        let localPx = 0, localPy = 0, localPz = 0;
+        let localNx = 0, localNy = 0, localNz = 0;
+        if (bodyIdx >= 0) {
+          const body = this.dynamicBodies[bodyIdx];
+          const R = body.rot;
+          const sx = cx - bestDist * nx - body.pos[0];
+          const sy = cy - bestDist * ny - body.pos[1];
+          const sz = cz - bestDist * nz - body.pos[2];
+          localPx = R[0] * sx + R[3] * sy + R[6] * sz;
+          localPy = R[1] * sx + R[4] * sy + R[7] * sz;
+          localPz = R[2] * sx + R[5] * sy + R[8] * sz;
+          localNx = R[0] * nx + R[3] * ny + R[6] * nz;
+          localNy = R[1] * nx + R[4] * ny + R[7] * nz;
+          localNz = R[2] * nx + R[5] * ny + R[8] * nz;
+        }
         const idx = this.activeRigidFaceCount++;
         if (idx < this.rigidFaceContacts.length) {
           const entry = this.rigidFaceContacts[idx];
@@ -1563,8 +2247,39 @@ export class UnifiedAvbdThinShellSolver {
           entry.nz = nz;
           entry.offset = offset;
           entry.kc = kc;
+          entry.bodyIdx = bodyIdx;
+          entry.localPx = localPx;
+          entry.localPy = localPy;
+          entry.localPz = localPz;
+          entry.localNx = localNx;
+          entry.localNy = localNy;
+          entry.localNz = localNz;
+          entry.effMargin = effMargin;
         } else {
-          this.rigidFaceContacts.push({ v0, v1, v2, w0, w1, w2, nx, ny, nz, offset, kc });
+          this.rigidFaceContacts.push({
+            v0,
+            v1,
+            v2,
+            w0,
+            w1,
+            w2,
+            nx,
+            ny,
+            nz,
+            offset,
+            kc,
+            bodyIdx,
+            localPx,
+            localPy,
+            localPz,
+            localNx,
+            localNy,
+            localNz,
+            effMargin,
+          });
+        }
+        if (bodyIdx >= 0) {
+          this.dynamicBodies[bodyIdx].contactFaces.push(idx);
         }
         const slots = v2 >= 0 ? 3 : 2;
         this.ensureRfRefCapacity(this.rfRefCount + slots);
@@ -1600,11 +2315,13 @@ export class UnifiedAvbdThinShellSolver {
 
         let bestDist = effMargin + faceDetectBand;
         let hit = false;
+        let bestColliderIdx = -1;
         let bNx = 0, bNy = 1, bNz = 0;
         for (let c = 0; c < this.colliders.length; c += 1) {
           if (!this.colliders[c].query(mx, my, mz, out)) continue;
           if (out.distanceM < bestDist) {
             bestDist = out.distanceM;
+            bestColliderIdx = c;
             bNx = out.nx;
             bNy = out.ny;
             bNz = out.nz;
@@ -1624,6 +2341,12 @@ export class UnifiedAvbdThinShellSolver {
             bNz,
             bNx * mx + bNy * my + bNz * mz - bestDist + effMargin,
             this.edgeContactK[e] * 0.5,
+            this.colliderDynamicBodyIdx[bestColliderIdx] ?? -1,
+            mx,
+            my,
+            mz,
+            bestDist,
+            effMargin,
           );
         }
       }
@@ -1650,11 +2373,13 @@ export class UnifiedAvbdThinShellSolver {
 
         let bestDist = effMargin + faceDetectBand;
         let hit = false;
+        let bestColliderIdx = -1;
         let bNx = 0, bNy = 1, bNz = 0;
         for (let c = 0; c < this.colliders.length; c += 1) {
           if (!this.colliders[c].query(cx, cy, cz, out)) continue;
           if (out.distanceM < bestDist) {
             bestDist = out.distanceM;
+            bestColliderIdx = c;
             bNx = out.nx;
             bNy = out.ny;
             bNz = out.nz;
@@ -1674,6 +2399,12 @@ export class UnifiedAvbdThinShellSolver {
             bNz,
             bNx * cx + bNy * cy + bNz * cz - bestDist + effMargin,
             this.triContactK[t] * 0.5,
+            this.colliderDynamicBodyIdx[bestColliderIdx] ?? -1,
+            cx,
+            cy,
+            cz,
+            bestDist,
+            effMargin,
           );
         }
       }
@@ -2032,7 +2763,87 @@ export class UnifiedAvbdThinShellSolver {
       }
     }
 
-    // 6. Rigid Contact Convex Half-Space (fixed per substep -> exact C1 convex quadratic, zero normal chatter!)
+    // 5c. Incident First-Class Bag Closures (`turn_lock` / `magnetic_snap`)
+    // Strictly conservative central-force potential E = 0.5 * k * max(0, ||pA - pB|| - targetDist)^2:
+    // conserves linear AND angular momentum identically (zero phantom couple!) while V-T maintains exact layer standoff!
+    const cEnd = this.vClosureOff[vi + 1];
+    if (cEnd > this.vClosureOff[vi]) {
+      for (let ptr = this.vClosureOff[vi]; ptr < cEnd; ptr += 1) {
+        const cl = this.closures[this.vClosureIdx[ptr]];
+        if (!cl.engaged) continue;
+        const isB = this.vClosureSide[ptr] === 1;
+        const bw = this.vClosureWeight[ptr];
+
+        const a0 = cl.a0 * 3, a1 = cl.a1 * 3, a2 = cl.a2 * 3;
+        const b0 = cl.b0 * 3, b1 = cl.b1 * 3, b2 = cl.b2 * 3;
+        const ax = cl.wa0 * pos[a0] + cl.wa1 * pos[a1] + cl.wa2 * pos[a2];
+        const ay = cl.wa0 * pos[a0 + 1] + cl.wa1 * pos[a1 + 1] + cl.wa2 * pos[a2 + 1];
+        const az = cl.wa0 * pos[a0 + 2] + cl.wa1 * pos[a1 + 2] + cl.wa2 * pos[a2 + 2];
+        const bx = cl.wb0 * pos[b0] + cl.wb1 * pos[b1] + cl.wb2 * pos[b2];
+        const by = cl.wb0 * pos[b0 + 1] + cl.wb1 * pos[b1 + 1] + cl.wb2 * pos[b2 + 1];
+        const bz = cl.wb0 * pos[b0 + 2] + cl.wb1 * pos[b1 + 2] + cl.wb2 * pos[b2 + 2];
+
+        const rx = ax - bx;
+        const ry = ay - by;
+        const rz = az - bz;
+        const d = Math.hypot(rx, ry, rz);
+        const targetDist = cl.restGapM + (cl.initialDistM - cl.restGapM) * (1 - stitchProgress);
+        if (d > targetDist + 1e-6 && d > 1e-8) {
+          const invD = 1 / d;
+          const nx = rx * invD;
+          const ny = ry * invD;
+          const nz = rz * invD;
+          const C = d - targetDist;
+          const kEff = cl.kClasp * (0.25 + 0.75 * stitchProgress);
+          const damp = cl.betaClasp * invH;
+          const f = Math.max(0, kEff * (C + damp * (C - cl.cPrev)));
+          const signW = isB ? -bw : bw;
+          gx += signW * f * nx;
+          gy += signW * f * ny;
+          gz += signW * f * nz;
+          const bw2 = bw * bw;
+          const kAxial = bw2 * kEff * (1 + damp);
+          const kTang = bw2 * f * invD;
+          const kDiff = kAxial - kTang;
+          h00 += kTang + kDiff * nx * nx;
+          h01 += kDiff * nx * ny;
+          h02 += kDiff * nx * nz;
+          h11 += kTang + kDiff * ny * ny;
+          h12 += kDiff * ny * nz;
+          h22 += kTang + kDiff * nz * nz;
+        }
+      }
+    }
+
+    // 5d. Unilateral Long-Range Attachment (LRA) Inextensible Strap Tether (active only when taut!)
+    const lra = this.lraTetherByVertex.get(vi);
+    if (lra) {
+      const rx = px - lra.anchorX;
+      const ry = py - lra.anchorY;
+      const rz = pz - lra.anchorZ;
+      const dist = Math.hypot(rx, ry, rz);
+      if (dist > lra.maxLenM && dist > 1e-8) {
+        const invD = 1 / dist;
+        const nx = rx * invD;
+        const ny = ry * invD;
+        const nz = rz * invD;
+        const C = dist - lra.maxLenM;
+        const f = lra.kLra * C;
+        gx += f * nx;
+        gy += f * ny;
+        gz += f * nz;
+        const kTang = f * invD;
+        const kDiff = lra.kLra - kTang;
+        h00 += kTang + kDiff * nx * nx;
+        h01 += kDiff * nx * ny;
+        h02 += kDiff * nx * nz;
+        h11 += kTang + kDiff * ny * ny;
+        h12 += kDiff * ny * nz;
+        h22 += kTang + kDiff * nz * nz;
+      }
+    }
+
+    // 6. Rigid Contact Convex Half-Space (static colliders & live 6-DOF dynamic rigid payloads)
     //    + Tabletop Ground Plane + Smooth VBD/IPC Coulomb Friction
     let inContact = false;
     const halfThick = this.thicknessOfVertex[vi] * 0.5;
@@ -2045,10 +2856,37 @@ export class UnifiedAvbdThinShellSolver {
     const epsU = this.mode === 'pro' ? 0.00015 : 0.00025;
 
     if (this.contactActive[vi]) {
-      const nx = this.contactPlaneNx[vi];
-      const ny = this.contactPlaneNy[vi];
-      const nz = this.contactPlaneNz[vi];
-      const phi = this.contactPlaneOffset[vi] - (nx * px + ny * py + nz * pz);
+      const bodyIdx = this.contactBodyIdx[vi];
+      let nx: number, ny: number, nz: number, phi: number;
+      let relDx = dxPrevX, relDy = dxPrevY, relDz = dxPrevZ;
+
+      if (bodyIdx >= 0) {
+        const body = this.dynamicBodies[bodyIdx];
+        const R = body.rot;
+        const Rp = body.prevRot;
+        const lpx = this.contactLocalPx[vi], lpy = this.contactLocalPy[vi], lpz = this.contactLocalPz[vi];
+        const lnx = this.contactLocalNx[vi], lny = this.contactLocalNy[vi], lnz = this.contactLocalNz[vi];
+        const swx = body.pos[0] + R[0] * lpx + R[1] * lpy + R[2] * lpz;
+        const swy = body.pos[1] + R[3] * lpx + R[4] * lpy + R[5] * lpz;
+        const swz = body.pos[2] + R[6] * lpx + R[7] * lpy + R[8] * lpz;
+        nx = R[0] * lnx + R[1] * lny + R[2] * lnz;
+        ny = R[3] * lnx + R[4] * lny + R[5] * lnz;
+        nz = R[6] * lnx + R[7] * lny + R[8] * lnz;
+        phi = this.contactEffMargin[vi] - (nx * (px - swx) + ny * (py - swy) + nz * (pz - swz));
+        // Frame-invariant relative slip between leather vertex and moving rigid payload!
+        const spx = body.prevPos[0] + Rp[0] * lpx + Rp[1] * lpy + Rp[2] * lpz;
+        const spy = body.prevPos[1] + Rp[3] * lpx + Rp[4] * lpy + Rp[5] * lpz;
+        const spz = body.prevPos[2] + Rp[6] * lpx + Rp[7] * lpy + Rp[8] * lpz;
+        relDx = dxPrevX - (swx - spx);
+        relDy = dxPrevY - (swy - spy);
+        relDz = dxPrevZ - (swz - spz);
+      } else {
+        nx = this.contactPlaneNx[vi];
+        ny = this.contactPlaneNy[vi];
+        nz = this.contactPlaneNz[vi];
+        phi = this.contactPlaneOffset[vi] - (nx * px + ny * py + nz * pz);
+      }
+
       if (phi > 0) {
         inContact = true;
         const kc = this.contactStiffOfVertex[vi];
@@ -2066,10 +2904,10 @@ export class UnifiedAvbdThinShellSolver {
 
         // Smooth VBD/IPC Coulomb friction in contact tangent plane
         if (muFric > 1e-4 && fn > 0) {
-          const dn = dxPrevX * nx + dxPrevY * ny + dxPrevZ * nz;
-          const tx = dxPrevX - dn * nx;
-          const ty = dxPrevY - dn * ny;
-          const tz = dxPrevZ - dn * nz;
+          const dn = relDx * nx + relDy * ny + relDz * nz;
+          const tx = relDx - dn * nx;
+          const ty = relDy - dn * ny;
+          const tz = relDz - dn * nz;
           const u = Math.hypot(tx, ty, tz);
           if (u > 1e-12) {
             const maxFric = muFric * fn;
@@ -2156,20 +2994,33 @@ export class UnifiedAvbdThinShellSolver {
         cy += rc.w2 * pos[c3 + 1];
         cz += rc.w2 * pos[c3 + 2];
       }
-      const phi = rc.offset - (rc.nx * cx + rc.ny * cy + rc.nz * cz);
+      let rnx = rc.nx, rny = rc.ny, rnz = rc.nz, phi: number;
+      if (rc.bodyIdx >= 0) {
+        const body = this.dynamicBodies[rc.bodyIdx];
+        const R = body.rot;
+        const swx = body.pos[0] + R[0] * rc.localPx + R[1] * rc.localPy + R[2] * rc.localPz;
+        const swy = body.pos[1] + R[3] * rc.localPx + R[4] * rc.localPy + R[5] * rc.localPz;
+        const swz = body.pos[2] + R[6] * rc.localPx + R[7] * rc.localPy + R[8] * rc.localPz;
+        rnx = R[0] * rc.localNx + R[1] * rc.localNy + R[2] * rc.localNz;
+        rny = R[3] * rc.localNx + R[4] * rc.localNy + R[5] * rc.localNz;
+        rnz = R[6] * rc.localNx + R[7] * rc.localNy + R[8] * rc.localNz;
+        phi = rc.effMargin - (rnx * (cx - swx) + rny * (cy - swy) + rnz * (cz - swz));
+      } else {
+        phi = rc.offset - (rnx * cx + rny * cy + rnz * cz);
+      }
       if (phi > 0) {
         inContact = true;
         const wFn = w * rc.kc * phi;
-        gx -= wFn * rc.nx;
-        gy -= wFn * rc.ny;
-        gz -= wFn * rc.nz;
+        gx -= wFn * rnx;
+        gy -= wFn * rny;
+        gz -= wFn * rnz;
         const w2Kc = w * w * rc.kc;
-        h00 += w2Kc * rc.nx * rc.nx;
-        h01 += w2Kc * rc.nx * rc.ny;
-        h02 += w2Kc * rc.nx * rc.nz;
-        h11 += w2Kc * rc.ny * rc.ny;
-        h12 += w2Kc * rc.ny * rc.nz;
-        h22 += w2Kc * rc.nz * rc.nz;
+        h00 += w2Kc * rnx * rnx;
+        h01 += w2Kc * rnx * rny;
+        h02 += w2Kc * rnx * rnz;
+        h11 += w2Kc * rny * rny;
+        h12 += w2Kc * rny * rnz;
+        h22 += w2Kc * rnz * rnz;
       }
     }
 
@@ -2345,18 +3196,53 @@ export class UnifiedAvbdThinShellSolver {
       const floorMargin = this.thicknessOfVertex[i] * 0.5 + 0.0016;
       for (let c = 0; c < this.colliders.length; c += 1) {
         if (!this.colliders[c].query(pos[i3], pos[i3 + 1], pos[i3 + 2], out)) continue;
-        const ridgeFloor = out.ny > 0.06 ? (out.ny - 0.06) * 0.0065 : 0;
-        const effFloor = floorMargin + ridgeFloor;
+        const bodyIdx = this.colliderDynamicBodyIdx[c] ?? -1;
+        const ridgeFloor = bodyIdx < 0 && out.ny > 0.06 ? (out.ny - 0.06) * 0.0065 : 0;
+        // Dynamic rigid bodies resolve contacts variationally at +3.6mm; keep emergency floor tight (+0.4mm)
+        // and split any residual projection by inverse mass (Newton's 3rd Law -> zero one-way ratchet!).
+        const effFloor = bodyIdx >= 0 ? this.thicknessOfVertex[i] * 0.5 + 0.0004 : floorMargin + ridgeFloor;
         if (out.distanceM < effFloor) {
           const push = effFloor - out.distanceM;
-          pos[i3] += out.nx * push;
-          pos[i3 + 1] += out.ny * push;
-          pos[i3 + 2] += out.nz * push;
+          if (bodyIdx >= 0) {
+            const body = this.dynamicBodies[bodyIdx];
+            const wV = this.invMass[i];
+            const wB = body.invMass;
+            const invSum = 1 / Math.max(1e-12, wV + wB);
+            const sV = push * wV * invSum;
+            const sB = push * wB * invSum;
+            pos[i3] += out.nx * sV;
+            pos[i3 + 1] += out.ny * sV;
+            pos[i3 + 2] += out.nz * sV;
+            body.pos[0] -= out.nx * sB;
+            body.pos[1] -= out.ny * sB;
+            body.pos[2] -= out.nz * sB;
+          } else {
+            pos[i3] += out.nx * push;
+            pos[i3 + 1] += out.ny * push;
+            pos[i3 + 2] += out.nz * push;
+          }
         }
       }
       if (this.enableGroundPlane) {
         const floorY = this.groundY + this.thicknessOfVertex[i] * 0.5;
         if (pos[i3 + 1] < floorY) pos[i3 + 1] = floorY;
+      }
+    }
+
+    // Clamp dynamic rigid bodies above tabletop floor
+    if (this.enableGroundPlane && this.dynamicBodies.length > 0) {
+      const bodyFloor = this.groundY + 0.0014;
+      for (let b = 0; b < this.dynamicBodies.length; b += 1) {
+        const body = this.dynamicBodies[b];
+        const R = body.rot;
+        const cx = Math.max(0, body.halfExtents[0] - body.cornerRadius);
+        const cy = Math.max(0, body.halfExtents[1] - body.cornerRadius);
+        const cz = Math.max(0, body.halfExtents[2] - body.cornerRadius);
+        const maxDrop = Math.abs(R[3]) * cx + Math.abs(R[4]) * cy + Math.abs(R[5]) * cz + body.cornerRadius;
+        const lowestY = body.pos[1] - maxDrop;
+        if (lowestY < bodyFloor) {
+          body.pos[1] += bodyFloor - lowestY;
+        }
       }
     }
 
@@ -2385,14 +3271,16 @@ export class UnifiedAvbdThinShellSolver {
         const floorMargin = halfT + 0.0005;
         for (let c = 0; c < this.colliders.length; c += 1) {
           if (!this.colliders[c].query(cx, cy, cz, out)) continue;
-          const effFloor = floorMargin;
+          const bodyIdx = this.colliderDynamicBodyIdx[c] ?? -1;
+          const effFloor = bodyIdx >= 0 ? halfT + 0.0002 : floorMargin;
           if (out.distanceM < effFloor) {
             const push = effFloor - out.distanceM;
             const wa = this.pinnedVertices.has(rc.v0) ? 0 : this.invMass[rc.v0] * rc.w0;
             const wb = this.pinnedVertices.has(rc.v1) ? 0 : this.invMass[rc.v1] * rc.w1;
             const wc =
               rc.v2 >= 0 && !this.pinnedVertices.has(rc.v2) ? this.invMass[rc.v2] * rc.w2 : 0;
-            const denom = wa * rc.w0 + wb * rc.w1 + (rc.v2 >= 0 ? wc * rc.w2 : 0);
+            const wBody = bodyIdx >= 0 ? this.dynamicBodies[bodyIdx].invMass : 0;
+            const denom = wa * rc.w0 + wb * rc.w1 + (rc.v2 >= 0 ? wc * rc.w2 : 0) + wBody;
             if (denom > 1e-12) {
               const s = push / denom;
               if (wa > 0) {
@@ -2411,6 +3299,12 @@ export class UnifiedAvbdThinShellSolver {
                 pos[c3 + 1] += out.ny * s * wc;
                 pos[c3 + 2] += out.nz * s * wc;
               }
+              if (wBody > 0 && bodyIdx >= 0) {
+                const body = this.dynamicBodies[bodyIdx];
+                body.pos[0] -= out.nx * s * wBody;
+                body.pos[1] -= out.ny * s * wBody;
+                body.pos[2] -= out.nz * s * wBody;
+              }
             }
           }
         }
@@ -2427,6 +3321,10 @@ export class UnifiedAvbdThinShellSolver {
     const gAbs = Math.abs(this.gravityY);
     for (let i = 0; i < this.vertexCount; i += 1) {
       pe += this.mass[i] * gAbs * Math.max(0, pos[i * 3 + 1]);
+    }
+    for (let b = 0; b < this.dynamicBodies.length; b += 1) {
+      const body = this.dynamicBodies[b];
+      pe += body.massKg * gAbs * Math.max(0, body.pos[1]);
     }
     for (let t = 0; t < this.membraneTris.length; t += 1) {
       const m = this.membraneTris[t];
@@ -2445,6 +3343,426 @@ export class UnifiedAvbdThinShellSolver {
       pe += 0.5 * (m.ku * cu * cu + m.kv * cv * cv + m.ks * cuv * cuv);
     }
     return pe;
+  }
+
+  /**
+   * Implicit Euler prediction for all 6-DOF dynamic rigid payloads before inner VBD sweeps.
+   */
+  private predictDynamicBodies(h: number, effGy: number): void {
+    const linCarry = this.mode === 'pro' ? Math.exp(-8.0 * h) : Math.exp(-2.8 * h);
+    const angCarry = this.mode === 'pro' ? Math.exp(-10.0 * h) : Math.exp(-4.5 * h);
+    for (let b = 0; b < this.dynamicBodies.length; b += 1) {
+      const body = this.dynamicBodies[b];
+      body.prevPos[0] = body.pos[0];
+      body.prevPos[1] = body.pos[1];
+      body.prevPos[2] = body.pos[2];
+      body.prevQuat[0] = body.quat[0];
+      body.prevQuat[1] = body.quat[1];
+      body.prevQuat[2] = body.quat[2];
+      body.prevQuat[3] = body.quat[3];
+      quatToRotMatrix(body.prevQuat, body.prevRot);
+
+      const vx = body.vel[0] * linCarry;
+      const vy = body.vel[1] * linCarry;
+      const vz = body.vel[2] * linCarry;
+      body.inertiaPos[0] = body.pos[0] + vx * h;
+      body.inertiaPos[1] = body.pos[1] + vy * h + effGy * h * h;
+      body.inertiaPos[2] = body.pos[2] + vz * h;
+
+      const wx = body.omega[0] * angCarry;
+      const wy = body.omega[1] * angCarry;
+      const wz = body.omega[2] * angCarry;
+      body.inertiaQuat[0] = body.quat[0];
+      body.inertiaQuat[1] = body.quat[1];
+      body.inertiaQuat[2] = body.quat[2];
+      body.inertiaQuat[3] = body.quat[3];
+      integrateQuatByDelta(body.inertiaQuat, wx * h, wy * h, wz * h);
+
+      // Conservative half-step warm start (matches soft-shell VBD warm start!)
+      body.pos[0] += vx * h * 0.5;
+      body.pos[1] += (vy * h + effGy * h * h) * 0.5;
+      body.pos[2] += vz * h * 0.5;
+      integrateQuatByDelta(body.quat, wx * h * 0.5, wy * h * 0.5, wz * h * 0.5);
+      quatToRotMatrix(body.quat, body.rot);
+    }
+  }
+
+  /**
+   * Coupled 6-DOF VBD block solve for each dynamic rigid payload (3x3 linear + 3x3 angular Cholesky),
+   * minimizing the exact same contact + tabletop + inertial variational potential as the leather shell!
+   */
+  private solveDynamicBodies(invH2: number, frictionScale: number): void {
+    if (this.dynamicBodies.length === 0) return;
+    const pos = this.pos;
+    const prevPos = this.prevPos;
+    const epsU = this.mode === 'pro' ? 0.0002 : 0.00035;
+    const thetaErr: [number, number, number] = [0, 0, 0];
+
+    for (let b = 0; b < this.dynamicBodies.length; b += 1) {
+      const body = this.dynamicBodies[b];
+      const R = body.rot;
+      const Rp = body.prevRot;
+
+      // 1. Linear & angular inertial terms
+      const mInvH2 = body.massKg * invH2;
+      let gx = mInvH2 * (body.pos[0] - body.inertiaPos[0]);
+      let gy = mInvH2 * (body.pos[1] - body.inertiaPos[1]);
+      let gz = mInvH2 * (body.pos[2] - body.inertiaPos[2]);
+      let hx00 = mInvH2, hx01 = 0, hx02 = 0, hx11 = mInvH2, hx12 = 0, hx22 = mInvH2;
+
+      // World inertia tensor Iw = R * diag(Ix, Iy, Iz) * R^T
+      const Ix = body.localInertia[0], Iy = body.localInertia[1], Iz = body.localInertia[2];
+      const iw00 = (R[0] * R[0] * Ix + R[1] * R[1] * Iy + R[2] * R[2] * Iz) * invH2;
+      const iw01 = (R[0] * R[3] * Ix + R[1] * R[4] * Iy + R[2] * R[5] * Iz) * invH2;
+      const iw02 = (R[0] * R[6] * Ix + R[1] * R[7] * Iy + R[2] * R[8] * Iz) * invH2;
+      const iw11 = (R[3] * R[3] * Ix + R[4] * R[4] * Iy + R[5] * R[5] * Iz) * invH2;
+      const iw12 = (R[3] * R[6] * Ix + R[4] * R[7] * Iy + R[5] * R[8] * Iz) * invH2;
+      const iw22 = (R[6] * R[6] * Ix + R[7] * R[7] * Iy + R[8] * R[8] * Iz) * invH2;
+
+      quatDeltaAxisAngle(body.quat, body.inertiaQuat, thetaErr);
+      let gtx = iw00 * thetaErr[0] + iw01 * thetaErr[1] + iw02 * thetaErr[2];
+      let gty = iw01 * thetaErr[0] + iw11 * thetaErr[1] + iw12 * thetaErr[2];
+      let gtz = iw02 * thetaErr[0] + iw12 * thetaErr[1] + iw22 * thetaErr[2];
+      let ht00 = iw00, ht01 = iw01, ht02 = iw02, ht11 = iw11, ht12 = iw12, ht22 = iw22;
+
+      // 2. Newton's 3rd Law reaction from all leather vertices touching this rigid payload
+      for (let k = 0; k < body.contactVerts.length; k += 1) {
+        const vi = body.contactVerts[k];
+        const v3 = vi * 3;
+        const lpx = this.contactLocalPx[vi], lpy = this.contactLocalPy[vi], lpz = this.contactLocalPz[vi];
+        const lnx = this.contactLocalNx[vi], lny = this.contactLocalNy[vi], lnz = this.contactLocalNz[vi];
+        const rwx = R[0] * lpx + R[1] * lpy + R[2] * lpz;
+        const rwy = R[3] * lpx + R[4] * lpy + R[5] * lpz;
+        const rwz = R[6] * lpx + R[7] * lpy + R[8] * lpz;
+        const swx = body.pos[0] + rwx;
+        const swy = body.pos[1] + rwy;
+        const swz = body.pos[2] + rwz;
+        const nx = R[0] * lnx + R[1] * lny + R[2] * lnz;
+        const ny = R[3] * lnx + R[4] * lny + R[5] * lnz;
+        const nz = R[6] * lnx + R[7] * lny + R[8] * lnz;
+
+        const phi =
+          this.contactEffMargin[vi] -
+          (nx * (pos[v3] - swx) + ny * (pos[v3 + 1] - swy) + nz * (pos[v3 + 2] - swz));
+        if (phi <= 0) continue;
+
+        const kc = this.contactStiffOfVertex[vi];
+        const fn = kc * phi;
+        gx += fn * nx;
+        gy += fn * ny;
+        gz += fn * nz;
+        hx00 += kc * nx * nx;
+        hx01 += kc * nx * ny;
+        hx02 += kc * nx * nz;
+        hx11 += kc * ny * ny;
+        hx12 += kc * ny * nz;
+        hx22 += kc * nz * nz;
+
+        // rxn = r_w x n_w -> torque gradient g_theta += fn * (r_w x n_w)
+        const jx = rwy * nz - rwz * ny;
+        const jy = rwz * nx - rwx * nz;
+        const jz = rwx * ny - rwy * nx;
+        gtx += fn * jx;
+        gty += fn * jy;
+        gtz += fn * jz;
+        ht00 += kc * jx * jx;
+        ht01 += kc * jx * jy;
+        ht02 += kc * jx * jz;
+        ht11 += kc * jy * jy;
+        ht12 += kc * jy * jz;
+        ht22 += kc * jz * jz;
+
+        // Coupled Coulomb friction reaction (keeps leather & payload gripping cleanly together!)
+        const muFric = this.frictionOfVertex[vi] * frictionScale;
+        if (muFric > 1e-4) {
+          const spx = body.prevPos[0] + Rp[0] * lpx + Rp[1] * lpy + Rp[2] * lpz;
+          const spy = body.prevPos[1] + Rp[3] * lpx + Rp[4] * lpy + Rp[5] * lpz;
+          const spz = body.prevPos[2] + Rp[6] * lpx + Rp[7] * lpy + Rp[8] * lpz;
+          // Body slip relative to leather vertex: u_body = (sw - sp) - (p - prevP)
+          const bsx = (swx - spx) - (pos[v3] - prevPos[v3]);
+          const bsy = (swy - spy) - (pos[v3 + 1] - prevPos[v3 + 1]);
+          const bsz = (swz - spz) - (pos[v3 + 2] - prevPos[v3 + 2]);
+          const dn = bsx * nx + bsy * ny + bsz * nz;
+          const tx = bsx - dn * nx;
+          const ty = bsy - dn * ny;
+          const tz = bsz - dn * nz;
+          const u = Math.hypot(tx, ty, tz);
+          if (u > 1e-12) {
+            const maxF = muFric * fn;
+            const kF = u < epsU ? maxF / epsU : maxF / u;
+            const fx = kF * tx;
+            const fy = kF * ty;
+            const fz = kF * tz;
+            gx += fx;
+            gy += fy;
+            gz += fz;
+            hx00 += kF * (1 - nx * nx);
+            hx01 -= kF * nx * ny;
+            hx02 -= kF * nx * nz;
+            hx11 += kF * (1 - ny * ny);
+            hx12 -= kF * ny * nz;
+            hx22 += kF * (1 - nz * nz);
+            // Angular friction gradient: r_w x (kF * t)
+            gtx += rwy * fz - rwz * fy;
+            gty += rwz * fx - rwx * fz;
+            gtz += rwx * fy - rwy * fx;
+            const r2 = rwx * rwx + rwy * rwy + rwz * rwz;
+            ht00 += kF * (r2 - rwx * rwx);
+            ht11 += kF * (r2 - rwy * rwy);
+            ht22 += kF * (r2 - rwz * rwz);
+          }
+        }
+      }
+
+      // 3. Reaction from leather edge-midpoint & triangle-centroid contacts touching this payload
+      for (let k = 0; k < body.contactFaces.length; k += 1) {
+        const rc = this.rigidFaceContacts[body.contactFaces[k]];
+        const a3 = rc.v0 * 3, b3 = rc.v1 * 3;
+        let cx = rc.w0 * pos[a3] + rc.w1 * pos[b3];
+        let cy = rc.w0 * pos[a3 + 1] + rc.w1 * pos[b3 + 1];
+        let cz = rc.w0 * pos[a3 + 2] + rc.w1 * pos[b3 + 2];
+        if (rc.v2 >= 0) {
+          const c3 = rc.v2 * 3;
+          cx += rc.w2 * pos[c3];
+          cy += rc.w2 * pos[c3 + 1];
+          cz += rc.w2 * pos[c3 + 2];
+        }
+        const rwx = R[0] * rc.localPx + R[1] * rc.localPy + R[2] * rc.localPz;
+        const rwy = R[3] * rc.localPx + R[4] * rc.localPy + R[5] * rc.localPz;
+        const rwz = R[6] * rc.localPx + R[7] * rc.localPy + R[8] * rc.localPz;
+        const swx = body.pos[0] + rwx;
+        const swy = body.pos[1] + rwy;
+        const swz = body.pos[2] + rwz;
+        const nx = R[0] * rc.localNx + R[1] * rc.localNy + R[2] * rc.localNz;
+        const ny = R[3] * rc.localNx + R[4] * rc.localNy + R[5] * rc.localNz;
+        const nz = R[6] * rc.localNx + R[7] * rc.localNy + R[8] * rc.localNz;
+        const phi = rc.effMargin - (nx * (cx - swx) + ny * (cy - swy) + nz * (cz - swz));
+        if (phi <= 0) continue;
+
+        const fn = rc.kc * phi;
+        gx += fn * nx;
+        gy += fn * ny;
+        gz += fn * nz;
+        hx00 += rc.kc * nx * nx;
+        hx01 += rc.kc * nx * ny;
+        hx02 += rc.kc * nx * nz;
+        hx11 += rc.kc * ny * ny;
+        hx12 += rc.kc * ny * nz;
+        hx22 += rc.kc * nz * nz;
+
+        const jx = rwy * nz - rwz * ny;
+        const jy = rwz * nx - rwx * nz;
+        const jz = rwx * ny - rwy * nx;
+        gtx += fn * jx;
+        gty += fn * jy;
+        gtz += fn * jz;
+        ht00 += rc.kc * jx * jx;
+        ht01 += rc.kc * jx * jy;
+        ht02 += rc.kc * jx * jz;
+        ht11 += rc.kc * jy * jy;
+        ht12 += rc.kc * jy * jz;
+        ht22 += rc.kc * jz * jz;
+      }
+
+      // 4. Ground plane contact on the 8 rounded-box corners of this dynamic payload
+      //    (sits directly on the tabletop through the bottom leather layer -> authentic flat-base stability!)
+      if (this.enableGroundPlane) {
+        const floorY = this.groundY + 0.0024;
+        const cx = Math.max(0, body.halfExtents[0] - body.cornerRadius);
+        const cy = Math.max(0, body.halfExtents[1] - body.cornerRadius);
+        const cz = Math.max(0, body.halfExtents[2] - body.cornerRadius);
+        const kG = 6500;
+        const muTable = 0.65 * frictionScale;
+        for (let sx = -1; sx <= 1; sx += 2) {
+          for (let sy = -1; sy <= 1; sy += 2) {
+            for (let sz = -1; sz <= 1; sz += 2) {
+              const lx = sx * cx, ly = sy * cy, lz = sz * cz;
+              const rcx = R[0] * lx + R[1] * ly + R[2] * lz;
+              const rcy = R[3] * lx + R[4] * ly + R[5] * lz;
+              const rcz = R[6] * lx + R[7] * ly + R[8] * lz;
+              const yBot = body.pos[1] + rcy - body.cornerRadius;
+              const phiG = floorY - yBot;
+              if (phiG <= 0) continue;
+
+              const fn = kG * phiG;
+              gy -= fn;
+              hx11 += kG;
+
+              // Contact arm r_g = (rcx, rcy - r, rcz); normal e_y = (0, 1, 0)
+              // r_g x e_y = (-rcz, 0, rcx); energy gradient wrt theta = -fn * (r_g x e_y)
+              const jx = rcz;
+              const jz = -rcx;
+              gtx += fn * jx;
+              gtz += fn * jz;
+              ht00 += kG * jx * jx;
+              ht02 += kG * jx * jz;
+              ht22 += kG * jz * jz;
+
+              // Tabletop horizontal Coulomb friction at this touching corner
+              if (muTable > 1e-4) {
+                const prevX = body.prevPos[0] + Rp[0] * lx + Rp[1] * ly + Rp[2] * lz;
+                const prevZ = body.prevPos[2] + Rp[6] * lx + Rp[7] * ly + Rp[8] * lz;
+                const ux = body.pos[0] + rcx - prevX;
+                const uz = body.pos[2] + rcz - prevZ;
+                const u = Math.hypot(ux, uz);
+                if (u > 1e-12) {
+                  const maxF = muTable * fn;
+                  const kF = u < epsU ? maxF / epsU : maxF / u;
+                  const fx = kF * ux;
+                  const fz = kF * uz;
+                  gx += fx;
+                  gz += fz;
+                  hx00 += kF;
+                  hx22 += kF;
+                  const rgy = rcy - body.cornerRadius;
+                  gtx += rgy * fz;
+                  gty += rcz * fx - rcx * fz;
+                  gtz -= rgy * fx;
+                  ht11 += kF * (rcx * rcx + rcz * rcz);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // 5. Solve exact 3x3 linear & 3x3 angular Cholesky Newton updates with trust-region caps
+      solve3x3SpdNeg(hx00, hx01, hx02, hx11, hx12, hx22, gx, gy, gz, this.dxScratch);
+      let dx = this.dxScratch[0], dy = this.dxScratch[1], dz = this.dxScratch[2];
+      const dLen = Math.hypot(dx, dy, dz);
+      if (dLen > 0.008) {
+        const s = 0.008 / dLen;
+        dx *= s;
+        dy *= s;
+        dz *= s;
+      }
+      body.pos[0] += dx;
+      body.pos[1] += dy;
+      body.pos[2] += dz;
+
+      solve3x3SpdNeg(ht00, ht01, ht02, ht11, ht12, ht22, gtx, gty, gtz, this.dxScratch);
+      let tx = this.dxScratch[0], ty = this.dxScratch[1], tz = this.dxScratch[2];
+      const tLen = Math.hypot(tx, ty, tz);
+      if (tLen > 0.05) {
+        const s = 0.05 / tLen;
+        tx *= s;
+        ty *= s;
+        tz *= s;
+      }
+      integrateQuatByDelta(body.quat, tx, ty, tz);
+      quatToRotMatrix(body.quat, body.rot);
+    }
+  }
+
+  /**
+   * Updates Implicit Euler linear & angular velocities for all 6-DOF dynamic payloads.
+   */
+  private finalizeDynamicBodies(invH: number): void {
+    const dTheta: [number, number, number] = [0, 0, 0];
+    const maxLinSpeed = 2.5;
+    const maxAngSpeed = 12.0;
+    for (let b = 0; b < this.dynamicBodies.length; b += 1) {
+      const body = this.dynamicBodies[b];
+      let vx = (body.pos[0] - body.prevPos[0]) * invH;
+      let vy = (body.pos[1] - body.prevPos[1]) * invH;
+      let vz = (body.pos[2] - body.prevPos[2]) * invH;
+      const vLen = Math.hypot(vx, vy, vz);
+      if (vLen > maxLinSpeed) {
+        const s = maxLinSpeed / vLen;
+        vx *= s;
+        vy *= s;
+        vz *= s;
+      }
+      body.vel[0] = vx;
+      body.vel[1] = vy;
+      body.vel[2] = vz;
+
+      quatDeltaAxisAngle(body.quat, body.prevQuat, dTheta);
+      let wx = dTheta[0] * invH;
+      let wy = dTheta[1] * invH;
+      let wz = dTheta[2] * invH;
+      const wLen = Math.hypot(wx, wy, wz);
+      if (wLen > maxAngSpeed) {
+        const s = maxAngSpeed / wLen;
+        wx *= s;
+        wy *= s;
+        wz *= s;
+      }
+      body.omega[0] = wx;
+      body.omega[1] = wy;
+      body.omega[2] = wz;
+    }
+  }
+
+  /**
+   * Interactive closure state machine: measures clasp tension, pops open cleanly when dragged
+   * beyond `holdingForceN`, and auto-snaps shut when brought back within `captureRadiusM`!
+   */
+  private updateClosureStates(h: number, stitchProgress: number): void {
+    const pos = this.pos;
+    for (let c = 0; c < this.closures.length; c += 1) {
+      const cl = this.closures[c];
+      if (cl.cooldownSec > 0) cl.cooldownSec = Math.max(0, cl.cooldownSec - h);
+
+      const a0 = cl.a0 * 3, a1 = cl.a1 * 3, a2 = cl.a2 * 3;
+      const b0 = cl.b0 * 3, b1 = cl.b1 * 3, b2 = cl.b2 * 3;
+      const ax = cl.wa0 * pos[a0] + cl.wa1 * pos[a1] + cl.wa2 * pos[a2];
+      const ay = cl.wa0 * pos[a0 + 1] + cl.wa1 * pos[a1 + 1] + cl.wa2 * pos[a2 + 1];
+      const az = cl.wa0 * pos[a0 + 2] + cl.wa1 * pos[a1 + 2] + cl.wa2 * pos[a2 + 2];
+      const bx = cl.wb0 * pos[b0] + cl.wb1 * pos[b1] + cl.wb2 * pos[b2];
+      const by = cl.wb0 * pos[b0 + 1] + cl.wb1 * pos[b1 + 1] + cl.wb2 * pos[b2 + 1];
+      const bz = cl.wb0 * pos[b0 + 2] + cl.wb1 * pos[b1 + 2] + cl.wb2 * pos[b2 + 2];
+      const rawDist = Math.hypot(ax - bx, ay - by, az - bz);
+      cl.lastGapMm = rawDist * 1000;
+
+      if (cl.engaged) {
+        const stretch = Math.max(0, rawDist - cl.restGapM);
+        const tensionN = cl.kClasp * stretch;
+        cl.lastTensionN = tensionN;
+        if (this.mode === 'interactive' && stitchProgress >= 0.99 && cl.cooldownSec <= 0) {
+          // Break cleanly at exact `holdingForceN` ONLY when the user actively pulls the flap/closure
+          // AWAY from the mating post (prevents breaking while pushing the flap shut onto the clasp!).
+          let grabPullingApart = false;
+          if (
+            this.activeGrab !== null &&
+            (this.activeGrab.panelName === cl.panelA ||
+              this.activeGrab.panelName === cl.panelB ||
+              /flap/i.test(this.activeGrab.panelName))
+          ) {
+            const [tx, ty, tz] = this.activeGrab.target;
+            const targetDistFromB = Math.hypot(tx - bx, ty - by, tz - bz);
+            grabPullingApart = targetDistFromB > cl.restGapM + 0.022;
+          }
+          const canPassiveBreak = this.simTimeSeconds >= 1.2;
+          const breakThresh = grabPullingApart
+            ? cl.holdingForceN
+            : canPassiveBreak
+              ? cl.holdingForceN * 4.5
+              : Number.POSITIVE_INFINITY;
+          if (tensionN > breakThresh) {
+            cl.engaged = false;
+            cl.rearmRequired = true;
+            cl.cooldownSec = 0.45;
+            cl.lastTensionN = 0;
+          }
+        }
+      } else {
+        cl.lastTensionN = 0;
+        if (cl.rearmRequired && rawDist > cl.captureRadiusM * 1.35) {
+          cl.rearmRequired = false;
+        }
+        if (
+          !cl.manualLockedOpen &&
+          !cl.rearmRequired &&
+          cl.cooldownSec <= 0 &&
+          stitchProgress >= 0.99 &&
+          rawDist <= cl.captureRadiusM
+        ) {
+          cl.engaged = true;
+          cl.cooldownSec = 0.25;
+        }
+      }
+    }
   }
 
   /**
@@ -2495,6 +3813,7 @@ export class UnifiedAvbdThinShellSolver {
 
       // 1. Compute Implicit Euler inertial target y = x^n + h * v_damped + h^2 * g
       //    and warm-start x^(0) gently toward y (adaptive inertia warm-start)
+      this.predictDynamicBodies(h, effGy);
       for (let i = 0; i < nVerts; i += 1) {
         const i3 = i * 3;
         prevPos[i3] = pos[i3];
@@ -2548,13 +3867,16 @@ export class UnifiedAvbdThinShellSolver {
           }
         }
         if (isLastIter) lastContacts = contactsThisIter;
+        // Coupled 6-DOF rigid payload Newton update inside the same variational iteration!
+        this.solveDynamicBodies(invH2, frictionScale);
       }
 
       // 3. Coupled V-T barriers are solved monotonically inside VBD Step 2 (6c) with Rayleigh damping
       //    (no post-step hard position jump -> zero artificial velocity spikes!).
 
-      // 4. Update AVBD dual multipliers & adaptive penalties
+      // 4. Update AVBD dual multipliers, adaptive penalties & breakable/snapping closure state machine
       this.updateAvbdDuals(stitchProgress);
+      this.updateClosureStates(h, stitchProgress);
 
       // 5. Enforce strict zero-penetration clearance
       if (this.colliders.length > 0 || this.enableGroundPlane) {
@@ -2562,6 +3884,7 @@ export class UnifiedAvbdThinShellSolver {
       }
 
       // 6. Implicit Euler velocity update v^(n+1) = (x^(n+1) - x^n) / h
+      this.finalizeDynamicBodies(invH);
       const maxSpeed = 2.5;
       const maxSpeedSq = maxSpeed * maxSpeed;
       for (let i = 0; i < nVerts; i += 1) {
@@ -2599,6 +3922,18 @@ export class UnifiedAvbdThinShellSolver {
       sumV2 += v2;
       const v = Math.sqrt(v2);
       if (v > maxV) maxV = v;
+    }
+    for (let b = 0; b < this.dynamicBodies.length; b += 1) {
+      const body = this.dynamicBodies[b];
+      const v2 = body.vel[0] ** 2 + body.vel[1] ** 2 + body.vel[2] ** 2;
+      ke += 0.5 * body.massKg * v2;
+      ke +=
+        0.5 *
+        (body.localInertia[0] * body.omega[0] ** 2 +
+          body.localInertia[1] * body.omega[1] ** 2 +
+          body.localInertia[2] * body.omega[2] ** 2);
+      const bv = Math.sqrt(v2);
+      if (bv > maxV) maxV = bv;
     }
     const rmsV = Math.sqrt(sumV2 / Math.max(1, nVerts));
     const stitchProgress = allWelded

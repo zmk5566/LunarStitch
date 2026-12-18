@@ -17,6 +17,8 @@ import { VirtualComputedMount } from '@lunarstitch/vfs';
 import {
   UnifiedAvbdThinShellSolver,
   type AvbdSolverOptions,
+  type ClosureLiveState,
+  type DynamicSupportBodyPose,
   type ProSolveReport,
   type SolverMode,
   type SolverStepTelemetry,
@@ -59,6 +61,10 @@ export interface PhysicsFrameSnapshot {
     maxGapMm: number;
   };
   collisionAudit: SceneCollisionAudit | null;
+  /** Live 6-DOF poses for dynamic rigid payloads (and rest poses for static forms). */
+  supportFormPoses?: DynamicSupportBodyPose[];
+  /** Live engaged/open state & tension of first-class bag closures. */
+  closureStates?: ClosureLiveState[];
   proReport?: ProSolveReport | null;
   externalBackend?: string | null;
 }
@@ -276,10 +282,14 @@ export class PhysicsService extends Service {
     const mannequins = Object.values(mannequinSvc.getMannequins());
     const supportForms = mannequinSvc.getActiveSupportForms();
     const pinnedCount = (solverIr.pinnedVertices ?? []).reduce((s, g) => s + g.localVertexIndices.length, 0);
+    const closureSig = (solverIr.closures ?? [])
+      .map((c) => `${c.closureName}:${c.kind}:${c.initiallyClosed}`)
+      .join(',');
     const sig =
       `${mode}:${ir.project.name}:${solverIr.arrangementMode}:${solverIr.strapPosture ?? 'none'}:${pinnedCount}:` +
       `${solverIr.totalVertices}:${solverIr.totalTriangles}:` +
-      `${solverIr.totalDartSlits}:${solverIr.totalSeamZippers}:${supportForms.map((f) => f.name).join(',')}`;
+      `${solverIr.totalDartSlits}:${solverIr.totalSeamZippers}:${closureSig}:` +
+      `${supportForms.map((f) => `${f.name}:${f.dynamics ?? 'static'}:${f.massKg ?? 0}`).join(',')}`;
 
     this.basePanelMeshes = baseMeshes;
     this.boundSignature = sig;
@@ -303,10 +313,14 @@ export class PhysicsService extends Service {
     const mode: SolverMode = modeOverride ?? this.activeSolverMode;
     const supportForms = mannequinSvc.getActiveSupportForms();
     const pinnedCount = (solverIr.pinnedVertices ?? []).reduce((s, g) => s + g.localVertexIndices.length, 0);
+    const closureSig = (solverIr.closures ?? [])
+      .map((c) => `${c.closureName}:${c.kind}:${c.initiallyClosed}`)
+      .join(',');
     const sig =
       `${mode}:${ir.project.name}:${solverIr.arrangementMode}:${solverIr.strapPosture ?? 'none'}:${pinnedCount}:` +
       `${solverIr.totalVertices}:${solverIr.totalTriangles}:` +
-      `${solverIr.totalDartSlits}:${solverIr.totalSeamZippers}:${supportForms.map((f) => f.name).join(',')}`;
+      `${solverIr.totalDartSlits}:${solverIr.totalSeamZippers}:${closureSig}:` +
+      `${supportForms.map((f) => `${f.name}:${f.dynamics ?? 'static'}:${f.massKg ?? 0}`).join(',')}`;
 
     if (!this.solver || this.boundSignature !== sig) {
       this.initializeFromScene({ mode });
@@ -447,6 +461,18 @@ export class PhysicsService extends Service {
     this.solver?.endGrab();
   }
 
+  setAllClosuresEngaged(engaged: boolean): PhysicsFrameSnapshot | null {
+    const solver = this.solver;
+    if (!solver) return null;
+    solver.setAllClosuresEngaged(engaged);
+    this.lastSnapshot = this.buildSnapshot(solver.getTelemetry(), false);
+    return this.lastSnapshot;
+  }
+
+  getClosureStates(): ClosureLiveState[] {
+    return this.solver?.getClosureStates() ?? [];
+  }
+
   getLastSnapshot(): PhysicsFrameSnapshot | null {
     return this.lastSnapshot;
   }
@@ -471,6 +497,9 @@ export class PhysicsService extends Service {
           : `Interactive AVBD principal stretches (tick ${telemetry.tick}, t=${telemetry.simTimeSeconds.toFixed(2)}s, stitch=${Math.round(telemetry.stitchProgress * 100)}%).`,
     };
 
+    const supportFormPoses = solver.getSupportFormPoses();
+    const closureStates = solver.getClosureStates();
+
     let collisionAudit: SceneCollisionAudit | null = this.lastSnapshot?.collisionAudit ?? null;
     if (computeFullCollisionAudit || telemetry.tick % 10 === 0) {
       const mannequinSvc = this.ctx.get('mannequin');
@@ -480,7 +509,7 @@ export class PhysicsService extends Service {
       } else if (mannequinSvc) {
         const forms = mannequinSvc.getActiveSupportForms();
         if (forms.length > 0 && mannequinSvc.getArrangementMode() === 'seam-graph-fold') {
-          collisionAudit = auditSupportFormCollisions(forms, panelMeshes);
+          collisionAudit = auditSupportFormCollisions(forms, panelMeshes, supportFormPoses);
         }
       }
     }
@@ -505,6 +534,8 @@ export class PhysicsService extends Service {
       seamGapSummary: solver.evaluateCurrentSeamGaps(),
       dartGapSummary: solver.evaluateCurrentDartGaps(),
       collisionAudit,
+      supportFormPoses,
+      closureStates,
       proReport: this.lastProReport,
       externalBackend: this.lastExternalResult?.backend ?? null,
     };
@@ -525,6 +556,8 @@ export type { SceneSeamAudit };
 export {
   UnifiedAvbdThinShellSolver,
   type AvbdSolverOptions,
+  type ClosureLiveState,
+  type DynamicSupportBodyPose,
   type ProSolveReport,
   type SolverMode,
   type SolverStepTelemetry,

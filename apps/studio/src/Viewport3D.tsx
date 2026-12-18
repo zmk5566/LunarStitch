@@ -17,6 +17,7 @@ import type {
   SceneCollisionAudit,
   SceneStrainAudit,
   StrapPosture,
+  SupportFormMode,
 } from '@lunarstitch/plugin-mannequin';
 import type { MesherConfig, SceneMeshQualityAudit } from '@lunarstitch/plugin-mesher';
 import type { PhysicsFrameSnapshot, SolverMode } from '@lunarstitch/plugin-physics';
@@ -28,14 +29,20 @@ import {
   createCraftRivetGeometry,
   createGrommetGeometry,
   createLeatherEdgeRimGeometry,
+  createMagneticSnapSocketGeometry,
+  createMagneticSnapStudGeometry,
   createPrickingPunchGeometry,
   createSeamBridgeGeometry,
   createTackButtonGeometry,
+  createTurnLockBezelGeometry,
+  createTurnLockLatchGeometry,
   createTwistedThreadTextures,
+  updateClosureVisualMeshes,
   updateCraftInstancedMeshes,
   updateLeatherEdgeRimGeometry,
   updateSeamBridgeGeometry,
   weldClosedDartDisplayPositions,
+  type ClosureMeshEntry,
   type CompiledCraftVisuals,
   type LeatherEdgeRimSpec,
   type SeamBridgeSpec,
@@ -66,7 +73,10 @@ interface Viewport3DProps {
   mannequin: CompiledMannequin | null;
   supportForms: CompiledSupportForm[];
   hasAnySupportForms: boolean;
-  supportFormsEnabled: boolean;
+  supportFormMode: SupportFormMode;
+  hasClosures: boolean;
+  closuresEngagedCount: number;
+  closuresTotalCount: number;
   arrangementMode: 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet';
   bagArrangement: BagArrangementPreference;
   hasBagStrap: boolean;
@@ -93,7 +103,8 @@ interface Viewport3DProps {
   onUpdateMesherConfig: (patch: Partial<MesherConfig>) => void;
   onChangeBagArrangement: (mode: BagArrangementPreference) => void;
   onChangeStrapPosture: (posture: StrapPosture) => void;
-  onToggleSupportForms: () => void;
+  onChangeSupportFormMode: (mode: SupportFormMode) => void;
+  onToggleClosures: () => void;
   onLoadStlFile: (file: File) => void;
   onChangeSolverMode: (mode: SolverMode) => void;
   onToggleSimRunning: () => void;
@@ -257,7 +268,10 @@ export function Viewport3D({
   mannequin,
   supportForms,
   hasAnySupportForms,
-  supportFormsEnabled,
+  supportFormMode,
+  hasClosures,
+  closuresEngagedCount,
+  closuresTotalCount,
   arrangementMode,
   bagArrangement,
   hasBagStrap,
@@ -284,7 +298,8 @@ export function Viewport3D({
   onUpdateMesherConfig,
   onChangeBagArrangement,
   onChangeStrapPosture,
-  onToggleSupportForms,
+  onChangeSupportFormMode,
+  onToggleClosures,
   onLoadStlFile,
   onChangeSolverMode,
   onToggleSimRunning,
@@ -324,6 +339,10 @@ export function Viewport3D({
   const leatherBackShellMapRef = useRef<Map<string, { mesh: THREE.Mesh; thicknessM: number }>>(new Map());
   const leatherRimMapRef = useRef<Map<string, { mesh: THREE.Mesh; spec: LeatherEdgeRimSpec }>>(new Map());
   const seamBridgeListRef = useRef<Array<{ mesh: THREE.Mesh; spec: SeamBridgeSpec }>>([]);
+  const supportFormMeshMapRef = useRef<
+    Map<string, { mesh: THREE.Mesh; restCenter: [number, number, number] }>
+  >(new Map());
+  const closureMeshListRef = useRef<ClosureMeshEntry[]>([]);
   const linkedMarkerRef = useRef<ReturnType<typeof createLinkedSurfaceMarker> | null>(null);
   const lastCameraKeyRef = useRef<string | null>(null);
 
@@ -701,8 +720,16 @@ export function Viewport3D({
         .join('|')
     : '';
   const supportFormsKey = supportForms
-    .map((f) => `${f.name}:${f.kind}:${f.mesh.positions.length}`)
+    .map(
+      (f) =>
+        `${f.name}:${f.kind}:${f.dynamics ?? 'static'}:${f.collider.bounds.min.y.toFixed(4)}:${f.mesh.positions.length}`,
+    )
     .join('|');
+  const closuresKey = ir
+    ? Object.values(ir.closures ?? {})
+        .map((c) => `${c.name}:${c.kind}:${c.diameterMm}:${c.colorHex}:${c.localXA}:${c.localYA}`)
+        .join('|')
+    : '';
   const latestMeshesRef = useRef({ panelMeshes, strainFields, supportForms });
   latestMeshesRef.current = { panelMeshes, strainFields, supportForms };
 
@@ -739,6 +766,8 @@ export function Viewport3D({
     leatherBackShellMapRef.current.clear();
     leatherRimMapRef.current.clear();
     seamBridgeListRef.current = [];
+    supportFormMeshMapRef.current.clear();
+    closureMeshListRef.current = [];
     stitchMeshRef.current = null;
     punchMeshRef.current = null;
     hardwareMeshRef.current = null;
@@ -807,23 +836,43 @@ export function Viewport3D({
       }
     }
 
-    // 1b. Render unified Support Forms (parametric bag payloads like MacBook 13 or loaded .STL inserts)
+    // 1b. Render unified Support Forms (6-DOF dynamic payloads & static shaping lasts / .STL inserts)
+    //     Recentered around restCenter so live 60fps rigid-body position + quaternion updates are O(1)!
     if (arrangementMode !== 'flat-sheet' && currentSupportForms.length > 0) {
       for (const form of currentSupportForms) {
+        const fc = form.collider;
+        const restCenter: [number, number, number] =
+          fc.kind === 'rounded-box-sdf' || fc.kind === 'tapered-box-sdf'
+            ? [fc.center[0], fc.center[1], fc.center[2]]
+            : [
+                0.5 * (fc.bounds.min.x + fc.bounds.max.x),
+                0.5 * (fc.bounds.min.y + fc.bounds.max.y),
+                0.5 * (fc.bounds.min.z + fc.bounds.max.z),
+              ];
+        const centeredPos = new Float32Array(form.mesh.positions.length);
+        for (let i = 0; i < form.mesh.positions.length; i += 3) {
+          centeredPos[i] = form.mesh.positions[i] - restCenter[0];
+          centeredPos[i + 1] = form.mesh.positions[i + 1] - restCenter[1];
+          centeredPos[i + 2] = form.mesh.positions[i + 2] - restCenter[2];
+        }
         const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.Float32BufferAttribute(form.mesh.positions, 3));
+        geo.setAttribute('position', new THREE.BufferAttribute(centeredPos, 3));
         geo.setAttribute('normal', new THREE.Float32BufferAttribute(form.mesh.normals, 3));
         geo.setIndex(form.mesh.indices);
 
-        const isMetalPayload = form.kind === 'rounded_box';
+        const isDynamic = form.dynamics === 'dynamic';
+        const isMetalPayload = form.kind === 'rounded_box' && !isDynamic;
         const formMat = new THREE.MeshStandardMaterial({
-          color: isMetalPayload ? 0xb8c3cf : 0xcbbba4,
-          metalness: isMetalPayload ? 0.55 : 0.12,
-          roughness: isMetalPayload ? 0.28 : 0.72,
+          color: isDynamic ? 0xc2b29b : isMetalPayload ? 0xb8c3cf : 0xcbbba4,
+          metalness: isMetalPayload ? 0.55 : isDynamic ? 0.14 : 0.12,
+          roughness: isMetalPayload ? 0.28 : isDynamic ? 0.64 : 0.72,
           transparent: displayMode === 'mesh',
           opacity: displayMode === 'mesh' ? 0.55 : 1,
         });
-        group.add(new THREE.Mesh(geo, formMat));
+        const formMesh = new THREE.Mesh(geo, formMat);
+        formMesh.position.set(restCenter[0], restCenter[1], restCenter[2]);
+        group.add(formMesh);
+        supportFormMeshMapRef.current.set(form.name, { mesh: formMesh, restCenter });
       }
     }
 
@@ -1077,7 +1126,8 @@ export function Viewport3D({
       (craft.totalStitchInstances > 0 ||
         craft.totalHardwareInstances > 0 ||
         craft.totalTackButtonInstances > 0 ||
-        craft.totalGrommetInstances > 0)
+        craft.totalGrommetInstances > 0 ||
+        craft.closures.length > 0)
     ) {
       let stitchInst: THREE.InstancedMesh | null = null;
       if (craft.totalStitchInstances > 0) {
@@ -1158,6 +1208,56 @@ export function Viewport3D({
         grommetMeshRef.current = grommetInst;
       }
 
+      // Layer 4b: First-class paired bag closures (`turn_lock` bezel + rotating thumb-turn latch;
+      //           `magnetic_snap` socket + stud), bound live to both panel surfaces!
+      if (craft.closures.length > 0) {
+        const engagedMap = new Map<string, boolean>(
+          (physicsSnapshot?.closureStates ?? []).map((s) => [s.name, s.engaged]),
+        );
+        for (const cl of craft.closures) {
+          const matA = new THREE.MeshPhysicalMaterial({
+            color: cl.colorHex,
+            metalness: 0.62,
+            roughness: 0.26,
+            clearcoat: 0.52,
+            clearcoatRoughness: 0.16,
+          });
+          const matB = matA.clone();
+          if (cl.kind === 'turn_lock') {
+            const bezelMesh = new THREE.Mesh(createTurnLockBezelGeometry(), matA);
+            bezelMesh.renderOrder = 12;
+            const postMesh = new THREE.Mesh(createCraftRivetGeometry(), matB);
+            postMesh.renderOrder = 11;
+            const latchMesh = new THREE.Mesh(createTurnLockLatchGeometry(), matA.clone());
+            latchMesh.renderOrder = 13;
+            group.add(bezelMesh, postMesh, latchMesh);
+            closureMeshListRef.current.push({
+              spec: cl,
+              partA: bezelMesh,
+              partB: postMesh,
+              latchMesh,
+            });
+          } else {
+            const socketMesh = new THREE.Mesh(createMagneticSnapSocketGeometry(), matA);
+            socketMesh.renderOrder = 11;
+            const studMesh = new THREE.Mesh(createMagneticSnapStudGeometry(), matB);
+            studMesh.renderOrder = 11;
+            group.add(socketMesh, studMesh);
+            closureMeshListRef.current.push({
+              spec: cl,
+              partA: socketMesh,
+              partB: studMesh,
+            });
+          }
+        }
+        updateClosureVisualMeshes(
+          closureMeshListRef.current,
+          panelMeshDataMapRef.current,
+          baseNormalsByPanel,
+          engagedMap,
+        );
+      }
+
       const manCenterZ = mannequin
         ? (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5
         : null;
@@ -1228,6 +1328,7 @@ export function Viewport3D({
     projectKey,
     mannequin,
     supportFormsKey,
+    closuresKey,
     arrangementMode,
     hasBagStrap,
     strapPosture,
@@ -1371,6 +1472,39 @@ export function Viewport3D({
           manCenterZ,
           stitchProg,
         );
+      }
+      if (closureMeshListRef.current.length > 0) {
+        const engagedMap = new Map<string, boolean>(
+          (physicsSnapshot?.closureStates ?? []).map((s) => [s.name, s.engaged]),
+        );
+        updateClosureVisualMeshes(
+          closureMeshListRef.current,
+          panelMeshDataMapRef.current,
+          baseNormalsByPanel,
+          engagedMap,
+        );
+      }
+    }
+
+    // Update 6-DOF dynamic rigid payload meshes smoothly at 60fps!
+    if (supportFormMeshMapRef.current.size > 0) {
+      const poseByName = new Map(
+        (physicsSnapshot?.supportFormPoses ?? []).map((p) => [p.name, p]),
+      );
+      for (const [formName, entry] of supportFormMeshMapRef.current.entries()) {
+        const pose = poseByName.get(formName);
+        if (pose) {
+          entry.mesh.position.set(pose.position[0], pose.position[1], pose.position[2]);
+          entry.mesh.quaternion.set(
+            pose.quaternion[0],
+            pose.quaternion[1],
+            pose.quaternion[2],
+            pose.quaternion[3],
+          );
+        } else {
+          entry.mesh.position.set(entry.restCenter[0], entry.restCenter[1], entry.restCenter[2]);
+          entry.mesh.quaternion.set(0, 0, 0, 1);
+        }
       }
     }
   }, [panelMeshes, strainFields, displayMode, showStitches, mannequin, physicsSnapshot]);
@@ -1527,11 +1661,38 @@ export function Viewport3D({
           )}
           {!mannequin && hasAnySupportForms && (
             <button
-              className={supportFormsEnabled ? 'primary' : ''}
-              onClick={onToggleSupportForms}
-              title="Insert or remove inner payload / support form"
+              className={supportFormMode !== 'off' ? 'primary' : ''}
+              onClick={() => {
+                const next: SupportFormMode =
+                  supportFormMode === 'dynamic'
+                    ? 'static'
+                    : supportFormMode === 'static'
+                      ? 'off'
+                      : 'dynamic';
+                onChangeSupportFormMode(next);
+              }}
+              title="Cycle inner payload mode: Dynamic (6-DOF gravity-coupled) → Static (fixed shaping last) → Out (empty bag)"
             >
-              Form: {supportFormsEnabled ? 'IN' : 'OUT'}
+              Payload:{' '}
+              {supportFormMode === 'dynamic'
+                ? 'Dynamic'
+                : supportFormMode === 'static'
+                  ? 'Static'
+                  : 'Empty'}
+            </button>
+          )}
+          {!mannequin && hasClosures && bagArrangement === '3d' && (
+            <button
+              className={closuresEngagedCount > 0 ? 'primary' : ''}
+              onClick={onToggleClosures}
+              title={
+                closuresEngagedCount > 0
+                  ? 'Bag clasps locked — click to open (or drag flap outward with Grab in Interactive mode!)'
+                  : 'Bag clasps open — click to latch shut (or drag flap close to front post to auto-snap!)'
+              }
+            >
+              Clasp: {closuresEngagedCount > 0 ? 'Closed' : 'Open'} ({closuresEngagedCount}/
+              {closuresTotalCount})
             </button>
           )}
           {!mannequin && (

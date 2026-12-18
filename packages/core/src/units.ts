@@ -1,4 +1,4 @@
-export type Dimension = 'scalar' | 'length' | 'angle' | 'arealDensity';
+export type Dimension = 'scalar' | 'length' | 'angle' | 'arealDensity' | 'mass' | 'force';
 
 export interface Quantity {
   value: number;
@@ -15,6 +15,9 @@ const UNIT_TABLE: Record<string, { dimension: Dimension; scale: number }> = {
   'kg/m2': { dimension: 'arealDensity', scale: 1 },
   'g/m2': { dimension: 'arealDensity', scale: 0.001 },
   gsm: { dimension: 'arealDensity', scale: 0.001 },
+  kg: { dimension: 'mass', scale: 1 },
+  g: { dimension: 'mass', scale: 0.001 },
+  N: { dimension: 'force', scale: 1 },
   '%': { dimension: 'scalar', scale: 0.01 },
 };
 
@@ -85,5 +88,17 @@ export function positiveLengthMm(value: unknown, label: string): number {
 export function nonNegativeLengthMm(value: unknown, label: string): number {
   const n = lengthMm(value, label);
   if (!Number.isFinite(n) || n < 0) throw new Error(`${label} must be non-negative`);
+  return n;
+}
+
+export function positiveMassKg(value: unknown, label: string): number {
+  const n = expectDimension(value, 'mass', label);
+  if (!Number.isFinite(n) || n <= 0) throw new Error(`${label} must be greater than zero`);
+  return n;
+}
+
+export function positiveForceN(value: unknown, label: string): number {
+  const n = expectDimension(value, 'force', label);
+  if (!Number.isFinite(n) || n <= 0) throw new Error(`${label} must be greater than zero`);
   return n;
 }
