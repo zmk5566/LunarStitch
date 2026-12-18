@@ -579,29 +579,50 @@ export function buildScenePanelMeshes(
       // - Along curved neckline (0 -> halfNeckMm): phi glides smoothly 0 -> PI/2 around circular collar
       // - Along entire sloped shoulder seam (halfNeckMm -> halfShoulderMm, distBelowShoulder = 0):
       //   collarLat = 1 & approachTop = 1 -> phi = PI/2 everywhere, meeting flush at shoulderRidgeZ!
-      const meta = (panel.metadata ?? {}) as Record<string, number | undefined>;
+      const meta = (panel.metadata ?? {}) as Record<string, unknown>;
+      const splitSide =
+        meta.splitSide === 'left' || meta.splitSide === 'right' ? meta.splitSide : undefined;
       const bodiceTopY = yNeckBase + 0.008;
       const torsoSpanY = Math.max(0.25, bodiceTopY - yWaist);
       // Respect authored bodice length (longer inner shirts extend below waist; cropped outer vests end higher)
       const effectiveSpanY = torsoSpanY * (heightM / Math.max(0.35, torsoSpanY + 0.025));
-      const armholeDepthMm = meta.armholeDepth ?? panel.height * 0.46;
+      const armholeDepthMm =
+        (typeof meta.armholeDepth === 'number' ? meta.armholeDepth : undefined) ??
+        panel.height * 0.46;
       const armholeV = Math.max(0.38, Math.min(0.62, 1 - armholeDepthMm / Math.max(1, panel.height)));
       const sideHalfRad = Math.PI / 2;
 
-      const halfNeckMm = (meta.neckWidth ?? panel.width * 0.34) / 2;
-      const halfShoulderMm = (meta.shoulderWidth ?? panel.width * 0.88) / 2;
+      const metaNeckW = typeof meta.neckWidth === 'number' ? meta.neckWidth : undefined;
+      const metaShoulderW = typeof meta.shoulderWidth === 'number' ? meta.shoulderWidth : undefined;
+      const halfNeckMm = splitSide
+        ? (metaNeckW ?? panel.width * 0.31)
+        : (metaNeckW ?? panel.width * 0.34) / 2;
+      const halfShoulderMm = splitSide
+        ? (metaShoulderW ?? panel.width * 0.86)
+        : (metaShoulderW ?? panel.width * 0.88) / 2;
       const shoulderDropMm = panel.height * 0.085;
       const yTopMm = b.maxY;
+
+      // Center-front x anchor in 2D pattern coordinates:
+      // - Full bodice: midpoint of panel bounding box
+      // - Split left front (2D right half, wearer's left): CF is at b.minX (dxMm >= 0 -> world +X)
+      // - Split right front (2D left half, wearer's right): CF is at b.maxX (dxMm <= 0 -> world -X)
+      const cfX =
+        splitSide === 'left' ? b.minX : splitSide === 'right' ? b.maxX : panelCenterX;
+      const fullHalfWMm = splitSide ? Math.max(1e-3, b.maxX - b.minX) : panelHalfW;
 
       const shoulderSlice = sliceAtY(slices, yShoulder);
       const shoulderHalfM = shoulderSlice.rx;
       const collarRadiusX = neckHalfWidth + offsetM * 1.1;
 
       const raw = buildMesh(56, 28, (_u, v, pxMm, pyMm, rowSpan) => {
-        const rowHalfW = Math.max(1e-3, (rowSpan.xMax - rowSpan.xMin) / 2);
-        const dxMm = pxMm - panelCenterX;
+        const rowHalfW = splitSide
+          ? Math.max(1e-3, rowSpan.xMax - rowSpan.xMin)
+          : Math.max(1e-3, (rowSpan.xMax - rowSpan.xMin) / 2);
+        const dxMm = pxMm - cfX;
         const absDxMm = Math.abs(dxMm);
-        const signX = dxMm >= 0 ? 1 : -1;
+        const signX =
+          splitSide === 'left' ? 1 : splitSide === 'right' ? -1 : dxMm >= 0 ? 1 : -1;
         // Back panel is turned 180° around Y (right-side-out facing -Z), so 2D left (-X) maps
         // to world +X (meeting front's 2D right side_right & shoulder_right cleanly!).
         const worldSignX = isBack ? -signX : signX;
@@ -611,7 +632,7 @@ export function buildScenePanelMeshes(
         const normX =
           v <= armholeV
             ? Math.max(-1, Math.min(1, dxMm / rowHalfW))
-            : Math.max(-1, Math.min(1, dxMm / panelHalfW));
+            : Math.max(-1, Math.min(1, dxMm / fullHalfWMm));
         const theta = centerTheta + normX * sideHalfRad;
         const baseSliceY = Math.max(yWaist - 0.01, Math.min(yShoulder, yRaw));
         const baseSlice = sliceAtY(slices, baseSliceY);

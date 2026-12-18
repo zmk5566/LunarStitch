@@ -14,7 +14,12 @@ import {
   type Point2D,
 } from '@lunarstitch/core';
 import { APPAREL_FABRIC_PROFILES, APPAREL_SURFACES } from './profiles.ts';
-import { buildBodiceBlock, buildSkirtPanel, buildSleevePanel } from './slopers.ts';
+import {
+  buildBodiceBlock,
+  buildSkirtPanel,
+  buildSleevePanel,
+  buildSplitBodiceFront,
+} from './slopers.ts';
 
 export interface CompiledDart {
   name: string;
@@ -72,6 +77,16 @@ export function apply(ctx: Context): void {
   ctx.lunar.registerShape(
     'bodice_front',
     ({ panelName, properties, x, y }) => buildBodiceBlock('front', panelName, properties, x, y),
+    ctx,
+  );
+  ctx.lunar.registerShape(
+    'bodice_front_left',
+    ({ panelName, properties, x, y }) => buildSplitBodiceFront('left', panelName, properties, x, y),
+    ctx,
+  );
+  ctx.lunar.registerShape(
+    'bodice_front_right',
+    ({ panelName, properties, x, y }) => buildSplitBodiceFront('right', panelName, properties, x, y),
     ctx,
   );
   ctx.lunar.registerShape(

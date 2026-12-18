@@ -704,6 +704,16 @@ export function App() {
     [runtime, stopAndResetPhysics],
   );
 
+  const handleResetMannequinPreset = useCallback(() => {
+    if (!runtime.mannequin?.getPresetOverride()) return;
+    stopAndResetPhysics();
+    runtime.mannequin?.resetPresetOverride();
+    setSceneRev((r) => r + 1);
+    void (async () => {
+      setVfsFiles(await runtime.vfs.walk('/'));
+    })();
+  }, [runtime, stopAndResetPhysics]);
+
   const handleChangeBagArrangement = useCallback(
     (mode: BagArrangementPreference) => {
       stopAndResetPhysics();
@@ -1048,6 +1058,7 @@ export function App() {
   void mesherRev;
   void sceneRev;
   const mannequin = runtime.mannequin?.getPrimaryMannequin() ?? null;
+  const defaultMannequinPreset = runtime.mannequin?.getDefaultPreset() ?? null;
   const supportForms = runtime.mannequin?.getActiveSupportForms() ?? [];
   const allSupportForms = runtime.mannequin?.getCompiledSupportForms() ?? [];
   const supportFormMode = runtime.mannequin?.getSupportFormMode() ?? 'off';
@@ -2299,6 +2310,7 @@ export function App() {
             ir={ir}
             projectKey={exampleId}
             mannequin={mannequin}
+            defaultMannequinPreset={defaultMannequinPreset}
             supportForms={supportForms}
             hasAnySupportForms={allSupportForms.length > 0}
             supportFormMode={supportFormMode}
@@ -2330,6 +2342,7 @@ export function App() {
             onHoverSurface={setHoveredSurface}
             onUpdateMesherConfig={handleUpdateMesherConfig}
             onChangeMannequinPreset={handleChangeMannequinPreset}
+            onResetMannequinPreset={handleResetMannequinPreset}
             onChangeBagArrangement={handleChangeBagArrangement}
             onChangeStrapPosture={handleChangeStrapPosture}
             onChangeSupportFormMode={handleChangeSupportFormMode}

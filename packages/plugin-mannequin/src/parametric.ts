@@ -196,17 +196,21 @@ export interface MannequinArmCollider {
   endRadius: number;
 }
 
+export type MannequinArmMode = 'off' | 'half' | 'full';
+
 export interface MannequinArmVisualBundle {
-  /** Sculpted Alvanon/Stockman atelier half-arm linen shells (~21.5 cm, elliptical deltoid/bicep). */
+  /** Sculpted Alvanon/Stockman atelier half-arm linen shells (~24.5 cm, elliptical deltoid/bicep). */
   halfLinen: MannequinMeshData;
   /** Turned walnut-and-brass end-cap discs sealing the flat tailored cut plane of the half arms. */
   halfEndCaps: MannequinMeshData;
   /** Gold studio seam/bicep tailoring tapes for half arms. */
   halfTapes: Point3D[][];
-  /** Full Wolf/Bunka anatomical draping linen arms (~52 cm) with natural ~15° forward elbow flexion. */
+  /** Full Wolf/Bunka anatomical draping linen arms (~52 cm) with natural ~15.5° forward elbow flexion. */
   fullLinen: MannequinMeshData;
-  /** Turned walnut-and-brass wrist end-cap discs sealing the full draping arms. */
+  /** Turned dark-walnut wrist ferrules bridging the linen forearm to the wooden wrist ball joint. */
   fullEndCaps: MannequinMeshData;
+  /** Sculpted Stockman Paris warm-wood articulated hands (ball wrist joint + contoured palm + curved fingers + opposing thumb). */
+  fullWoodHands: MannequinMeshData;
   /** Gold studio seam/elbow tailoring tapes for full arms. */
   fullTapes: Point3D[][];
 }
@@ -231,10 +235,12 @@ export interface CompiledMannequin {
     arms?: MannequinArmCollider[];
     bounds: { min: Point3D; max: Point3D };
   };
-  /** Pure torso shell mesh (always sleeveless; optional visual arms live in `armVisuals`). */
+  /** Pure torso shell mesh (always sleeveless; visual arms live in `armVisuals`). */
   mesh: MannequinMeshData;
-  /** Sculpted atelier arm visual layers (`Half` / `Full` / `Hidden` switchable in Studio without altering physics colliders). */
-  armVisuals?: MannequinArmVisualBundle;
+  /** Default arm display mode authored by the `.lunar` mannequin block (`'half'` when `arms = true`, else `'off'`). */
+  defaultArmMode: MannequinArmMode;
+  /** Sculpted atelier arm visual layers (`No Arms` / `Half Arm` / `Full + Hand` switchable on any dress form). */
+  armVisuals: MannequinArmVisualBundle;
 }
 
 /**
@@ -655,39 +661,40 @@ export function generateParametricMannequin({
 
   const torsoIndexCount = indices.length;
 
-  // Optional detachable atelier linen arms:
-  // - `armColliders` stays analytical and 100% active for sleeve pre-wrap & cloth collision even if visually hidden.
-  // - `armVisuals` builds sculpted Alvanon/Stockman `Half` arms (flat walnut-brass end-caps) and
-  //   Wolf/Bunka `Full` draping arms (natural ~15° forward elbow flexion) separately from the pure torso shell.
-  const armColliders: MannequinArmCollider[] = [];
-  let armVisuals: MannequinArmVisualBundle | undefined;
-  if (arms) {
-    const rStart = isMale
-      ? Math.max(0.046, Math.min(0.06, mm(m.bust) * 0.052))
-      : Math.max(0.04, Math.min(0.054, mm(m.bust) * 0.049));
-    const rEnd = rStart * 0.72;
-    const armLen = Math.min(0.46, Math.max(0.34, mm(m.armLength) * 0.74));
-    const shoulderSlice = interpolateSlice(controlSlices, yShoulder);
-    for (const side of ['left', 'right'] as const) {
-      const sign = side === 'left' ? 1 : -1;
-      const sx = sign * (shoulderHalf * (isMale ? 0.96 : 0.95));
-      const sy = yShoulder - rStart * 0.65;
-      const sz = shoulderSlice.zOffset;
-      // Natural Alvanon/Wolf ~14.4° atelier arm hang (relaxed silhouette with clean underarm seam clearance)
-      const ex = sx + sign * armLen * 0.248;
-      const ey = sy - armLen * 0.968;
-      const ez = sz + armLen * 0.032;
-      const arm: MannequinArmCollider = {
-        side,
-        start: { x: sx, y: sy, z: sz },
-        end: { x: ex, y: ey, z: ez },
-        startRadius: rStart,
-        endRadius: rEnd,
-      };
-      armColliders.push(arm);
-    }
-    armVisuals = buildAtelierArmVisuals(armColliders, mm(m.armLength), isMale);
+  // Sculpted atelier linen arms & Stockman Paris wooden hands:
+  // - `armSpecs` are always computed so `armVisuals` (`Half` + `Full + Hand`) are toggleable on ANY dress form.
+  // - `colliderProxy.arms` is attached strictly when `arms = true` so sleeved patterns stay collision-free
+  //   even if arms are visually hidden, while sleeveless projects incur zero arm-collider overhead.
+  const armSpecs: MannequinArmCollider[] = [];
+  const rStart = isMale
+    ? Math.max(0.046, Math.min(0.06, mm(m.bust) * 0.052))
+    : Math.max(0.04, Math.min(0.054, mm(m.bust) * 0.049));
+  const rEnd = rStart * 0.72;
+  const armLen = Math.min(0.46, Math.max(0.34, mm(m.armLength) * 0.74));
+  const shoulderSlice = interpolateSlice(controlSlices, yShoulder);
+  for (const side of ['left', 'right'] as const) {
+    const sign = side === 'left' ? 1 : -1;
+    const sx = sign * (shoulderHalf * (isMale ? 0.96 : 0.95));
+    const sy = yShoulder - rStart * (isMale ? 0.74 : 0.65);
+    const sz = shoulderSlice.zOffset;
+    // Natural Alvanon/Wolf ~14.4° atelier arm hang (relaxed silhouette with clean underarm seam clearance)
+    const ex = sx + sign * armLen * 0.248;
+    const ey = sy - armLen * 0.968;
+    const ez = sz + armLen * 0.032;
+    armSpecs.push({
+      side,
+      start: { x: sx, y: sy, z: sz },
+      end: { x: ex, y: ey, z: ez },
+      startRadius: rStart,
+      endRadius: rEnd,
+    });
   }
+  const armColliders: MannequinArmCollider[] = arms ? armSpecs : [];
+  const armVisuals: MannequinArmVisualBundle = buildAtelierArmVisuals(
+    armSpecs,
+    mm(m.armLength),
+    isMale,
+  );
 
   const normals = computeVertexNormals(positions, indices);
 
@@ -789,7 +796,8 @@ export function generateParametricMannequin({
       },
     },
     mesh: { positions, normals, indices, uvs, torsoIndexCount },
-    ...(armVisuals ? { armVisuals } : {}),
+    defaultArmMode: arms ? 'half' : 'off',
+    armVisuals,
   };
 }
 
@@ -984,6 +992,9 @@ function buildAtelierArmVisuals(
   const fullCapPos: number[] = [];
   const fullCapUvs: number[] = [];
   const fullCapIdx: number[] = [];
+  const fullHandPos: number[] = [];
+  const fullHandUvs: number[] = [];
+  const fullHandIdx: number[] = [];
   const fullTapes: Point3D[][] = [];
 
   const radialSteps = 28;
@@ -1223,6 +1234,15 @@ function buildAtelierArmVisuals(
       radialSteps,
     );
 
+    // Sculpted Stockman Paris warm-wood articulated hand attached at distal wrist ferrule
+    appendStockmanWoodHand(
+      fullHandPos,
+      fullHandUvs,
+      fullHandIdx,
+      fullSections[fullSections.length - 1],
+      isMale,
+    );
+
     // Lateral atelier seam line + elbow circumference tape on full arm
     const fullLateralTape: Point3D[] = [];
     for (let i = domeSteps; i < fullSections.length; i += 1) {
@@ -1285,8 +1305,298 @@ function buildAtelierArmVisuals(
       indices: fullCapIdx,
       uvs: fullCapUvs,
     },
+    fullWoodHands: {
+      positions: fullHandPos,
+      normals: computeVertexNormals(fullHandPos, fullHandIdx),
+      indices: fullHandIdx,
+      uvs: fullHandUvs,
+    },
     fullTapes,
   };
+}
+
+/**
+ * Appends a closed, automatically outward-wound organic lofted wooden mesh
+ * (used for Stockman Paris ball wrist joint, contoured palm/finger blade, and opposing thumb).
+ */
+function appendOrganicWoodLoft(
+  pos: number[],
+  uvs: number[],
+  idx: number[],
+  ringCount: number,
+  radialSteps: number,
+  evalRingPoint: (ri: number, th: number) => Point3D,
+  evalRingCenter: (ri: number) => Point3D,
+): void {
+  if (ringCount < 3) return;
+  const stride = radialSteps + 1;
+  const baseV = pos.length / 3;
+
+  for (let si = 0; si < ringCount; si += 1) {
+    const vCoord = si / (ringCount - 1);
+    for (let ri = 0; ri <= radialSteps; ri += 1) {
+      const u = ri / radialSteps;
+      const p = evalRingPoint(si, u * Math.PI * 2);
+      pos.push(p.x, p.y, p.z);
+      uvs.push(u, vCoord);
+    }
+  }
+
+  // Detect outward winding automatically on a mid-section quad
+  const midSi = Math.max(1, Math.min(ringCount - 2, Math.floor(ringCount * 0.45)));
+  const p0 = evalRingPoint(midSi, 0);
+  const p1 = evalRingPoint(midSi, (Math.PI * 2) / radialSteps);
+  const p2 = evalRingPoint(midSi + 1, 0);
+  const eA = { x: p2.x - p0.x, y: p2.y - p0.y, z: p2.z - p0.z };
+  const eB = { x: p1.x - p0.x, y: p1.y - p0.y, z: p1.z - p0.z };
+  const testN = cross3(eA, eB);
+  const midC = evalRingCenter(midSi);
+  const outVec = { x: p0.x - midC.x, y: p0.y - midC.y, z: p0.z - midC.z };
+  const flip = testN.x * outVec.x + testN.y * outVec.y + testN.z * outVec.z < 0;
+
+  for (let si = 0; si < ringCount - 1; si += 1) {
+    for (let ri = 0; ri < radialSteps; ri += 1) {
+      const i0 = baseV + si * stride + ri;
+      const i1 = i0 + 1;
+      const i2 = baseV + (si + 1) * stride + ri;
+      const i3 = i2 + 1;
+      if (flip) {
+        idx.push(i0, i1, i3, i0, i3, i2);
+      } else {
+        idx.push(i0, i2, i3, i0, i3, i1);
+      }
+    }
+  }
+}
+
+/**
+ * Sculpts a Stockman Paris haute-couture warm-wood atelier hand anchored at `wristSec`:
+ * 1. Minimalist turned-wood spherical wrist joint (`r ≈ 17mm`) providing an exact cuff-break landmark.
+ * 2. Anatomically pronated sculpted palm + gently curved unified four-finger blade (palm facing inward
+ *    toward the hip, smooth asymmetric index-to-pinky contour, zero spiky finger gaps to snag long cuffs).
+ * 3. Separated opposing sculpted thumb creating an unmistakable thumb-web landmark for sleeve length checks.
+ */
+function appendStockmanWoodHand(
+  pos: number[],
+  uvs: number[],
+  idx: number[],
+  wristSec: ArmCrossSection,
+  isMale: boolean,
+): void {
+  const scale = isMale ? 1.0 : 0.89;
+  const add3 = (a: Point3D, b: Point3D, k = 1): Point3D => ({
+    x: a.x + b.x * k,
+    y: a.y + b.y * k,
+    z: a.z + b.z * k,
+  });
+
+  // Orthonormal hand basis:
+  //   hDown  = proximal -> distal along relaxed resting hand
+  //   hThumb = ulnar (pinky) -> radial (thumb), pointing anteriorly (+eFront)
+  //   hBack  = palmar -> dorsal back of hand, pointing laterally outward (+eOut)
+  const hDown = normalize3(
+    wristSec.tangent.x - wristSec.eOut.x * 0.08 - wristSec.eFront.x * 0.04,
+    wristSec.tangent.y - wristSec.eOut.y * 0.08 - wristSec.eFront.y * 0.04,
+    wristSec.tangent.z - wristSec.eOut.z * 0.08 - wristSec.eFront.z * 0.04,
+  );
+  const rawThumb = {
+    x: wristSec.eFront.x + wristSec.eOut.x * 0.14,
+    y: wristSec.eFront.y + wristSec.eOut.y * 0.14,
+    z: wristSec.eFront.z + wristSec.eOut.z * 0.14,
+  };
+  const tDot = rawThumb.x * hDown.x + rawThumb.y * hDown.y + rawThumb.z * hDown.z;
+  const hThumb = normalize3(
+    rawThumb.x - hDown.x * tDot,
+    rawThumb.y - hDown.y * tDot,
+    rawThumb.z - hDown.z * tDot,
+  );
+  let hBack = cross3(hThumb, hDown);
+  if (
+    hBack.x * wristSec.eOut.x + hBack.y * wristSec.eOut.y + hBack.z * wristSec.eOut.z <
+    0
+  ) {
+    hBack = { x: -hBack.x, y: -hBack.y, z: -hBack.z };
+  }
+  hBack = normalize3(hBack.x, hBack.y, hBack.z);
+
+  // ------------------------------------------------------------------
+  // Part 1: Turned-wood articulated wrist ball joint (exact cuff-break landmark)
+  // ------------------------------------------------------------------
+  const ballRThumb = Math.max(0.014, wristSec.rFront * 0.84);
+  const ballRBack = Math.max(0.012, wristSec.rOut * 0.84);
+  const ballRDown = ballRThumb * 0.92;
+  const wristBallCenter = add3(wristSec.center, hDown, 0.011 * scale);
+  const ballRings = 11;
+  appendOrganicWoodLoft(
+    pos,
+    uvs,
+    idx,
+    ballRings,
+    20,
+    (si, th) => {
+      const f = si / (ballRings - 1);
+      const phi = -Math.PI * 0.5 + f * Math.PI;
+      const cp = Math.max(0.01, Math.cos(phi));
+      const sp = Math.sin(phi);
+      const ct = Math.cos(th);
+      const st = Math.sin(th);
+      return add3(
+        add3(add3(wristBallCenter, hDown, sp * ballRDown), hThumb, ct * cp * ballRThumb),
+        hBack,
+        st * cp * ballRBack,
+      );
+    },
+    (si) => {
+      const phi = -Math.PI * 0.5 + (si / (ballRings - 1)) * Math.PI;
+      return add3(wristBallCenter, hDown, Math.sin(phi) * ballRDown);
+    },
+  );
+
+  // ------------------------------------------------------------------
+  // Part 2: Sculpted anatomical palm + gracefully curved four-finger blade
+  // ------------------------------------------------------------------
+  const palmStart = add3(wristBallCenter, hDown, 0.004 * scale);
+  const handLen = 0.162 * scale;
+  const handRings = 24;
+  const handRadial = 26;
+
+  const evalHandCenter = (t: number): Point3D => {
+    // Straight palm (0 -> 0.48), then gentle relaxed resting curl inward toward thigh (-hBack)
+    const fingerT = smoothstep((t - 0.44) / 0.56);
+    const curlIn = -0.024 * scale * fingerT * fingerT;
+    const forwardDrift = 0.006 * scale * smoothstep(t);
+    return add3(
+      add3(add3(palmStart, hDown, t * handLen), hBack, curlIn),
+      hThumb,
+      forwardDrift,
+    );
+  };
+
+  appendOrganicWoodLoft(
+    pos,
+    uvs,
+    idx,
+    handRings,
+    handRadial,
+    (si, th) => {
+      const t = si / (handRings - 1);
+      const center = evalHandCenter(t);
+
+      // Longitudinal width profile: narrow wrist neck -> broad metacarpal palm -> graceful tapered fingertips
+      let halfW: number;
+      let halfThick: number;
+      if (t <= 0.05) {
+        const cap = Math.sin((t / 0.05) * Math.PI * 0.5);
+        halfW = Math.max(0.001, 0.021 * scale * cap);
+        halfThick = Math.max(0.001, 0.012 * scale * cap);
+      } else if (t <= 0.46) {
+        const u = (t - 0.05) / 0.41;
+        halfW = (0.021 + 0.02 * smoothstep(u)) * scale;
+        halfThick = (0.012 + 0.002 * Math.sin(u * Math.PI)) * scale;
+      } else if (t <= 0.91) {
+        const u = (t - 0.46) / 0.45;
+        halfW = (0.041 - 0.014 * Math.pow(u, 1.35)) * scale;
+        halfThick = (0.0122 - 0.0058 * u) * scale;
+      } else {
+        const u = (t - 0.91) / 0.09;
+        const tipCap = Math.max(0.02, Math.cos(u * Math.PI * 0.5));
+        halfW = 0.027 * scale * tipCap;
+        halfThick = 0.0064 * scale * tipCap;
+      }
+
+      // Softly squared superellipse cross-section (anatomical palm blade, rounded index/pinky edges)
+      const ct = Math.cos(th);
+      const st = Math.sin(th);
+      const p = 2.35;
+      const sx = Math.sign(ct) * Math.pow(Math.abs(ct), 2 / p);
+      const sy = Math.sign(st) * Math.pow(Math.abs(st), 2 / p);
+
+      // Subtle palmar hollow (-hBack side) and dorsal arch (+hBack side) across the palm & fingers
+      const cupWeight = Math.sin(Math.min(1, t / 0.92) * Math.PI) * 0.0045 * scale;
+      const palmCup = (1 - sx * sx) * cupWeight;
+
+      // Natural asymmetric fingertip silhouette: index/middle (+hThumb side) extend ~13mm further than pinky (-hThumb)
+      const tipSlope =
+        0.013 * scale * smoothstep((t - 0.48) / 0.45) * (0.55 * ct - 0.25 * (2 * ct * ct - 1));
+
+      return add3(
+        add3(add3(center, hDown, tipSlope), hThumb, sx * halfW),
+        hBack,
+        sy * halfThick + palmCup,
+      );
+    },
+    (si) => evalHandCenter(si / (handRings - 1)),
+  );
+
+  // ------------------------------------------------------------------
+  // Part 3: Separated sculpted opposing thumb (clear thumb-web landmark)
+  // ------------------------------------------------------------------
+  const thumbBase = add3(
+    add3(add3(palmStart, hDown, 0.022 * scale), hThumb, 0.024 * scale),
+    hBack,
+    -0.004 * scale,
+  );
+  const thumbLen = 0.072 * scale;
+  const thumbRings = 14;
+  const thumbRadial = 16;
+
+  const evalThumbCenter = (t: number): Point3D => {
+    // Emerges forward-downward from thenar eminence, then gently curves inward & downward toward index tip
+    const sDown = (0.82 * t + 0.08 * t * t) * thumbLen;
+    const sThumb = (0.48 * t - 0.14 * t * t) * thumbLen;
+    const sBack = (-0.24 * t - 0.1 * t * t) * thumbLen;
+    return add3(add3(add3(thumbBase, hDown, sDown), hThumb, sThumb), hBack, sBack);
+  };
+
+  appendOrganicWoodLoft(
+    pos,
+    uvs,
+    idx,
+    thumbRings,
+    thumbRadial,
+    (si, th) => {
+      const t = si / (thumbRings - 1);
+      const c = evalThumbCenter(t);
+      const cPrev = evalThumbCenter(Math.max(0, t - 0.03));
+      const cNext = evalThumbCenter(Math.min(1, t + 0.03));
+      const tTan = normalize3(cNext.x - cPrev.x, cNext.y - cPrev.y, cNext.z - cPrev.z);
+      // Local thumb cross-section basis
+      const bDot = hBack.x * tTan.x + hBack.y * tTan.y + hBack.z * tTan.z;
+      const eB = normalize3(
+        hBack.x - tTan.x * bDot,
+        hBack.y - tTan.y * bDot,
+        hBack.z - tTan.z * bDot,
+      );
+      const eT = normalize3(
+        cross3(tTan, eB).x,
+        cross3(tTan, eB).y,
+        cross3(tTan, eB).z,
+      );
+
+      let rA: number;
+      let rB: number;
+      if (t <= 0.06) {
+        const cap = Math.max(0.04, Math.sin((t / 0.06) * Math.PI * 0.5));
+        rA = 0.0135 * scale * cap;
+        rB = 0.0115 * scale * cap;
+      } else if (t <= 0.86) {
+        const u = (t - 0.06) / 0.8;
+        const knuckleSwell = Math.exp(-Math.pow((u - 0.58) / 0.18, 2)) * 0.0008 * scale;
+        rA = (0.0135 - 0.0052 * u) * scale + knuckleSwell;
+        rB = (0.0115 - 0.0044 * u) * scale + knuckleSwell;
+      } else {
+        const u = (t - 0.86) / 0.14;
+        const tipCap = Math.max(0.03, Math.cos(u * Math.PI * 0.5));
+        rA = 0.0083 * scale * tipCap;
+        rB = 0.0071 * scale * tipCap;
+      }
+
+      const ct = Math.cos(th);
+      const st = Math.sin(th);
+      return add3(add3(c, eT, ct * rA), eB, st * rB);
+    },
+    (si) => evalThumbCenter(si / (thumbRings - 1)),
+  );
 }
 
 function computeVertexNormals(positions: number[], indices: number[]): number[] {

@@ -1,0 +1,246 @@
+lunarstitch 0.2;
+
+// Dedicated Menswear Showcase: Short-Sleeve Button-Front Work Shirt (ASTM Male M)
+// Demonstrates native Male Size M dress-form drafting (`preset = male-m`, `arms = true`),
+// true split left & right front shirt panels (`bodice_front_right` + `bodice_front_left`)
+// joined at a real Center-Front button placket (5 brass tack buttons on wearer's right front,
+// 5 stitched vertical buttonholes on wearer's left front), twin chest utility pocket bartacks,
+// flat-felled workwear construction seams, eased set-in sleeves, and 2D<->3D turned hems.
+project "Men's Short-Sleeve Work Shirt" {
+  units mm;
+
+  param chest_circ = 980mm;
+  param waist_circ = 820mm;
+  param chest_ease = 88mm;
+  param waist_ease = 136mm;
+  param torso_len = 465mm;
+  param shirt_drop = 44mm;
+  param sleeve_bicep = 380mm;
+  param sleeve_cuff = 352mm;
+  param sleeve_length = 276mm;
+  param sleeve_cap_height = 132mm;
+  param sa = 14mm;
+  param panel_gap = 58mm;
+
+  mannequin mens_form {
+    preset = male-m;
+    arms = true;
+    bust = chest_circ;
+    waist = waist_circ;
+    hip = 970mm;
+    shoulder_width = 455mm;
+    torso_length = torso_len;
+  }
+
+  material olive_work_twill {
+    profile = "fabric.cotton-poplin@1";
+    surface = "procedural.denim-twill@1";
+    thickness = 0.48mm;
+    areal_density = 0.21kg/m2;
+    base_color = "#56614C";
+    roughness = 85%;
+  }
+
+  thread work_ochre {
+    diameter = 0.32mm;
+    tail_each = 80mm;
+  }
+
+  part shirt_body {
+    label = "Split-Front Work Shirt Body";
+    role = garment-shell;
+  }
+
+  part shirt_sleeves {
+    label = "Relaxed Set-In Sleeves";
+    role = garment-sleeve;
+  }
+
+  // Wearer's Right Front Half (2D left half; straight Center-Front placket on 2D right carrying buttons)
+  panel front_right {
+    shape = bodice_front_right;
+    part = shirt_body;
+    material = olive_work_twill;
+    width = (chest_circ + chest_ease) / 4;
+    waist_width = (waist_circ + waist_ease) / 4;
+    height = torso_len + shirt_drop;
+    shoulder_width = 223mm;
+    neck_width = 78mm;
+    neck_drop = 76mm;
+    armhole_depth = 242mm;
+    seam_allowance = sa;
+    edge_finish = turned_hem;
+    origin_x = 0mm;
+    origin_y = 0mm;
+    mannequin = mens_form;
+    body_zone = front_torso;
+    body_offset = 16mm;
+    wrap_angle = 156deg;
+  }
+
+  // Wearer's Left Front Half (2D right half; straight Center-Front placket on 2D left carrying buttonholes)
+  panel front_left {
+    shape = bodice_front_left;
+    part = shirt_body;
+    material = olive_work_twill;
+    width = (chest_circ + chest_ease) / 4;
+    waist_width = (waist_circ + waist_ease) / 4;
+    height = torso_len + shirt_drop;
+    shoulder_width = 223mm;
+    neck_width = 78mm;
+    neck_drop = 76mm;
+    armhole_depth = 242mm;
+    seam_allowance = sa;
+    edge_finish = turned_hem;
+    origin_x = (chest_circ + chest_ease) / 4 + panel_gap;
+    origin_y = 0mm;
+    mannequin = mens_form;
+    body_zone = front_torso;
+    body_offset = 16mm;
+    wrap_angle = 156deg;
+  }
+
+  panel back_shirt {
+    shape = bodice_back;
+    part = shirt_body;
+    material = olive_work_twill;
+    width = (chest_circ + chest_ease) / 2 - 4mm;
+    waist_width = (waist_circ + waist_ease) / 2 - 4mm;
+    height = torso_len + shirt_drop;
+    shoulder_width = 446mm;
+    neck_width = 156mm;
+    neck_drop = 24mm;
+    armhole_depth = 242mm;
+    seam_allowance = sa;
+    edge_finish = turned_hem;
+    origin_x = (chest_circ + chest_ease) / 2 + panel_gap * 2;
+    origin_y = 0mm;
+    mannequin = mens_form;
+    body_zone = back_torso;
+    body_offset = 16mm;
+    wrap_angle = 156deg;
+  }
+
+  panel sleeve_left {
+    shape = sleeve_panel;
+    part = shirt_sleeves;
+    material = olive_work_twill;
+    width = sleeve_bicep;
+    cuff_width = sleeve_cuff;
+    height = sleeve_length;
+    cap_height = sleeve_cap_height;
+    seam_allowance = sa;
+    edge_finish = turned_hem;
+    origin_x = 0mm;
+    origin_y = torso_len + shirt_drop + 84mm;
+    mannequin = mens_form;
+    body_zone = left_sleeve;
+    body_side = left;
+    body_offset = 14mm;
+  }
+
+  panel sleeve_right {
+    shape = sleeve_panel;
+    part = shirt_sleeves;
+    material = olive_work_twill;
+    width = sleeve_bicep;
+    cuff_width = sleeve_cuff;
+    height = sleeve_length;
+    cap_height = sleeve_cap_height;
+    seam_allowance = sa;
+    edge_finish = turned_hem;
+    origin_x = sleeve_bicep + panel_gap;
+    origin_y = torso_len + shirt_drop + 84mm;
+    mannequin = mens_form;
+    body_zone = right_sleeve;
+    body_side = right;
+    body_offset = 14mm;
+  }
+
+  // Sleeve crown, armhole & center-front placket balance notches
+  notch fl_arm_notch      { panel = front_left;   edge = armhole;      fraction = 0.35; kind = single; }
+  notch fr_cf_notch       { panel = front_right;  edge = center_front; fraction = 0.50; kind = single; }
+  notch fl_cf_notch       { panel = front_left;   edge = center_front; fraction = 0.50; kind = single; }
+  notch back_arm_l_notch  { panel = back_shirt;   edge = armhole_left; fraction = 0.65; kind = double; }
+  notch sleeve_l_crown    { panel = sleeve_left;  edge = sleeve_cap;   fraction = 0.50; kind = single; }
+  notch sleeve_r_crown    { panel = sleeve_right; edge = sleeve_cap;   fraction = 0.50; kind = single; }
+
+  // Grainlines
+  grainline fr_grain { panel = front_right;  length = 220mm; angle = 90deg; }
+  grainline fl_grain { panel = front_left;   length = 220mm; angle = 90deg; }
+  grainline cb_grain { panel = back_shirt;   length = 230mm; angle = 90deg; }
+  grainline sl_grain { panel = sleeve_left;  length = 160mm; angle = 90deg; }
+  grainline sr_grain { panel = sleeve_right; length = 160mm; angle = 90deg; }
+
+  // Center-Front placket seam paths
+  path fr_cf        { kind = panel_edge; panel = front_right; edge = center_front; }
+  path fl_cf        { kind = panel_edge; panel = front_left;  edge = center_front; }
+
+  // Menswear placket convention:
+  // - Wearer's Right Front (`front_right`): 5 dark antique-brass tack buttons along placket
+  // - Wearer's Left Front (`front_left`):   5 vertical stitched buttonholes along placket
+  hardware placket_btn_1 { kind = tack_button; panel = front_right; path = fr_cf; fraction = 0.90; inset = 14mm; diameter = 13.5mm; finish = antique_brass; }
+  hardware placket_btn_2 { kind = tack_button; panel = front_right; path = fr_cf; fraction = 0.72; inset = 14mm; diameter = 13.5mm; finish = antique_brass; }
+  hardware placket_btn_3 { kind = tack_button; panel = front_right; path = fr_cf; fraction = 0.54; inset = 14mm; diameter = 13.5mm; finish = antique_brass; }
+  hardware placket_btn_4 { kind = tack_button; panel = front_right; path = fr_cf; fraction = 0.36; inset = 14mm; diameter = 13.5mm; finish = antique_brass; }
+  hardware placket_btn_5 { kind = tack_button; panel = front_right; path = fr_cf; fraction = 0.18; inset = 14mm; diameter = 13.5mm; finish = antique_brass; }
+
+  hardware placket_bh_1  { kind = buttonhole;  panel = front_left;  path = fl_cf; fraction = 0.10; inset = 14mm; length = 18mm; angle = 90deg; finish = gold; }
+  hardware placket_bh_2  { kind = buttonhole;  panel = front_left;  path = fl_cf; fraction = 0.28; inset = 14mm; length = 18mm; angle = 90deg; finish = gold; }
+  hardware placket_bh_3  { kind = buttonhole;  panel = front_left;  path = fl_cf; fraction = 0.46; inset = 14mm; length = 18mm; angle = 90deg; finish = gold; }
+  hardware placket_bh_4  { kind = buttonhole;  panel = front_left;  path = fl_cf; fraction = 0.64; inset = 14mm; length = 18mm; angle = 90deg; finish = gold; }
+  hardware placket_bh_5  { kind = buttonhole;  panel = front_left;  path = fl_cf; fraction = 0.82; inset = 14mm; length = 18mm; angle = 90deg; finish = gold; }
+
+  // Twin chest utility pocket top-corner bartack reinforcements (one pocket per split front panel!)
+  hardware pocket_r_in   { kind = bartack; panel = front_right; x = (chest_circ + chest_ease) / 4 - 44mm;  y = 330mm; length = 9mm; angle = 0deg; finish = gold; }
+  hardware pocket_r_out  { kind = bartack; panel = front_right; x = (chest_circ + chest_ease) / 4 - 148mm; y = 330mm; length = 9mm; angle = 0deg; finish = gold; }
+  hardware pocket_l_in   { kind = bartack; panel = front_left;  x = 44mm;  y = 330mm; length = 9mm; angle = 0deg; finish = gold; }
+  hardware pocket_l_out  { kind = bartack; panel = front_left;  x = 148mm; y = 330mm; length = 9mm; angle = 0deg; finish = gold; }
+
+  // Bodice side & shoulder seam paths
+  path fl_side      { kind = panel_edge; panel = front_left;  edge = side; }
+  path b_side_l     { kind = panel_edge; panel = back_shirt;  edge = side_left; }
+  path fr_side      { kind = panel_edge; panel = front_right; edge = side; }
+  path b_side_r     { kind = panel_edge; panel = back_shirt;  edge = side_right; }
+  path fl_shoulder  { kind = panel_edge; panel = front_left;  edge = shoulder; }
+  path b_shoulder_l { kind = panel_edge; panel = back_shirt;  edge = shoulder_left; }
+  path fr_shoulder  { kind = panel_edge; panel = front_right; edge = shoulder; }
+  path b_shoulder_r { kind = panel_edge; panel = back_shirt;  edge = shoulder_right; }
+
+  // Armhole & set-in sleeve cap paths
+  path fl_armhole   { kind = panel_edge; panel = front_left;   edge = armhole; }
+  path b_armhole_l  { kind = panel_edge; panel = back_shirt;   edge = armhole_left; }
+  path fr_armhole   { kind = panel_edge; panel = front_right;  edge = armhole; }
+  path b_armhole_r  { kind = panel_edge; panel = back_shirt;   edge = armhole_right; }
+
+  path sl_cap_front { kind = panel_edge; panel = sleeve_left;  edge = cap_right; }
+  path sl_cap_back  { kind = panel_edge; panel = sleeve_left;  edge = cap_left; }
+  path sl_under_r   { kind = panel_edge; panel = sleeve_left;  edge = underarm_right; }
+  path sl_under_l   { kind = panel_edge; panel = sleeve_left;  edge = underarm_left; }
+
+  path sr_cap_front { kind = panel_edge; panel = sleeve_right; edge = cap_left; }
+  path sr_cap_back  { kind = panel_edge; panel = sleeve_right; edge = cap_right; }
+  path sr_under_r   { kind = panel_edge; panel = sleeve_right; edge = underarm_right; }
+  path sr_under_l   { kind = panel_edge; panel = sleeve_right; edge = underarm_left; }
+
+  // Center-Front button placket closure + heavy-duty flat-felled workwear seams + eased armholes
+  seam center_front_placket { type = lockstitch;  path_a = fr_cf;       path_b = fl_cf;        thread = work_ochre; seam_allowance = sa; }
+  seam side_left_body       { type = flat_felled; path_a = fl_side;     path_b = b_side_l;     thread = work_ochre; seam_allowance = sa; }
+  seam side_right_body      { type = flat_felled; path_a = fr_side;     path_b = b_side_r;     thread = work_ochre; seam_allowance = sa; }
+  seam shoulder_left_body   { type = flat_felled; path_a = fl_shoulder; path_b = b_shoulder_l; thread = work_ochre; seam_allowance = sa; }
+  seam shoulder_right_body  { type = flat_felled; path_a = fr_shoulder; path_b = b_shoulder_r; thread = work_ochre; seam_allowance = sa; }
+
+  seam left_armhole_front   { type = lockstitch;  path_a = fl_armhole;  path_b = sl_cap_front; thread = work_ochre; seam_allowance = sa; }
+  seam left_armhole_back    { type = lockstitch;  path_a = b_armhole_l; path_b = sl_cap_back;  thread = work_ochre; seam_allowance = sa; }
+  seam left_underarm        { type = flat_felled; path_a = sl_under_r;  path_b = sl_under_l;   thread = work_ochre; seam_allowance = sa; }
+
+  seam right_armhole_front  { type = lockstitch;  path_a = fr_armhole;  path_b = sr_cap_front; thread = work_ochre; seam_allowance = sa; }
+  seam right_armhole_back   { type = lockstitch;  path_a = b_armhole_r; path_b = sr_cap_back;  thread = work_ochre; seam_allowance = sa; }
+  seam right_underarm       { type = flat_felled; path_a = sr_under_r;  path_b = sr_under_l;   thread = work_ochre; seam_allowance = sa; }
+
+  layout work_shirt_cut {
+    material = olive_work_twill;
+    gap = 16mm;
+    rotation = fixed;
+  }
+}

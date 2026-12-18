@@ -202,22 +202,32 @@ test('Atelier sculpted Half/Full arm visuals and ASTM Male S-XL presets with liv
     `Male M chest must have flatter pectoral profile (${maleMaxBustMound} vs ${femaleMaxBustMound})`,
   );
 
-  // 2. Verify pure sleeveless torso shell + separate sculpted Half & Full arm visuals
+  // 2. Verify pure sleeveless torso shell + always-on sculpted Half & Full+WoodHand arm visuals
   assert.equal(
     maleM.mesh.torsoIndexCount,
     maleM.mesh.indices.length,
     'mannequin.mesh must remain strictly the pure sleeveless torso shell',
   );
+  assert.equal(maleM.defaultArmMode, 'half');
+  const sleevelessF = generateParametricMannequin({ name: 'fs', preset: 'female-m', arms: false });
+  assert.equal(sleevelessF.defaultArmMode, 'off');
+  assert.equal(sleevelessF.colliderProxy.arms, undefined);
+  assert.ok(
+    sleevelessF.armVisuals.fullWoodHands.indices.length > 2000,
+    'Sleeveless dress forms must still expose visual arms & Stockman wood hands for preview',
+  );
+
   assert.ok(maleM.armVisuals, 'Mannequin with arms=true must expose sculpted armVisuals');
-  assert.ok(maleM.armVisuals!.halfLinen.indices.length > 500);
-  assert.ok(maleM.armVisuals!.halfEndCaps.indices.length > 100);
-  assert.ok(maleM.armVisuals!.fullLinen.indices.length > maleM.armVisuals!.halfLinen.indices.length);
-  assert.ok(maleM.armVisuals!.fullEndCaps.indices.length > 100);
-  assert.ok(maleM.armVisuals!.halfTapes.length >= 4);
-  assert.ok(maleM.armVisuals!.fullTapes.length >= 4);
+  assert.ok(maleM.armVisuals.halfLinen.indices.length > 500);
+  assert.ok(maleM.armVisuals.halfEndCaps.indices.length > 100);
+  assert.ok(maleM.armVisuals.fullLinen.indices.length > maleM.armVisuals.halfLinen.indices.length);
+  assert.ok(maleM.armVisuals.fullEndCaps.indices.length > 100);
+  assert.ok(maleM.armVisuals.fullWoodHands.indices.length > 2000, 'Full arm must include Stockman sculpted wood hands');
+  assert.ok(maleM.armVisuals.halfTapes.length >= 4);
+  assert.ok(maleM.armVisuals.fullTapes.length >= 4);
 
   // Full draping arm must exhibit natural forward elbow flexion (+Z forward reach at wrist vs shoulder)
-  const fullPos = maleM.armVisuals!.fullLinen.positions;
+  const fullPos = maleM.armVisuals.fullLinen.positions;
   let maxArmZ = -Infinity;
   for (let i = 0; i < fullPos.length; i += 3) {
     if (fullPos[i + 2] > maxArmZ) maxArmZ = fullPos[i + 2];
@@ -236,6 +246,7 @@ test('Atelier sculpted Half/Full arm visuals and ASTM Male S-XL presets with liv
   await rt.ready;
   await rt.lunar.compileFromVfs('/src/project.lunar');
 
+  assert.equal(rt.mannequin!.getDefaultPreset(), 'female-m');
   assert.equal(rt.mannequin!.getPrimaryMannequin()!.preset, 'female-m');
   rt.mannequin!.setPresetOverride('male-m');
   const switched = rt.mannequin!.getPrimaryMannequin()!;
@@ -250,6 +261,52 @@ test('Atelier sculpted Half/Full arm visuals and ASTM Male S-XL presets with liv
 
   rt.mannequin!.resetPresetOverride();
   assert.equal(rt.mannequin!.getPrimaryMannequin()!.preset, 'female-m');
+
+  await rt.dispose();
+});
+
+test("Dedicated Menswear Showcase: Men's Short-Sleeve Work Shirt compiles and solves cleanly on Male M", async () => {
+  const src = await readFile(resolve(APPAREL_DIR, 'mens-short-sleeve-work-shirt.lunar'), 'utf8');
+  const rt = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': src },
+    autoCompile: false,
+  });
+  await rt.ready;
+
+  const res = await rt.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(res.ok, true, `Compile failed: ${JSON.stringify(res.diagnostics)}`);
+  assert.equal(res.diagnostics.length, 0, `Unexpected diagnostics: ${JSON.stringify(res.diagnostics)}`);
+
+  const mannequin = rt.mannequin!.getPrimaryMannequin()!;
+  assert.equal(mannequin.preset, 'male-m');
+  assert.equal(mannequin.defaultArmMode, 'half');
+  assert.equal(rt.mannequin!.getDefaultPreset(), 'male-m');
+  assert.equal(mannequin.colliderProxy.arms?.length, 2);
+
+  // Verify 5-panel split-front construction + authentic workwear hardware
+  assert.equal(Object.keys(res.ir!.panels).length, 5, 'Button-front work shirt must have 5 cut panels (split left/right fronts + back + 2 sleeves)');
+  assert.equal(res.ir!.panels.front_right.shape, 'bodice_front_right');
+  assert.equal(res.ir!.panels.front_left.shape, 'bodice_front_left');
+  assert.ok(res.ir!.seams.center_front_placket, 'Must include center_front_placket seam joining front_right & front_left');
+
+  const hwList = Object.values(res.ir!.hardware);
+  assert.equal(hwList.filter((h) => h.kind === 'tack_button').length, 5);
+  assert.equal(hwList.filter((h) => h.kind === 'buttonhole').length, 5);
+  assert.equal(hwList.filter((h) => h.kind === 'bartack').length, 4);
+  assert.equal(res.ir!.seams.side_right_body.type, 'flat_felled');
+
+  assert.equal(rt.mannequin!.getCollisionAudit()?.collisionFree, true, 'Work shirt Stage A must be collision-free');
+
+  const { report, snapshot } = rt.physics!.solveProEquilibrium({
+    maxFrames: 240,
+    maxVelocityMs: 0.025,
+  })!;
+  assert.equal(report.converged, true, `Work shirt Pro must converge (maxV=${report.finalMaxVelocityMs})`);
+  assert.equal(snapshot.collisionAudit?.collisionFree, true, 'Post-Pro work shirt must be collision-free');
+  assert.ok(snapshot.seamGapSummary.meanGapMm < 0.25);
+
+  const svg = await rt.vfs.readText('/out/project.svg');
+  assert.ok(svg.includes('id="HARDWARE"') && svg.includes('id="EDGE_FINISH"'));
 
   await rt.dispose();
 });

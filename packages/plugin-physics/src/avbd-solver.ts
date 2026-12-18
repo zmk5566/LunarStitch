@@ -4073,12 +4073,12 @@ export class UnifiedAvbdThinShellSolver {
       }
       options.onProgress?.(f, maxFrames, tel);
 
-      if (
-        tel.stitchProgress >= 0.999 &&
-        tel.simTimeSeconds >= 0.25 &&
-        tel.maxVelocityMs <= maxVThresh &&
-        tel.kineticEnergyJ <= keThresh
-      ) {
+      const peakQuiet = tel.maxVelocityMs <= maxVThresh && tel.kineticEnergyJ <= keThresh;
+      const globalQuiet =
+        tel.rmsVelocityMs <= maxVThresh * 0.2 &&
+        tel.kineticEnergyJ <= keThresh * 0.05 &&
+        tel.maxVelocityMs <= maxVThresh * 1.6;
+      if (tel.stitchProgress >= 0.999 && tel.simTimeSeconds >= 0.25 && (peakQuiet || globalQuiet)) {
         streak += 1;
         if (streak >= 4) {
           converged = true;

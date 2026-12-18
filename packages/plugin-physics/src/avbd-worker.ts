@@ -136,12 +136,12 @@ async function runChunkedProSolve(
           maxVelocityMs: tel.maxVelocityMs,
         });
       }
-      if (
-        tel.stitchProgress >= 0.999 &&
-        tel.simTimeSeconds >= 0.25 &&
-        tel.maxVelocityMs <= maxVThresh &&
-        tel.kineticEnergyJ <= keThresh
-      ) {
+      const peakQuiet = tel.maxVelocityMs <= maxVThresh && tel.kineticEnergyJ <= keThresh;
+      const globalQuiet =
+        tel.rmsVelocityMs <= maxVThresh * 0.2 &&
+        tel.kineticEnergyJ <= keThresh * 0.05 &&
+        tel.maxVelocityMs <= maxVThresh * 1.6;
+      if (tel.stitchProgress >= 0.999 && tel.simTimeSeconds >= 0.25 && (peakQuiet || globalQuiet)) {
         stableStreak += 1;
         if (stableStreak >= 6) {
           converged = true;

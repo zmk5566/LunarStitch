@@ -693,14 +693,25 @@ export class MannequinService extends Service {
     this.cachedSolverBundle = null;
   }
 
+  getDefaultPreset(): string | null {
+    const ir = this.ctx.lunar.getActiveIr();
+    if (!ir) return null;
+    const compiled =
+      (ir.extensions.mannequin?.bodies as Record<string, CompiledMannequin> | undefined) ?? {};
+    const first = Object.values(compiled)[0];
+    return first?.preset ?? null;
+  }
+
   getPresetOverride(): string | null {
     return this.presetOverride;
   }
 
   setPresetOverride(preset: string | null): void {
     const normalized = preset && MANNEQUIN_PRESETS[preset] ? preset : null;
-    if (this.presetOverride === normalized) return;
-    this.presetOverride = normalized;
+    const defaultPreset = this.getDefaultPreset();
+    const effective = normalized && normalized === defaultPreset ? null : normalized;
+    if (this.presetOverride === effective) return;
+    this.presetOverride = effective;
     this.cachedOverriddenBodies = null;
     this.stateVersion += 1;
     this.invalidateCaches();

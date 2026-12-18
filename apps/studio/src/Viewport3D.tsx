@@ -14,6 +14,7 @@ import {
   MANNEQUIN_PRESETS,
   type BagArrangementPreference,
   type CompiledMannequin,
+  type MannequinArmMode,
   type MannequinMeshData,
   type PanelStrainField,
   type SceneCollisionAudit,
@@ -63,7 +64,6 @@ import {
 import { StudioSurfaceTextureLibrary } from './surface-textures.ts';
 
 export type ViewportDisplayMode = 'material' | 'strain' | 'mesh';
-export type MannequinArmDisplayMode = 'half' | 'full' | 'hidden';
 type CameraPreset = '3/4' | 'front' | 'side' | 'back' | 'top';
 
 export interface ProSolveProgress {
@@ -80,6 +80,7 @@ interface Viewport3DProps {
   ir: LunarIr | null;
   projectKey: string;
   mannequin: CompiledMannequin | null;
+  defaultMannequinPreset: string | null;
   supportForms: CompiledSupportForm[];
   hasAnySupportForms: boolean;
   supportFormMode: SupportFormMode;
@@ -111,6 +112,7 @@ interface Viewport3DProps {
   onHoverSurface: (surface: LinkedSurfacePoint | null) => void;
   onUpdateMesherConfig: (patch: Partial<MesherConfig>) => void;
   onChangeMannequinPreset: (preset: string) => void;
+  onResetMannequinPreset: () => void;
   onChangeBagArrangement: (mode: BagArrangementPreference) => void;
   onChangeStrapPosture: (posture: StrapPosture) => void;
   onChangeSupportFormMode: (mode: SupportFormMode) => void;
@@ -276,6 +278,7 @@ export function Viewport3D({
   ir,
   projectKey,
   mannequin,
+  defaultMannequinPreset,
   supportForms,
   hasAnySupportForms,
   supportFormMode,
@@ -307,6 +310,7 @@ export function Viewport3D({
   onHoverSurface,
   onUpdateMesherConfig,
   onChangeMannequinPreset,
+  onResetMannequinPreset,
   onChangeBagArrangement,
   onChangeStrapPosture,
   onChangeSupportFormMode,
@@ -325,7 +329,9 @@ export function Viewport3D({
   const stlInputRef = useRef<HTMLInputElement | null>(null);
   const [showLandmarks, setShowLandmarks] = useState(true);
   const [showStitches, setShowStitches] = useState(true);
-  const [armDisplayMode, setArmDisplayMode] = useState<MannequinArmDisplayMode>('half');
+  const [armDisplayMode, setArmDisplayMode] = useState<MannequinArmMode>(
+    mannequin?.defaultArmMode ?? 'off',
+  );
   const [displayMode, setDisplayMode] = useState<ViewportDisplayMode>('material');
   const [pbrSurfaceSummary, setPbrSurfaceSummary] = useState<string>('Scalar');
 
@@ -333,8 +339,14 @@ export function Viewport3D({
   const contentGroupRef = useRef<THREE.Group | null>(null);
   const halfArmsGroupRef = useRef<THREE.Group | null>(null);
   const fullArmsGroupRef = useRef<THREE.Group | null>(null);
-  const armDisplayModeRef = useRef<MannequinArmDisplayMode>(armDisplayMode);
+  const armDisplayModeRef = useRef<MannequinArmMode>(armDisplayMode);
   armDisplayModeRef.current = armDisplayMode;
+
+  // Automatically align arm display mode to each project's `.lunar`-declared default when switching projects
+  const defaultArmMode = mannequin?.defaultArmMode ?? 'off';
+  useEffect(() => {
+    setArmDisplayMode(defaultArmMode);
+  }, [projectKey, defaultArmMode]);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const textureLibRef = useRef<StudioSurfaceTextureLibrary | null>(null);
@@ -819,9 +831,14 @@ export function Viewport3D({
 
       if (mannequin.armVisuals) {
         const endCapMat = new THREE.MeshStandardMaterial({
-          color: displayMode === 'strain' ? 0x4b5563 : 0x7a5634,
-          roughness: 0.38,
-          metalness: 0.34,
+          color: displayMode === 'strain' ? 0x4b5563 : 0x6b472a,
+          roughness: 0.36,
+          metalness: 0.26,
+        });
+        const woodHandMat = new THREE.MeshStandardMaterial({
+          color: displayMode === 'strain' ? 0x56606e : 0xb08659,
+          roughness: 0.44,
+          metalness: 0.06,
         });
         const armTapeMat = new THREE.LineBasicMaterial({ color: 0xd8a463 });
 
@@ -829,6 +846,7 @@ export function Viewport3D({
           linen: MannequinMeshData,
           caps: MannequinMeshData,
           tapes: Array<Array<{ x: number; y: number; z: number }>>,
+          woodHands?: MannequinMeshData,
         ) => {
           const layer = new THREE.Group();
           if (linen.indices.length > 0) {
@@ -836,6 +854,9 @@ export function Viewport3D({
           }
           if (caps.indices.length > 0) {
             layer.add(new THREE.Mesh(makeMannequinGeo(caps), endCapMat));
+          }
+          if (woodHands && woodHands.indices.length > 0) {
+            layer.add(new THREE.Mesh(makeMannequinGeo(woodHands), woodHandMat));
           }
           for (const tapePts of tapes) {
             if (tapePts.length < 2) continue;
@@ -860,6 +881,7 @@ export function Viewport3D({
           mannequin.armVisuals.fullLinen,
           mannequin.armVisuals.fullEndCaps,
           mannequin.armVisuals.fullTapes,
+          mannequin.armVisuals.fullWoodHands,
         );
         fullLayer.visible = armDisplayModeRef.current === 'full';
         fullArmsGroupRef.current = fullLayer;
@@ -1723,34 +1745,78 @@ export function Viewport3D({
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           <div className="pane-chip">
             <strong>3D</strong>
-            {mannequin ? (
-              <select
-                className="pane-chip-select"
-                aria-label="Mannequin body form preset"
-                value={mannequin.preset}
-                onChange={(e) => onChangeMannequinPreset(e.target.value)}
-                title={`Switch mannequin body form (${mannequin.label})`}
-              >
-                <optgroup label="Female (ASTM)">
-                  {Object.entries(MANNEQUIN_PRESETS)
-                    .filter(([id]) => id.startsWith('female-'))
-                    .map(([id, p]) => (
+            {mannequin ? (() => {
+              const curGender: 'female' | 'male' = mannequin.preset.startsWith('male-')
+                ? 'male'
+                : 'female';
+              const curSize = mannequin.preset.replace(/^(female|male)-/, '');
+              const sizePresets = Object.entries(MANNEQUIN_PRESETS).filter(([id]) =>
+                id.startsWith(`${curGender}-`),
+              );
+              const isOverridden =
+                (defaultMannequinPreset !== null && mannequin.preset !== defaultMannequinPreset) ||
+                armDisplayMode !== mannequin.defaultArmMode;
+              return (
+                <>
+                  <select
+                    className="pane-chip-select"
+                    aria-label="Mannequin body type"
+                    value={curGender}
+                    onChange={(e) => {
+                      const nextGender = e.target.value as 'female' | 'male';
+                      const candidate = `${nextGender}-${curSize}`;
+                      const fallback = nextGender === 'male' ? 'male-s' : 'female-m';
+                      onChangeMannequinPreset(
+                        MANNEQUIN_PRESETS[candidate] ? candidate : fallback,
+                      );
+                    }}
+                    title="Switch mannequin body type (Female / Male)"
+                  >
+                    <option value="female">Female</option>
+                    <option value="male">Male</option>
+                  </select>
+                  <span className="chip-sep" aria-hidden="true">|</span>
+                  <select
+                    className="pane-chip-select"
+                    aria-label="Mannequin size"
+                    value={mannequin.preset}
+                    onChange={(e) => onChangeMannequinPreset(e.target.value)}
+                    title={`ASTM body form size (${mannequin.label})`}
+                  >
+                    {sizePresets.map(([id, p]) => (
                       <option key={id} value={id}>
-                        {p.label.replace('ASTM ', '')}
+                        {p.label.replace(/^ASTM (Female|Male) Size /, '')}
                       </option>
                     ))}
-                </optgroup>
-                <optgroup label="Male (ASTM)">
-                  {Object.entries(MANNEQUIN_PRESETS)
-                    .filter(([id]) => id.startsWith('male-'))
-                    .map(([id, p]) => (
-                      <option key={id} value={id}>
-                        {p.label.replace('ASTM ', '')}
-                      </option>
-                    ))}
-                </optgroup>
-              </select>
-            ) : (
+                  </select>
+                  <span className="chip-sep" aria-hidden="true">|</span>
+                  <select
+                    className="pane-chip-select"
+                    aria-label="Mannequin arm form"
+                    value={armDisplayMode}
+                    onChange={(e) => setArmDisplayMode(e.target.value as MannequinArmMode)}
+                    title="Switch atelier arm display instantly without resetting cloth physics (No Arms / Half Arm / Full + Stockman Wood Hand)"
+                  >
+                    <option value="off">No Arms</option>
+                    <option value="half">Half Arm</option>
+                    <option value="full">Full + Hand</option>
+                  </select>
+                  {isOverridden && (
+                    <button
+                      type="button"
+                      className="chip-reset-btn"
+                      onClick={() => {
+                        onResetMannequinPreset();
+                        setArmDisplayMode(mannequin.defaultArmMode);
+                      }}
+                      title={`Reset to pattern default (${defaultMannequinPreset ?? mannequin.preset} · ${mannequin.defaultArmMode === 'half' ? 'Half Arm' : 'No Arms'})`}
+                    >
+                      ↺
+                    </button>
+                  )}
+                </>
+              );
+            })() : (
               <span>{arrangementMode === 'seam-graph-fold' ? '3D Bag Fold' : 'Flat Sheet'}</span>
             )}
           </div>
@@ -1809,19 +1875,6 @@ export function Viewport3D({
           {mannequin && (
             <button onClick={() => setShowLandmarks((v) => !v)}>
               {showLandmarks ? 'Landmarks' : 'Landmarks: Off'}
-            </button>
-          )}
-          {mannequin?.armVisuals && (
-            <button
-              className={armDisplayMode !== 'hidden' ? 'primary' : ''}
-              onClick={() =>
-                setArmDisplayMode((m) =>
-                  m === 'half' ? 'full' : m === 'full' ? 'hidden' : 'half',
-                )
-              }
-              title="Cycle atelier arm form: Half (Alvanon stub) → Full (elbow-bent draping arm) → Hidden (sleeveless torso; sleeve physics collider stays active)"
-            >
-              Arms: {armDisplayMode === 'half' ? 'Half' : armDisplayMode === 'full' ? 'Full' : 'Hidden'}
             </button>
           )}
           {!mannequin && hasBagStrap && bagArrangement === '3d' && (

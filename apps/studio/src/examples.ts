@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import bodiceSource from '../../../examples/apparel/tailored-bodice-block.lunar?raw';
 import shortSleeveSource from '../../../examples/apparel/tailored-short-sleeve-top.lunar?raw';
+import mensWorkShirtSource from '../../../examples/apparel/mens-short-sleeve-work-shirt.lunar?raw';
 import layeredEnsembleSource from '../../../examples/apparel/layered-shirt-vest-ensemble.lunar?raw';
 import vestStudySource from '../../../examples/apparel/dis-fit-study-vest.lunar?raw';
 import capeletSource from '../../../examples/apparel/draped-collar-capelet.lunar?raw';
@@ -31,6 +32,13 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
     domain: 'apparel',
     description: 'Set-in sleeves with ~10% sleeve-cap ease gathered over anatomical mannequin arms',
     source: shortSleeveSource,
+  },
+  {
+    id: 'mens-work-shirt',
+    label: "Men's Short-Sleeve Work Shirt",
+    domain: 'apparel',
+    description: 'Native ASTM Male M boxy workwear shirt with flat-felled seams, brass placket buttons, utility bartacks, and eased set-in sleeves',
+    source: mensWorkShirtSource,
   },
   {
     id: 'layered-ensemble',

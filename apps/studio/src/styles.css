@@ -307,6 +307,27 @@ button.danger {
   color: var(--text);
 }
 
+.chip-sep {
+  color: var(--border);
+  font-size: 10px;
+  user-select: none;
+}
+
+.chip-reset-btn {
+  background: rgba(245, 194, 107, 0.14);
+  border: 1px solid rgba(245, 194, 107, 0.35);
+  color: var(--accent);
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.chip-reset-btn:hover {
+  background: rgba(245, 194, 107, 0.24);
+}
+
 .todo-badge {
   background: rgba(251, 191, 36, 0.14);
   border-color: rgba(251, 191, 36, 0.4);

@@ -169,6 +169,201 @@ export function buildBodiceBlock(
 }
 
 /**
+ * Generates a true split left or right front shirt/jacket bodice half with a
+ * straight vertical Center-Front button placket edge (`center_front`) and a
+ * C1-horizontal half-neckline so `bodice_front_left` + `bodice_front_right`
+ * zip seamlessly down Center Front into an authentic button-front garment.
+ *
+ * Orientation (face-up 2D front pattern facing the viewer):
+ * - `side = 'left'`  (wearer's left front):  2D right half — `center_front` on 2D left, armhole/side on 2D right.
+ * - `side = 'right'` (wearer's right front): 2D left half  — `center_front` on 2D right, armhole/side on 2D left.
+ */
+export function buildSplitBodiceFront(
+  side: 'left' | 'right',
+  panelName: string,
+  props: Record<string, ResolvedPropertyValue>,
+  x: number,
+  y: number,
+): ShapeCompileResult {
+  const halfW = positiveLengthMm(props.width, `${panelName}.width`); // half-front chest width
+  const height = positiveLengthMm(props.height, `${panelName}.height`);
+  const waistW = optLength(props, 'waist_width', halfW * 0.9, panelName);
+  const shoulderW = optLength(props, 'shoulder_width', halfW * 0.86, panelName);
+  const neckW = optLength(props, 'neck_width', halfW * 0.31, panelName);
+  const neckDrop = optLength(props, 'neck_drop', height * 0.16, panelName);
+  const shoulderDrop = optLength(props, 'shoulder_drop', height * 0.085, panelName);
+  const armholeDepth = optLength(props, 'armhole_depth', height * 0.47, panelName);
+  const seamAllowanceMm = optSeamAllowance(props, panelName, 12);
+
+  const yWaist = y;
+  const yArmhole = y + height - armholeDepth;
+  const yShoulderTip = y + height - shoulderDrop;
+  const yHps = y + height;
+  const yNeckCf = yHps - neckDrop;
+  const armholeInset = halfW * 0.22;
+
+  if (side === 'left') {
+    // Wearer's left front = 2D right half: CF at x, outer side at x + halfW
+    const cfX = x;
+    const pWaistCf: Point2D = { x: cfX, y: yWaist };
+    const pWaistOut: Point2D = { x: cfX + waistW, y: yWaist };
+    const pUnderarm: Point2D = { x: cfX + halfW, y: yArmhole };
+    const pShoulderOut: Point2D = { x: cfX + shoulderW, y: yShoulderTip };
+    const pNeckTop: Point2D = { x: cfX + neckW, y: yHps };
+    const pNeckCf: Point2D = { x: cfX, y: yNeckCf };
+
+    const hemEdge: Point2D[] = [pWaistCf, pWaistOut];
+    const sideEdge = sampleCubicBezier(
+      {
+        p0: pWaistOut,
+        c1: { x: cfX + waistW + (halfW - waistW) * 0.4, y: yWaist + (yArmhole - yWaist) * 0.38 },
+        c2: { x: cfX + halfW, y: yWaist + (yArmhole - yWaist) * 0.72 },
+        p3: pUnderarm,
+      },
+      10,
+    );
+    const armholeEdge = sampleCubicBezier(
+      {
+        p0: pUnderarm,
+        c1: { x: cfX + halfW - armholeInset * 0.9, y: yArmhole + (yShoulderTip - yArmhole) * 0.28 },
+        c2: { x: cfX + shoulderW - armholeInset * 0.45, y: yArmhole + (yShoulderTip - yArmhole) * 0.65 },
+        p3: pShoulderOut,
+      },
+      14,
+    );
+    const shoulderEdge: Point2D[] = [pShoulderOut, pNeckTop];
+    const necklineEdge = sampleCubicBezier(
+      {
+        p0: pNeckTop,
+        c1: { x: cfX + neckW * 0.85, y: yNeckCf + (yHps - yNeckCf) * 0.22 },
+        c2: { x: cfX + neckW * 0.45, y: yNeckCf },
+        p3: pNeckCf,
+      },
+      12,
+    );
+    const cfEdge: Point2D[] = [pNeckCf, pWaistCf];
+
+    const sewOutline = dedupeAdjacent([
+      ...hemEdge,
+      ...sideEdge.slice(1),
+      ...armholeEdge.slice(1),
+      ...shoulderEdge.slice(1),
+      ...necklineEdge.slice(1),
+      ...cfEdge.slice(1, -1),
+    ]);
+    const outline = seamAllowanceMm > 0 ? offsetPolygon(sewOutline, seamAllowanceMm) : sewOutline;
+
+    return {
+      width: halfW,
+      height,
+      outline,
+      sewOutline,
+      seamAllowanceMm,
+      namedEdges: {
+        waist: hemEdge,
+        hem: hemEdge,
+        side: sideEdge,
+        side_right: sideEdge,
+        armhole: armholeEdge,
+        armhole_right: armholeEdge,
+        shoulder: shoulderEdge,
+        shoulder_right: shoulderEdge,
+        neckline: necklineEdge,
+        center_front: cfEdge,
+      },
+      metadata: {
+        sloper: 'bodice_front_left',
+        splitSide: 'left',
+        waistWidth: waistW,
+        shoulderWidth: shoulderW,
+        neckWidth: neckW,
+        neckDrop,
+        armholeDepth,
+      },
+    };
+  }
+
+  // Wearer's right front = 2D left half: outer side at x, CF at x + halfW
+  const cfX = x + halfW;
+  const pWaistOut: Point2D = { x: cfX - waistW, y: yWaist };
+  const pWaistCf: Point2D = { x: cfX, y: yWaist };
+  const pNeckCf: Point2D = { x: cfX, y: yNeckCf };
+  const pNeckTop: Point2D = { x: cfX - neckW, y: yHps };
+  const pShoulderOut: Point2D = { x: cfX - shoulderW, y: yShoulderTip };
+  const pUnderarm: Point2D = { x: cfX - halfW, y: yArmhole };
+
+  const hemEdge: Point2D[] = [pWaistOut, pWaistCf];
+  const cfEdge: Point2D[] = [pWaistCf, pNeckCf];
+  const necklineEdge = sampleCubicBezier(
+    {
+      p0: pNeckCf,
+      c1: { x: cfX - neckW * 0.45, y: yNeckCf },
+      c2: { x: cfX - neckW * 0.85, y: yNeckCf + (yHps - yNeckCf) * 0.22 },
+      p3: pNeckTop,
+    },
+    12,
+  );
+  const shoulderEdge: Point2D[] = [pNeckTop, pShoulderOut];
+  const armholeEdge = sampleCubicBezier(
+    {
+      p0: pShoulderOut,
+      c1: { x: cfX - shoulderW + armholeInset * 0.45, y: yArmhole + (yShoulderTip - yArmhole) * 0.65 },
+      c2: { x: cfX - halfW + armholeInset * 0.9, y: yArmhole + (yShoulderTip - yArmhole) * 0.28 },
+      p3: pUnderarm,
+    },
+    14,
+  );
+  const sideEdge = sampleCubicBezier(
+    {
+      p0: pUnderarm,
+      c1: { x: cfX - halfW, y: yWaist + (yArmhole - yWaist) * 0.72 },
+      c2: { x: cfX - waistW - (halfW - waistW) * 0.4, y: yWaist + (yArmhole - yWaist) * 0.38 },
+      p3: pWaistOut,
+    },
+    10,
+  );
+
+  const sewOutline = dedupeAdjacent([
+    ...hemEdge,
+    ...cfEdge.slice(1),
+    ...necklineEdge.slice(1),
+    ...shoulderEdge.slice(1),
+    ...armholeEdge.slice(1),
+    ...sideEdge.slice(1, -1),
+  ]);
+  const outline = seamAllowanceMm > 0 ? offsetPolygon(sewOutline, seamAllowanceMm) : sewOutline;
+
+  return {
+    width: halfW,
+    height,
+    outline,
+    sewOutline,
+    seamAllowanceMm,
+    namedEdges: {
+      waist: hemEdge,
+      hem: hemEdge,
+      center_front: cfEdge,
+      neckline: necklineEdge,
+      shoulder: shoulderEdge,
+      shoulder_left: shoulderEdge,
+      armhole: armholeEdge,
+      armhole_left: armholeEdge,
+      side: sideEdge,
+      side_left: sideEdge,
+    },
+    metadata: {
+      sloper: 'bodice_front_right',
+      splitSide: 'right',
+      waistWidth: waistW,
+      shoulderWidth: shoulderW,
+      neckWidth: neckW,
+      neckDrop,
+      armholeDepth,
+    },
+  };
+}
+
+/**
  * Generates an A-line / straight / flared skirt panel with curved waist & swept hem.
  */
 export function buildSkirtPanel(

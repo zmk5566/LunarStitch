@@ -231,7 +231,11 @@ export function auditMannequinFit(
   );
 
   const bodicePanels = panels.filter(
-    (p) => p.shape === 'bodice_front' || p.shape === 'bodice_back',
+    (p) =>
+      p.shape === 'bodice_front' ||
+      p.shape === 'bodice_front_left' ||
+      p.shape === 'bodice_front_right' ||
+      p.shape === 'bodice_back',
   );
   const skirtPanels = panels.filter((p) => p.shape === 'skirt_panel');
   const measurements: SceneFitAudit['measurements'] = [];
