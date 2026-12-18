@@ -180,6 +180,12 @@ test('1:1 tiled PDF vector export (A4/A0 + 50mm calibration square) and AAMA/R12
   assert.equal(recompiled.ok, true, 'Imported AAMA DXF .lunar must compile cleanly through shape = polygon');
   assert.equal(Object.keys(recompiled.ir!.panels).length, 1);
   assert.equal(Object.keys(recompiled.ir!.hardware).length, 1);
+  const rawSvg = await rt.vfs.readText('/out/project.svg');
+  assert.equal(
+    rawSvg.includes('id="EDGE_FINISH"'),
+    false,
+    'Raw polygon without edge_finish must NOT emit EDGE_FINISH (strict single source of truth)',
+  );
   await rt.dispose();
 });
 
@@ -192,6 +198,23 @@ test('Cordis ArrangementStrategy registry, /scene/arrangement.json override, and
   await rt.ready;
   const compiled = await rt.lunar.compileFromVfs('/src/project.lunar');
   assert.equal(compiled.ok, true);
+
+  // Verify polygon seam_allowance & authoritative rolled_hem edge_finish across IR, SVG, DXF, and 1:1 PDF
+  const frontPanel = compiled.ir!.panels.capelet_front;
+  assert.equal(frontPanel.seamAllowanceMm, 10);
+  assert.ok(frontPanel.sewOutline && frontPanel.sewOutline.length >= 20, 'polygon with seam_allowance must emit sewOutline');
+  assert.equal(frontPanel.edgeFinish?.kind, 'rolled_hem');
+  assert.equal(frontPanel.edgeFinish?.insetMm, 6);
+
+  const capeSvg = await rt.vfs.readText('/out/project.svg');
+  const capeDxf = await rt.vfs.readText('/out/project.dxf');
+  const capePdf = new TextDecoder().decode(await rt.vfs.readBytes('/out/project-a4.pdf'));
+  assert.ok(capeSvg.includes('id="SEW_LINE"'), 'Capelet SVG must include SEW_LINE seam-allowance contour');
+  assert.ok(capeSvg.includes('id="EDGE_FINISH"'), 'Capelet SVG must include EDGE_FINISH rolled-hem layer');
+  assert.ok(capeSvg.includes('data-edge-finish="rolled_hem"'), 'EDGE_FINISH elements must carry rolled_hem metadata');
+  assert.ok(capeDxf.includes('\nSEW_LINE\n'), 'Capelet R12 DXF must include SEW_LINE layer');
+  assert.ok(capeDxf.includes('\nEDGE_FINISH\n'), 'Capelet R12 DXF must include EDGE_FINISH layer');
+  assert.ok(capePdf.includes('0.75 0.07 0.24 RG'), 'Capelet 1:1 PDF must stroke EDGE_FINISH layer');
 
   // Built-in strategies registered via Cordis capabilities
   const caps = rt.lunar.listCapabilities();

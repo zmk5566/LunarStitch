@@ -44,6 +44,7 @@ project "A-Line Denim Skirt" {
     waist_curve = 14mm;
     hem_curve = 16mm;
     seam_allowance = sa;
+    edge_finish = turned_hem;
     origin_x = 0mm;
     origin_y = 0mm;
     mannequin = form_m;
@@ -64,6 +65,7 @@ project "A-Line Denim Skirt" {
     waist_curve = 10mm;
     hem_curve = 16mm;
     seam_allowance = sa;
+    edge_finish = turned_hem;
     origin_x = hem_sweep / 2 + 65mm;
     origin_y = 0mm;
     mannequin = form_m;

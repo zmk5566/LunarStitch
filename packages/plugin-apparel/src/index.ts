@@ -1,8 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis';
 import {
   expectDimension,
+  extractOpenBoundaryChains,
   lengthMm,
   nonNegativeLengthMm,
+  offsetOpenChainInward,
   pointAtDistance,
   polylineMetrics,
   positiveLengthMm,
@@ -366,6 +368,89 @@ export function apply(ctx: Context): void {
             strokeWidth: 0.2,
             dashArray: '3 1.5',
             elements: sewElements,
+          });
+        }
+
+        // EDGE_FINISH: authoritative open-edge finishing craft (rolled hem, turned hem,
+        // bias binding, overlock) drawn ONLY on panels that declare `edge_finish`.
+        const seamPathsByPanel = new Map<string, Point2D[][]>();
+        for (const seam of Object.values(ir.seams)) {
+          const pA = ir.paths[seam.pathA];
+          const pB = ir.paths[seam.pathB];
+          if (pA && pA.points.length >= 2) {
+            const list = seamPathsByPanel.get(pA.panel) ?? [];
+            list.push(pA.points);
+            seamPathsByPanel.set(pA.panel, list);
+          }
+          if (pB && pB.points.length >= 2) {
+            const list = seamPathsByPanel.get(pB.panel) ?? [];
+            list.push(pB.points);
+            seamPathsByPanel.set(pB.panel, list);
+          }
+        }
+
+        const edgeFinishElements: ExportLayerElement[] = [];
+        for (const panel of Object.values(ir.panels)) {
+          if (!panelNames.has(panel.name) || !panel.edgeFinish) continue;
+          const ef = panel.edgeFinish;
+          const baseContour = panel.sewOutline ?? panel.outline;
+          const openChains = extractOpenBoundaryChains(
+            baseContour,
+            seamPathsByPanel.get(panel.name) ?? [],
+            5,
+            30,
+          );
+          openChains.forEach((chain, ci) => {
+            const endTrim = Math.min(3, ef.insetMm * 0.45);
+            const stitchCurve = offsetOpenChainInward(chain, baseContour, ef.insetMm, endTrim);
+            if (stitchCurve.length < 2) return;
+            const commonAttrs = {
+              'data-panel': panel.name,
+              'data-edge-finish': ef.kind,
+              'data-edge-finish-label': ef.label,
+              'data-inset-mm': String(ef.insetMm),
+            };
+            edgeFinishElements.push({
+              id: `edge-finish-${panel.name}-${ci}`,
+              kind: 'polyline',
+              points: stitchCurve.map(t),
+              attributes: commonAttrs,
+            });
+            // Bias-bound edges show a second inner binding-edge fold guide
+            if (ef.kind === 'bias_bound' && ef.insetMm >= 4) {
+              const innerBind = offsetOpenChainInward(chain, baseContour, ef.insetMm * 0.45, endTrim);
+              if (innerBind.length >= 2) {
+                edgeFinishElements.push({
+                  id: `edge-finish-bind-${panel.name}-${ci}`,
+                  kind: 'polyline',
+                  points: innerBind.map(t),
+                  attributes: commonAttrs,
+                });
+              }
+            }
+            // Couture hem-turn fold ticks bridging net edge -> finish stitch line at 25%/50%/75%
+            const outerM = polylineMetrics(chain);
+            const innerM = polylineMetrics(stitchCurve);
+            const fracs = outerM.length >= 160 ? [0.25, 0.5, 0.75] : [0.5];
+            fracs.forEach((frac, fi) => {
+              const pOut = pointAtDistance(outerM, outerM.length * frac);
+              const pIn = pointAtDistance(innerM, innerM.length * frac);
+              edgeFinishElements.push({
+                id: `edge-finish-tick-${panel.name}-${ci}-${fi}`,
+                kind: 'line',
+                points: [t({ x: pOut.x, y: pOut.y }), t({ x: pIn.x, y: pIn.y })],
+                attributes: { ...commonAttrs, 'data-role': 'hem-fold-tick' },
+              });
+            });
+          });
+        }
+        if (edgeFinishElements.length > 0) {
+          layers.push({
+            layerId: 'EDGE_FINISH',
+            stroke: '#be123c',
+            strokeWidth: 0.28,
+            dashArray: '2.4 1.5',
+            elements: edgeFinishElements,
           });
         }
 

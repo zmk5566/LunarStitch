@@ -54,6 +54,7 @@ project "DIS Fit-Study Studio Vest" {
     neck_drop = 86mm;
     armhole_depth = 210mm;
     seam_allowance = sa;
+    edge_finish = turned_hem;
     origin_x = 0mm;
     origin_y = 0mm;
     mannequin = dress_form;
@@ -74,6 +75,7 @@ project "DIS Fit-Study Studio Vest" {
     neck_drop = 28mm;
     armhole_depth = 205mm;
     seam_allowance = sa;
+    edge_finish = turned_hem;
     origin_x = (bust_circ + bust_ease) / 2 + panel_gap;
     origin_y = 0mm;
     mannequin = dress_form;

@@ -16,6 +16,7 @@ import {
   type CompiledAssembly,
   type CompiledBom,
   type CompiledClosure,
+  type CompiledEdgeFinish,
   type CompiledFixture,
   type CompiledGather,
   type CompiledHardware,
@@ -29,6 +30,7 @@ import {
   type CompiledSeam,
   type CompiledThread,
   type CompilerDiagnostic,
+  type EdgeFinishKind,
   type HardwareKind,
   type LunarIr,
   type LunarService,
@@ -235,6 +237,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
 
     const bodyPlacement = compileBodyPlacement(props, block.name);
     const reinforcement = compilePanelReinforcement(props, block.name);
+    const edgeFinish = compilePanelEdgeFinish(props, block.name);
     const panel: CompiledPanel = {
       name: block.name,
       shape: shapeName,
@@ -258,6 +261,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
       ...(shapeResult.topWidth !== undefined ? { topWidth: shapeResult.topWidth } : {}),
       ...(bodyPlacement ? { bodyPlacement } : {}),
       ...(reinforcement ? { reinforcement } : {}),
+      ...(edgeFinish ? { edgeFinish } : {}),
       ...(shapeResult.metadata ? { metadata: shapeResult.metadata } : {}),
     };
     panels[panel.name] = panel;
@@ -1088,6 +1092,72 @@ function compilePanelReinforcement(
     arealDensityKgM2: Number((spec.arealDensityKgM2 * thicknessRatio).toFixed(3)),
     bendMultiplier: Number(Math.max(1, spec.bendMultiplier * bendScale).toFixed(2)),
     addedBendModulusNm: Number((spec.addedBendModulusNm * bendScale).toFixed(4)),
+  };
+}
+
+const EDGE_FINISH_CATALOG: Record<
+  Exclude<EdgeFinishKind, 'none' | 'raw'>,
+  { label: string; defaultInsetMm: number; defaultWidthMm: number; defaultPitchMm: number }
+> = {
+  rolled_hem: {
+    label: 'Baby Rolled Hem',
+    defaultInsetMm: 6,
+    defaultWidthMm: 8,
+    defaultPitchMm: 2.8,
+  },
+  turned_hem: {
+    label: 'Turned Hem Topstitch',
+    defaultInsetMm: 10,
+    defaultWidthMm: 12,
+    defaultPitchMm: 3.6,
+  },
+  bias_bound: {
+    label: 'Bias-Bound Edge',
+    defaultInsetMm: 7,
+    defaultWidthMm: 10,
+    defaultPitchMm: 3.0,
+  },
+  overlock_hem: {
+    label: 'Overlocked Edge',
+    defaultInsetMm: 5,
+    defaultWidthMm: 6,
+    defaultPitchMm: 3.2,
+  },
+};
+
+function compilePanelEdgeFinish(
+  props: Record<string, ResolvedPropertyValue>,
+  panelName: string,
+): CompiledEdgeFinish | undefined {
+  if (props.edge_finish === undefined) return undefined;
+  const kind = oneOf(
+    String(props.edge_finish).toLowerCase(),
+    ['none', 'raw', 'rolled_hem', 'turned_hem', 'bias_bound', 'overlock_hem'] as const,
+    `${panelName}.edge_finish`,
+  );
+  if (kind === 'none' || kind === 'raw') return undefined;
+  const spec = EDGE_FINISH_CATALOG[kind];
+  const insetRaw = props.edge_finish_inset ?? props.hem_inset;
+  const widthRaw = props.edge_finish_width ?? props.hem_width;
+  const pitchRaw = props.edge_finish_pitch ?? props.hem_pitch;
+  const insetMm =
+    insetRaw !== undefined
+      ? positiveLengthMm(insetRaw, `${panelName}.edge_finish_inset`)
+      : spec.defaultInsetMm;
+  const widthMm =
+    widthRaw !== undefined
+      ? positiveLengthMm(widthRaw, `${panelName}.edge_finish_width`)
+      : spec.defaultWidthMm;
+  const pitchMm =
+    pitchRaw !== undefined
+      ? positiveLengthMm(pitchRaw, `${panelName}.edge_finish_pitch`)
+      : spec.defaultPitchMm;
+  return {
+    kind,
+    label: spec.label,
+    insetMm: Number(insetMm.toFixed(2)),
+    widthMm: Number(widthMm.toFixed(2)),
+    pitchMm: Number(pitchMm.toFixed(2)),
   };
 }
 

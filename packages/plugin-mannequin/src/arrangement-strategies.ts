@@ -136,16 +136,17 @@ export function buildCapeletShoulderDrapeMeshes(
     if (!sim) {
       throw new Error(`capelet-shoulder-drape@1 requires CDT SimMesh2D for panel '${panel.name}'`);
     }
-    const b = boundsOfPointSets([panel.outline]);
+    const simContour = panel.sewOutline ?? panel.outline;
+    const b = boundsOfPointSets([simContour]);
     const wMm = Math.max(1, b.maxX - b.minX);
     const hMm = Math.max(1, b.maxY - b.minY);
-    const cxMm = wMm * 0.5;
-    const cyMm = hMm;
+    const cxMm = (b.minX + b.maxX) * 0.5 - panel.x;
+    const cyMm = b.maxY - panel.y;
 
-    // Infer inner neck radius & outer hem radius directly from the half-annulus outline
+    // Infer inner neck radius & outer hem radius directly from the net half-annulus contour
     let rNeckMm = Infinity;
     let rHemMm = 0;
-    for (const pt of panel.outline) {
+    for (const pt of simContour) {
       const r = Math.hypot(pt.x - panel.x - cxMm, cyMm - (pt.y - panel.y));
       if (r < rNeckMm) rNeckMm = r;
       if (r > rHemMm) rHemMm = r;

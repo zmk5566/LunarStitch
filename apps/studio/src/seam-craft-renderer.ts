@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import {
+  extractOpenBoundaryChains,
+  offsetOpenChainInward,
   resolvePanelAppearance,
   type CompiledPanel,
   type CompiledSeam,
@@ -369,66 +371,6 @@ interface TaggedCraftLine {
   kind: 0 | 1 | 2;
   influenceMm: number;
   aoStrength: number;
-}
-
-/**
- * Extracts open (unstitched) perimeter chains of an apparel panel (e.g. bottom hem, waistband,
- * neckline, armhole) so L3 can render subtle pressed hem turn-up folds & finished hem topstitching.
- */
-function extractOpenApparelBoundaryChains(
-  localPoly: Point2D[],
-  stitchedLines: Point2D[][],
-): Point2D[][] {
-  const poly = localPoly;
-  if (poly.length < 4) return [];
-
-  const isNearStitched = (mx: number, my: number): boolean => {
-    for (const line of stitchedLines) {
-      for (let i = 0; i + 1 < line.length; i += 1) {
-        const res = pointToSegment2D(mx, my, line[i].x, line[i].y, line[i + 1].x, line[i + 1].y);
-        if (res.distSq < 25) return true; // within 5mm of a sewn seam path
-      }
-    }
-    return false;
-  };
-
-  const chains: Point2D[][] = [];
-  let cur: Point2D[] = [];
-  for (let i = 0; i < poly.length; i += 1) {
-    const a = poly[i];
-    const b = poly[(i + 1) % poly.length];
-    const segLen = Math.hypot(b.x - a.x, b.y - a.y);
-    if (segLen < 1e-3) continue;
-    const mx = 0.5 * (a.x + b.x);
-    const my = 0.5 * (a.y + b.y);
-    if (!isNearStitched(mx, my)) {
-      if (cur.length === 0) cur.push(a);
-      cur.push(b);
-    } else if (cur.length >= 2) {
-      chains.push(cur);
-      cur = [];
-    } else {
-      cur = [];
-    }
-  }
-  if (cur.length >= 2) chains.push(cur);
-
-  // Merge wrap-around chain if first & last chains meet at vertex 0
-  if (chains.length >= 2) {
-    const first = chains[0];
-    const last = chains[chains.length - 1];
-    const endLast = last[last.length - 1];
-    if (Math.hypot(endLast.x - first[0].x, endLast.y - first[0].y) < 0.5) {
-      chains[0] = [...last.slice(0, -1), ...first];
-      chains.pop();
-    }
-  }
-
-  return chains.filter((c) => {
-    let len = 0;
-    for (let i = 1; i < c.length; i += 1) len += Math.hypot(c[i].x - c[i - 1].x, c[i].y - c[i - 1].y);
-    return len >= 40;
-  });
 }
 
 /**
@@ -1121,10 +1063,15 @@ export function compileCraftVisuals(
 
     const lines = seamLinesByPanel.get(pm.panelName) ?? [];
     const localSewPoly = toPanelLocalPoints(panel.sewOutline ?? panel.outline, panel);
-    const openChains = !isLeather ? extractOpenApparelBoundaryChains(localSewPoly, lines) : [];
+    // Strict 1:1 Single Source of Truth: only render 3D edge-finish hem/binding stitches &
+    // fold creases when the panel explicitly declares `edge_finish` in `.lunar` (matching 2D `EDGE_FINISH`).
+    const edgeFinish = !isLeather ? panel.edgeFinish : undefined;
+    const openChains = edgeFinish
+      ? extractOpenBoundaryChains(localSewPoly, lines, 5, 30)
+      : [];
 
-    // L3 Finished Apparel Hem & Opening Topstitching (inset 9.5mm along open hem/waist/neck chains)
-    if (!isLeather && openChains.length > 0) {
+    // L3 Finished Apparel Edge-Finish Stitching (`rolled_hem`, `turned_hem`, `bias_bound`, `overlock_hem`)
+    if (edgeFinish && openChains.length > 0) {
       const hemThreadHex = isDenim
         ? 0xd9963c
         : pickCraftThreadColorHex(
@@ -1133,27 +1080,39 @@ export function compileCraftVisuals(
             false,
             false,
           );
-      const hemRadiusM = isDenim ? 0.00052 : 0.00036;
+      const hemRadiusM = isDenim
+        ? 0.00052
+        : edgeFinish.kind === 'rolled_hem'
+          ? 0.00038
+          : 0.00040;
+      const pitchMm = Math.max(2.6, Math.min(5.5, edgeFinish.pitchMm));
+      const rowInsets =
+        edgeFinish.kind === 'bias_bound' && edgeFinish.insetMm >= 4
+          ? [edgeFinish.insetMm, edgeFinish.insetMm * 0.45]
+          : [edgeFinish.insetMm];
+      const endTrim = Math.min(3, edgeFinish.insetMm * 0.45);
       for (const chain of openChains) {
-        const insetHem = offsetPolylineInward(chain, localSewPoly, 9.5);
-        const samples = resamplePolylineMm(insetHem, isDenim ? 4.0 : 3.6, 5.0);
-        if (samples.length < 3) continue;
-        const boundPts = samples.map((pt) => bindPoint2DToMesh(pm, pt.x, pt.y));
-        for (let k = 0; k < boundPts.length - 1; k += 1) {
-          const a = boundPts[k];
-          const b = boundPts[k + 1];
-          if (!a || !b) continue;
-          stitches.push({
-            panelName: panel.name,
-            start: a,
-            end: b,
-            radiusM: hemRadiusM,
-            normalOffsetM: 0.00032,
-            bothFaces: false,
-            slantRad: 0,
-            colorHex: hemThreadHex,
-            kind: 'hem',
-          });
+        for (const insetMm of rowInsets) {
+          const insetHem = offsetOpenChainInward(chain, localSewPoly, insetMm, endTrim);
+          const samples = resamplePolylineMm(insetHem, pitchMm, 2.5);
+          if (samples.length < 3) continue;
+          const boundPts = samples.map((pt) => bindPoint2DToMesh(pm, pt.x, pt.y));
+          for (let k = 0; k < boundPts.length - 1; k += 1) {
+            const a = boundPts[k];
+            const b = boundPts[k + 1];
+            if (!a || !b) continue;
+            stitches.push({
+              panelName: panel.name,
+              start: a,
+              end: b,
+              radiusM: hemRadiusM,
+              normalOffsetM: 0.00034,
+              bothFaces: false,
+              slantRad: 0,
+              colorHex: hemThreadHex,
+              kind: 'hem',
+            });
+          }
         }
       }
     }

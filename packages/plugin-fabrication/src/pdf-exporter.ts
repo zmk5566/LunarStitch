@@ -316,7 +316,13 @@ export function exportTiledPdf(
       };
 
       for (const layer of pluginLayers) {
-        if (layer.layerId === 'PUNCH') {
+        if (layer.layerId === 'SEW_LINE') {
+          // Already stroked cleanly above directly from `panel.sewOutline`
+          continue;
+        }
+        if (layer.layerId === 'EDGE_FINISH') {
+          ops.push('0.75 0.07 0.24 RG 0.48 w [2.2 1.4] 0 d');
+        } else if (layer.layerId === 'PUNCH') {
           ops.push('0.58 0.11 0.11 RG 0.35 w [] 0 d');
         } else if (layer.layerId === 'GRAINLINE') {
           ops.push('0.18 0.48 0.32 RG 0.55 w [] 0 d');

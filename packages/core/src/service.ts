@@ -2,6 +2,7 @@ import { Context, Service } from '@deepseek-ai/cordis';
 import '@lunarstitch/vfs';
 import {
   insetOpenPerimeter,
+  offsetPolygon,
   panelLocalLine,
   polygonArea,
   roundedRectangle,
@@ -27,7 +28,7 @@ import type {
   SolverStatus,
   SurfaceDescriptor,
 } from './ir.ts';
-import { expectDimension, lengthMm, positiveLengthMm } from './units.ts';
+import { expectDimension, lengthMm, nonNegativeLengthMm, positiveLengthMm } from './units.ts';
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -373,14 +374,21 @@ export class LunarService extends Service {
         signed2 += a.x * b.y - b.x * a.y;
       }
       const ordered = signed2 < 0 ? [...localPts].reverse() : localPts;
-      const outline = ordered.map((pt) => ({
+      const netOutline = ordered.map((pt) => ({
         x: x + (pt.x - minX),
         y: y + (pt.y - minY),
       }));
+      const seamAllowanceMm =
+        properties.seam_allowance !== undefined
+          ? nonNegativeLengthMm(properties.seam_allowance, `${panelName}.seam_allowance`)
+          : 0;
+      const outline =
+        seamAllowanceMm > 0 ? offsetPolygon(netOutline, seamAllowanceMm) : netOutline;
       return {
         width: Math.max(1, maxX - minX),
         height: Math.max(1, maxY - minY),
         outline,
+        ...(seamAllowanceMm > 0 ? { sewOutline: netOutline, seamAllowanceMm } : {}),
       };
     });
 

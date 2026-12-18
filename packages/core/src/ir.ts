@@ -130,6 +130,25 @@ export interface CompiledPanelReinforcement {
   addedBendModulusNm: number;
 }
 
+export type EdgeFinishKind =
+  | 'none'
+  | 'raw'
+  | 'rolled_hem'
+  | 'turned_hem'
+  | 'bias_bound'
+  | 'overlock_hem';
+
+export interface CompiledEdgeFinish {
+  kind: Exclude<EdgeFinishKind, 'none' | 'raw'>;
+  label: string;
+  /** Distance inward (mm) from the net sew edge where the finished hem / binding stitch sits. */
+  insetMm: number;
+  /** Turn-up / binding fold width (mm) used for drafting marks & 3D fold crease. */
+  widthMm: number;
+  /** Stitch pitch (mm) along finished open edges. */
+  pitchMm: number;
+}
+
 export interface CompiledPanel {
   name: string;
   shape: string;
@@ -155,6 +174,8 @@ export interface CompiledPanel {
   bodyPlacement?: PanelBodyPlacement;
   /** Optional authored leathercraft stiffener laminated onto this panel (strict single source of truth). */
   reinforcement?: CompiledPanelReinforcement;
+  /** Optional authored open-edge finishing craft (rolled hem, turned hem, bias binding, overlock). */
+  edgeFinish?: CompiledEdgeFinish;
   metadata?: Record<string, unknown>;
 }
 

@@ -50,6 +50,7 @@ project "Tailored Linen Bodice Block" {
     neck_drop = 86mm;
     armhole_depth = 205mm;
     seam_allowance = sa;
+    edge_finish = turned_hem;
     origin_x = 0mm;
     origin_y = 0mm;
     mannequin = dress_form;
@@ -70,6 +71,7 @@ project "Tailored Linen Bodice Block" {
     neck_drop = 26mm;
     armhole_depth = 205mm;
     seam_allowance = sa;
+    edge_finish = turned_hem;
     origin_x = (bust_circ + bust_ease) / 2 + panel_gap;
     origin_y = 0mm;
     mannequin = dress_form;

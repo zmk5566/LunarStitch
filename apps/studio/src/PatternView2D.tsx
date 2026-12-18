@@ -22,7 +22,28 @@ interface PatternView2DProps {
   onHoverSurface: (surface: LinkedSurfacePoint | null) => void;
 }
 
-const LAYER_IDS = ['CUT', 'SEW_LINE', 'STITCH_MARK', 'PUNCH', 'DART', 'NOTCH', 'GRAINLINE', 'HARDWARE'];
+const LAYER_IDS = [
+  'CUT',
+  'SEW_LINE',
+  'STITCH_MARK',
+  'EDGE_FINISH',
+  'PUNCH',
+  'DART',
+  'NOTCH',
+  'GRAINLINE',
+  'HARDWARE',
+];
+const LAYER_SWATCH: Record<string, string> = {
+  CUT: '#cbd5e1',
+  SEW_LINE: '#0ea5e9',
+  STITCH_MARK: '#3b82f6',
+  EDGE_FINISH: '#f43f5e',
+  PUNCH: '#dc2626',
+  DART: '#d946ef',
+  NOTCH: '#f97316',
+  GRAINLINE: '#14b8a6',
+  HARDWARE: '#d97706',
+};
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function readSvgTransform(svg: SVGSVGElement): SvgCoordinateTransform | null {
@@ -130,7 +151,7 @@ export function PatternView2D({
   const styledSvg = useMemo(() => {
     if (!svgText) return '';
     const rules: string[] = [
-      `g#SEW_LINE, g#STITCH_MARK, g#DART, g#NOTCH, g#GRAINLINE, g#PUNCH, g#HARDWARE { pointer-events: none; }`,
+      `g#SEW_LINE, g#STITCH_MARK, g#EDGE_FINISH, g#DART, g#NOTCH, g#GRAINLINE, g#PUNCH, g#HARDWARE { pointer-events: none; }`,
       `g#CUT path[data-selected="true"] { stroke: #d97706 !important; stroke-width: 2.2 !important; fill: rgba(217, 119, 6, 0.16) !important; }`,
       `g#CUT path[data-hovered="true"] { stroke: #0284c7 !important; stroke-width: 2.2 !important; fill: rgba(56, 189, 248, 0.16) !important; }`,
     ];
@@ -254,8 +275,20 @@ export function PatternView2D({
                   padding: '3px 7px',
                   fontSize: 10.5,
                   fontFamily: 'var(--mono)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
                 }}
               >
+                <span
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: '50%',
+                    background: LAYER_SWATCH[id] ?? '#94a3b8',
+                    display: 'inline-block',
+                  }}
+                />
                 {id}
               </button>
             );

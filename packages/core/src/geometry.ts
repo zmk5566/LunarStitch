@@ -360,6 +360,150 @@ export function offsetPolygon(polygon: Point2D[], offsetMm: number): Point2D[] {
 }
 
 /**
+ * Extracts open (unstitched) perimeter chains of a closed panel polygon (preserving
+ * the polygon's exact winding order) by excluding segments lying within `toleranceMm`
+ * of any stitched seam polyline. Shared 1:1 between 2D pattern drafting (`EDGE_FINISH`)
+ * and 3D hem/binding rendering so both views match identically.
+ */
+export function extractOpenBoundaryChains(
+  closedPoly: Point2D[],
+  stitchedLines: Point2D[][],
+  toleranceMm = 5,
+  minLengthMm = 30,
+): Point2D[][] {
+  if (closedPoly.length < 3) return [];
+  const isNearStitched = (mx: number, my: number): boolean => {
+    const pt = { x: mx, y: my };
+    for (const line of stitchedLines) {
+      for (let i = 0; i + 1 < line.length; i += 1) {
+        if (pointToSegmentDistance(pt, line[i], line[i + 1]) <= toleranceMm) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const chains: Point2D[][] = [];
+  let cur: Point2D[] = [];
+  for (let i = 0; i < closedPoly.length; i += 1) {
+    const a = closedPoly[i];
+    const b = closedPoly[(i + 1) % closedPoly.length];
+    if (distance2D(a, b) < 1e-3) continue;
+    const mx = 0.5 * (a.x + b.x);
+    const my = 0.5 * (a.y + b.y);
+    if (!isNearStitched(mx, my)) {
+      if (cur.length === 0) cur.push(a);
+      cur.push(b);
+    } else if (cur.length >= 2) {
+      chains.push(cur);
+      cur = [];
+    } else {
+      cur = [];
+    }
+  }
+  if (cur.length >= 2) chains.push(cur);
+
+  // Merge wrap-around chain when the first & last chains connect seamlessly at vertex 0
+  if (chains.length >= 2) {
+    const first = chains[0];
+    const last = chains[chains.length - 1];
+    if (distance2D(last[last.length - 1], first[0]) < 0.5) {
+      chains[0] = [...last.slice(0, -1), ...first];
+      chains.pop();
+    }
+  }
+
+  return chains.filter((chain) => {
+    let len = 0;
+    for (let i = 1; i < chain.length; i += 1) {
+      len += distance2D(chain[i - 1], chain[i]);
+    }
+    return len >= minLengthMm;
+  });
+}
+
+function trimPolylineEnds(points: Point2D[], trimMm: number): Point2D[] {
+  if (trimMm <= 1e-4 || points.length < 2) return points;
+  const metrics = polylineMetrics(points);
+  const effTrim = Math.min(trimMm, metrics.length * 0.15);
+  if (effTrim <= 1e-4 || metrics.length <= effTrim * 2.2) return points;
+
+  const startDist = effTrim;
+  const endDist = metrics.length - effTrim;
+  const startPt = pointAtDistance(metrics, startDist);
+  const endPt = pointAtDistance(metrics, endDist);
+  const out: Point2D[] = [{ x: startPt.x, y: startPt.y }];
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const d = metrics.cumulative[i];
+    if (d > startDist + 1e-4 && d < endDist - 1e-4) {
+      out.push(points[i]);
+    }
+  }
+  out.push({ x: endPt.x, y: endPt.y });
+  return dedupeAdjacent(out);
+}
+
+/**
+ * Winding-exact inward parallel offset of an open (or closed) boundary chain belonging
+ * to `closedPoly`. Unlike centroid-based orientation, this handles BOTH convex hems and
+ * concave openings (scooped necklines, curved armholes, circular capelets) accurately.
+ */
+export function offsetOpenChainInward(
+  chain: Point2D[],
+  closedPoly: Point2D[],
+  insetMm: number,
+  endTrimMm = 0,
+): Point2D[] {
+  if (chain.length < 2 || insetMm <= 1e-4) return chain.map((p) => ({ ...p }));
+  const ccw = signedPolygonArea(closedPoly) >= 0;
+  // For CCW polygon, walking an edge a -> b has interior on the LEFT: (-dy, +dx).
+  // For CW polygon, interior is on the RIGHT: (+dy, -dx).
+  const sign = ccw ? 1 : -1;
+  const isClosed = chain.length >= 3 && distance2D(chain[0], chain[chain.length - 1]) < 0.5;
+  const source = isClosed ? chain.slice(0, -1) : trimPolylineEnds(chain, endTrimMm);
+  const n = source.length;
+  if (n < 2) return [];
+
+  const edgeNormal = (a: Point2D, b: Point2D): Point2D => {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy) || 1;
+    return { x: (-sign * dy) / len, y: (sign * dx) / len };
+  };
+
+  const out: Point2D[] = [];
+  for (let i = 0; i < n; i += 1) {
+    const curr = source[i];
+    const hasPrev = isClosed || i > 0;
+    const hasNext = isClosed || i < n - 1;
+    const n1 = hasPrev ? edgeNormal(source[(i - 1 + n) % n], curr) : null;
+    const n2 = hasNext ? edgeNormal(curr, source[(i + 1) % n]) : null;
+    if (n1 && n2) {
+      let bx = n1.x + n2.x;
+      let by = n1.y + n2.y;
+      const bl = Math.hypot(bx, by);
+      if (bl < 1e-6) {
+        out.push({ x: curr.x + n1.x * insetMm, y: curr.y + n1.y * insetMm });
+      } else {
+        bx /= bl;
+        by /= bl;
+        const dot = Math.max(0.4, bx * n1.x + by * n1.y);
+        const scale = Math.min(2.2, 1 / dot) * insetMm;
+        out.push({ x: curr.x + bx * scale, y: curr.y + by * scale });
+      }
+    } else {
+      const nOnly = n2 ?? n1 ?? { x: 0, y: 0 };
+      out.push({ x: curr.x + nOnly.x * insetMm, y: curr.y + nOnly.y * insetMm });
+    }
+  }
+  if (isClosed && out.length >= 2) {
+    out.push({ ...out[0] });
+  }
+  return dedupeAdjacent(out);
+}
+
+/**
  * Supports arbitrary simple (convex AND concave) polygons, needed for curved
  * apparel panels with armholes and necklines.
  */
