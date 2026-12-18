@@ -14,13 +14,16 @@ import type {
   CompiledPanel,
   CompiledPath,
   CompiledSeam,
+  CompiledSupportForm,
   ExportLayerContribution,
   LunarIr,
   MaterialProfileDefinition,
+  PanelMesh3D,
   PanelMesherPlugin,
   ParsedBlock,
   ResolvedMaterial,
   ResolvedPropertyValue,
+  SimMesh2D,
   SolverStatus,
   SurfaceDescriptor,
 } from './ir.ts';
@@ -136,6 +139,46 @@ export interface PhysicsSolverPlugin {
   step?: (dtSeconds: number) => void;
 }
 
+export interface ArrangementStrategyContext {
+  ir: LunarIr;
+  simMeshes: Record<string, SimMesh2D> | null;
+  mannequins: Record<string, unknown>;
+  supportForms: CompiledSupportForm[];
+  preferences: {
+    bagArrangement: '3d' | 'flat';
+    strapPosture: 'hang' | 'rest';
+  };
+}
+
+export interface ArrangementStrategyResult {
+  arrangementMode: 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet';
+  panelMeshes: PanelMesh3D[];
+  metadata?: Record<string, unknown>;
+}
+
+export interface ArrangementStrategy {
+  id: string;
+  label: string;
+  domain: string;
+  /** Higher priority wins when multiple strategies match (e.g. custom=45, mannequin=30, bag=20, flat=0). */
+  priority: number;
+  matches: (ctx: ArrangementStrategyContext) => boolean;
+  arrange: (ctx: ArrangementStrategyContext) => ArrangementStrategyResult | null;
+}
+
+export interface ExternalArrangementPanelTransform {
+  positionM: [number, number, number];
+  rotationDeg?: [number, number, number];
+  vertexPositionsM?: number[];
+}
+
+export interface ExternalArrangementSpec {
+  schemaVersion: 'lunarstitch.arrangement/1';
+  strategyId?: string;
+  arrangementMode?: 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet';
+  panels: Record<string, ExternalArrangementPanelTransform>;
+}
+
 export interface LunarCapabilitiesSnapshot {
   shapes: string[];
   pathKinds: string[];
@@ -147,6 +190,7 @@ export interface LunarCapabilitiesSnapshot {
   fixtureKinds: Array<{ kind: string; domain: string }>;
   compilers: string[];
   meshers: Array<{ id: string; label: string }>;
+  arrangementStrategies: Array<{ id: string; label: string; domain: string; priority: number }>;
   solvers: SolverStatus[];
 }
 
@@ -189,6 +233,7 @@ export class LunarService extends Service {
   private readonly fixtureValidators = new Map<string, FixtureValidator>();
   private readonly compilers = new Map<string, SourceCompiler>();
   private readonly meshers = new Map<string, PanelMesherPlugin>();
+  private readonly arrangementStrategies = new Map<string, ArrangementStrategy>();
   private readonly solvers = new Map<string, PhysicsSolverPlugin>();
 
   private lastResult: CompileResult | null = null;
@@ -286,6 +331,56 @@ export class LunarService extends Service {
           top: [outline[2], outline[3]],
           left: [outline[3], outline[0]],
         },
+      };
+    });
+
+    this.registerShape('polygon', ({ panelName, properties, x, y }) => {
+      const rawPoints = String(properties.points ?? '').trim();
+      if (!rawPoints) {
+        throw new Error(`${panelName}.points is required for shape = polygon (e.g. "0,0 100,0 100,120 0,120")`);
+      }
+      const localPts: Point2D[] = [];
+      for (const token of rawPoints.split(/\s+/)) {
+        const parts = token.split(',');
+        if (parts.length !== 2) {
+          throw new Error(`${panelName}.points invalid coordinate token '${token}'`);
+        }
+        const px = Number(parts[0]);
+        const py = Number(parts[1]);
+        if (!Number.isFinite(px) || !Number.isFinite(py)) {
+          throw new Error(`${panelName}.points non-finite coordinate '${token}'`);
+        }
+        localPts.push({ x: px, y: py });
+      }
+      if (localPts.length < 3) {
+        throw new Error(`${panelName}.points must contain at least 3 vertices`);
+      }
+      // Normalize so local bounds start at (0, 0) and ensure CCW winding
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const pt of localPts) {
+        if (pt.x < minX) minX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+      let signed2 = 0;
+      for (let i = 0; i < localPts.length; i += 1) {
+        const a = localPts[i];
+        const b = localPts[(i + 1) % localPts.length];
+        signed2 += a.x * b.y - b.x * a.y;
+      }
+      const ordered = signed2 < 0 ? [...localPts].reverse() : localPts;
+      const outline = ordered.map((pt) => ({
+        x: x + (pt.x - minX),
+        y: y + (pt.y - minY),
+      }));
+      return {
+        width: Math.max(1, maxX - minX),
+        height: Math.max(1, maxY - minY),
+        outline,
       };
     });
 
@@ -515,6 +610,23 @@ export class LunarService extends Service {
     return [...this.meshers.values()];
   }
 
+  registerArrangementStrategy(
+    strategy: ArrangementStrategy,
+    ownerCtx?: Context,
+  ): () => void {
+    return this.registerMapEntry(this.arrangementStrategies, strategy.id, strategy, ownerCtx);
+  }
+
+  getArrangementStrategy(id: string): ArrangementStrategy | undefined {
+    return this.arrangementStrategies.get(id);
+  }
+
+  listArrangementStrategies(): ArrangementStrategy[] {
+    return [...this.arrangementStrategies.values()].sort(
+      (a, b) => b.priority - a.priority || a.id.localeCompare(b.id),
+    );
+  }
+
   registerSolver(solver: PhysicsSolverPlugin, ownerCtx?: Context): () => void {
     return this.registerMapEntry(this.solvers, solver.id, solver, ownerCtx);
   }
@@ -629,6 +741,12 @@ export class LunarService extends Service {
         .sort((a, b) => a.kind.localeCompare(b.kind)),
       compilers: [...this.compilers.keys()].sort(),
       meshers: [...this.meshers.values()].map((m) => ({ id: m.id, label: m.label })),
+      arrangementStrategies: this.listArrangementStrategies().map((s) => ({
+        id: s.id,
+        label: s.label,
+        domain: s.domain,
+        priority: s.priority,
+      })),
       solvers: [...this.solvers.values()].map((s) => s.status),
     };
   }

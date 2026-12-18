@@ -30,6 +30,7 @@ import {
   type ProBridgeJobManifest,
   type ProBridgeResultPayload,
 } from './pro-bridge.ts';
+import type { AvbdWorkerFramePayload } from './avbd-worker.ts';
 
 export type PhysicsSimulationMode = 'pre-wrap' | 'interactive' | 'pro';
 
@@ -430,13 +431,26 @@ export class PhysicsService extends Service {
    * and imports the converged 3D state back into LunarStitch.
    */
   async solveViaExternalBridge(endpointUrl: string): Promise<PhysicsFrameSnapshot> {
+    const { snapshot } = await this.solveViaProBridgeHttp(endpointUrl);
+    return snapshot;
+  }
+
+  /**
+   * Dispatches inline SolverIR to an external `lunarstitch.pro-bridge@1` HTTP backend
+   * and returns both the imported `PhysicsFrameSnapshot` and raw `ProBridgeResultPayload`
+   * (including differentiable `parameterGradients`).
+   */
+  async solveViaProBridgeHttp(
+    endpointUrl: string,
+  ): Promise<{ snapshot: PhysicsFrameSnapshot; payload: ProBridgeResultPayload }> {
     const manifest = this.exportProBridgeJob(true);
     const solverIr = this.ctx.get('mannequin')?.getSolverIr();
     if (!manifest || !solverIr) {
       throw new Error('No active SolverIR available for external Pro Bridge dispatch.');
     }
-    const result = await dispatchProBridgeHttp(endpointUrl, manifest, solverIr);
-    return this.importProBridgeResult(result);
+    const payload = await dispatchProBridgeHttp(endpointUrl, manifest, solverIr);
+    const snapshot = this.importProBridgeResult(payload);
+    return { snapshot, payload };
   }
 
   reset(): void {
@@ -479,6 +493,135 @@ export class PhysicsService extends Service {
 
   getLastProReport(): ProSolveReport | null {
     return this.lastProReport;
+  }
+
+  /**
+   * Returns the serializable SolverIR + Mannequin + base PanelMesh3D bundle needed
+   * to initialize an off-main-thread `AvbdWorkerClient`.
+   */
+  getWorkerInitBundle(): {
+    solverIr: import('@lunarstitch/core').SolverIR;
+    mannequins: import('@lunarstitch/plugin-mannequin').CompiledMannequin[];
+    supportForms: import('@lunarstitch/core').CompiledSupportForm[];
+    basePanelMeshes: PanelMesh3D[];
+  } | null {
+    const mannequinSvc = this.ctx.get('mannequin');
+    const solverIr = mannequinSvc?.getSolverIr() ?? null;
+    if (!mannequinSvc || !solverIr) return null;
+    const basePanelMeshes = mannequinSvc.getPanelMeshes();
+    this.basePanelMeshes = basePanelMeshes;
+    return {
+      solverIr,
+      mannequins: Object.values(mannequinSvc.getMannequins()),
+      supportForms: mannequinSvc.getActiveSupportForms(),
+      basePanelMeshes,
+    };
+  }
+
+  /**
+   * Hydrates a full `PhysicsFrameSnapshot` (with strain & optional collision audits)
+   * from a zero-copy Transferable `AvbdWorkerFramePayload` returned by `AvbdWorkerClient`.
+   */
+  ingestWorkerFrame(
+    frame: AvbdWorkerFramePayload,
+    options: {
+      mode: PhysicsSimulationMode;
+      computeCollisionAudit?: boolean;
+      proReport?: ProSolveReport | null;
+      workerOffThread?: boolean;
+    },
+  ): PhysicsFrameSnapshot | null {
+    const mannequinSvc = this.ctx.get('mannequin');
+    const solverIr = mannequinSvc?.getSolverIr() ?? null;
+    if (!mannequinSvc || !solverIr) return null;
+    if (this.basePanelMeshes.length === 0) {
+      this.basePanelMeshes = mannequinSvc.getPanelMeshes();
+    }
+    this.simMode = options.mode;
+    this.activeSolverMode = options.mode === 'pro' ? 'pro' : 'interactive';
+    if (options.proReport !== undefined) {
+      this.lastProReport = options.proReport;
+    }
+
+    const byName = new Map(this.basePanelMeshes.map((m) => [m.panelName, m]));
+    const panelMeshes: PanelMesh3D[] = [];
+    for (const spec of solverIr.panels) {
+      const base = byName.get(spec.panelName);
+      if (!base) continue;
+      const positions = new Array<number>(spec.vertexCount * 3);
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      for (let i = 0; i < spec.vertexCount; i += 1) {
+        const src3 = (spec.vertexOffset + i) * 3;
+        const x = frame.positions[src3];
+        const y = frame.positions[src3 + 1];
+        const z = frame.positions[src3 + 2];
+        positions[i * 3] = x;
+        positions[i * 3 + 1] = y;
+        positions[i * 3 + 2] = z;
+        sx += x;
+        sy += y;
+        sz += z;
+      }
+      const denom = spec.vertexCount || 1;
+      panelMeshes.push({
+        ...base,
+        positions,
+        center: { x: sx / denom, y: sy / denom, z: sz / denom },
+      });
+    }
+
+    const { fields, audit } = computePanelStrainFields(panelMeshes);
+    const tel = frame.telemetry;
+    const dynamicStrainAudit: SceneStrainAudit = {
+      ...audit,
+      note:
+        options.mode === 'pro'
+          ? `Pro AVBD Worker equilibrium (tick ${tel.tick}, converged=${tel.converged}, maxV=${tel.maxVelocityMs}m/s).`
+          : `Interactive AVBD Worker (tick ${tel.tick}, t=${tel.simTimeSeconds.toFixed(2)}s, stitch=${Math.round(tel.stitchProgress * 100)}%).`,
+    };
+
+    let collisionAudit: SceneCollisionAudit | null = this.lastSnapshot?.collisionAudit ?? null;
+    if (options.computeCollisionAudit || tel.tick % 10 === 0) {
+      const mannequin = mannequinSvc.getPrimaryMannequin();
+      if (mannequin) {
+        collisionAudit = auditMannequinCollisions(mannequin, panelMeshes);
+      } else {
+        const forms = mannequinSvc.getActiveSupportForms();
+        if (forms.length > 0 && mannequinSvc.getArrangementMode() === 'seam-graph-fold') {
+          collisionAudit = auditSupportFormCollisions(forms, panelMeshes, frame.supportFormPoses);
+        }
+      }
+    }
+
+    const snapshot: PhysicsFrameSnapshot = {
+      mode: options.mode,
+      solverId: options.workerOffThread ? 'avbd-thin-shell@1:worker' : 'avbd-thin-shell@1',
+      tick: tel.tick,
+      simTimeSeconds: tel.simTimeSeconds,
+      stitchProgress: tel.stitchProgress,
+      kineticEnergyJ: tel.kineticEnergyJ,
+      potentialEnergyJ: tel.potentialEnergyJ,
+      maxVelocityMs: tel.maxVelocityMs,
+      rmsVelocityMs: tel.rmsVelocityMs,
+      activeContacts: tel.activeContacts,
+      stepComputeMs: tel.stepComputeMs,
+      iterationsPerFrame: tel.iterationsPerFrame,
+      converged: tel.converged,
+      panelMeshes,
+      strainFields: fields,
+      strainAudit: dynamicStrainAudit,
+      seamGapSummary: frame.seamGapSummary,
+      dartGapSummary: frame.dartGapSummary,
+      collisionAudit,
+      supportFormPoses: frame.supportFormPoses,
+      closureStates: frame.closureStates,
+      proReport: this.lastProReport,
+      externalBackend: this.lastExternalResult?.backend ?? null,
+    };
+    this.lastSnapshot = snapshot;
+    return snapshot;
   }
 
   private buildSnapshot(
@@ -571,6 +714,18 @@ export {
   type ProBridgeJobManifest,
   type ProBridgeResultPayload,
 } from './pro-bridge.ts';
+
+export {
+  AvbdWorkerClient,
+  type ProProgressUpdate,
+  type WorkerLike,
+} from './worker-client.ts';
+
+export type {
+  AvbdWorkerFramePayload,
+  AvbdWorkerRequest,
+  AvbdWorkerResponse,
+} from './avbd-worker.ts';
 
 export {
   buildFastMannequinCollider,

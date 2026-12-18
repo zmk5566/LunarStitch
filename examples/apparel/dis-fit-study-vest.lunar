@@ -1,0 +1,174 @@
+lunarstitch 0.2;
+
+// Dedicated DIS Co-Design Fit-Study Showcase: Tailored Studio Vest
+// Intentionally authored with negative bust/waist ease (-24 mm / -16 mm) so designers
+// and DIS reviewers immediately see real fit hotspots and can run the full Cybernetic loop:
+//   Diagnose Fit -> Auto-Refine Fit -> Before/After Strain Visual Diff -> Apply -> OPFS Save -> Export 1:1 PDF -> Download Trace JSON
+project "DIS Fit-Study Studio Vest" {
+  units mm;
+
+  param bust_ease = -24mm;
+  param waist_ease = -16mm;
+  param bust_circ = 900mm;
+  param waist_circ = 700mm;
+  param torso_len = 415mm;
+  param bust_arc_ease = 42mm;
+  param sa = 12mm;
+  param panel_gap = 60mm;
+
+  mannequin dress_form {
+    preset = female-m;
+    bust = bust_circ;
+    waist = waist_circ;
+    hip = 960mm;
+    shoulder_width = 398mm;
+    torso_length = torso_len;
+  }
+
+  material twill_vest {
+    profile = "fabric.cotton-poplin@1";
+    thickness = 0.52mm;
+    areal_density = 0.24kg/m2;
+    base_color = "#54657A";
+  }
+
+  thread vest_thread {
+    diameter = 0.26mm;
+    tail_each = 70mm;
+  }
+
+  part vest_shell {
+    label = "Tailored Studio Waistcoat Shell";
+    role = garment-shell;
+  }
+
+  panel front_bodice {
+    shape = bodice_front;
+    part = vest_shell;
+    material = twill_vest;
+    width = (bust_circ + bust_ease) / 2;
+    waist_width = (waist_circ + waist_ease) / 2 + 48mm;
+    height = torso_len + bust_arc_ease;
+    shoulder_width = 398mm;
+    neck_width = 148mm;
+    neck_drop = 86mm;
+    armhole_depth = 210mm;
+    seam_allowance = sa;
+    origin_x = 0mm;
+    origin_y = 0mm;
+    mannequin = dress_form;
+    body_zone = front_torso;
+    body_offset = 14mm;
+    wrap_angle = 154deg;
+  }
+
+  panel back_bodice {
+    shape = bodice_back;
+    part = vest_shell;
+    material = twill_vest;
+    width = (bust_circ + bust_ease) / 2;
+    waist_width = (waist_circ + waist_ease) / 2 + 44mm;
+    height = torso_len + bust_arc_ease;
+    shoulder_width = 398mm;
+    neck_width = 146mm;
+    neck_drop = 28mm;
+    armhole_depth = 205mm;
+    seam_allowance = sa;
+    origin_x = (bust_circ + bust_ease) / 2 + panel_gap;
+    origin_y = 0mm;
+    mannequin = dress_form;
+    body_zone = back_torso;
+    body_offset = 14mm;
+    wrap_angle = 154deg;
+  }
+
+  dart front_waist_left {
+    panel = front_bodice;
+    base_x = 136mm;
+    base_y = 0mm;
+    width = 24mm;
+    length = 138mm;
+    angle = 90deg;
+  }
+
+  dart front_waist_right {
+    panel = front_bodice;
+    base_x = 320mm;
+    base_y = 0mm;
+    width = 24mm;
+    length = 138mm;
+    angle = 90deg;
+  }
+
+  dart back_waist_left {
+    panel = back_bodice;
+    base_x = 136mm;
+    base_y = 0mm;
+    width = 22mm;
+    length = 150mm;
+    angle = 90deg;
+  }
+
+  dart back_waist_right {
+    panel = back_bodice;
+    base_x = 318mm;
+    base_y = 0mm;
+    width = 22mm;
+    length = 150mm;
+    angle = 90deg;
+  }
+
+  grainline front_grain {
+    panel = front_bodice;
+    length = 180mm;
+    angle = 90deg;
+  }
+
+  grainline back_grain {
+    panel = back_bodice;
+    length = 180mm;
+    angle = 90deg;
+  }
+
+  path front_shoulder_r { kind = panel_edge; panel = front_bodice; edge = shoulder_right; }
+  path back_shoulder_l { kind = panel_edge; panel = back_bodice; edge = shoulder_left; }
+  path front_shoulder_l { kind = panel_edge; panel = front_bodice; edge = shoulder_left; }
+  path back_shoulder_r { kind = panel_edge; panel = back_bodice; edge = shoulder_right; }
+  path front_side_r { kind = panel_edge; panel = front_bodice; edge = side_right; }
+  path back_side_l { kind = panel_edge; panel = back_bodice; edge = side_left; }
+  path front_side_l { kind = panel_edge; panel = front_bodice; edge = side_left; }
+  path back_side_r { kind = panel_edge; panel = back_bodice; edge = side_right; }
+
+  seam shoulder_seam_right { type = lockstitch; seam_allowance = sa; path_a = front_shoulder_r; path_b = back_shoulder_l; thread = vest_thread; pitch = 2.6mm; }
+  seam shoulder_seam_left { type = lockstitch; seam_allowance = sa; path_a = front_shoulder_l; path_b = back_shoulder_r; thread = vest_thread; pitch = 2.6mm; }
+  seam side_seam_right { type = lockstitch; seam_allowance = sa; path_a = front_side_r; path_b = back_side_l; thread = vest_thread; pitch = 2.6mm; }
+  seam side_seam_left { type = lockstitch; seam_allowance = sa; path_a = front_side_l; path_b = back_side_r; thread = vest_thread; pitch = 2.6mm; }
+
+  // Tailored waistcoat center-front brass buttons + matching keyhole buttonholes
+  hardware vest_btn_top {
+    kind = tack_button;
+    panel = front_bodice;
+    x = (bust_circ + bust_ease) / 4;
+    y = 260mm;
+    diameter = 15mm;
+    finish = antique_brass;
+  }
+
+  hardware vest_btn_mid {
+    kind = tack_button;
+    panel = front_bodice;
+    x = (bust_circ + bust_ease) / 4;
+    y = 175mm;
+    diameter = 15mm;
+    finish = antique_brass;
+  }
+
+  hardware vest_btn_low {
+    kind = tack_button;
+    panel = front_bodice;
+    x = (bust_circ + bust_ease) / 4;
+    y = 90mm;
+    diameter = 15mm;
+    finish = antique_brass;
+  }
+}

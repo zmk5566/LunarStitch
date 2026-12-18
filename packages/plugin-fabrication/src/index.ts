@@ -1,12 +1,14 @@
 import { Context, Service } from '@deepseek-ai/cordis';
 import '@lunarstitch/core';
 import { VirtualComputedMount } from '@lunarstitch/vfs';
+import { importDxfToLunar, type DxfImportOptions, type DxfImportSummary } from './dxf-importer.ts';
 import {
   createFabricationBundle,
   exportLayeredDxf,
   exportLayeredSvg,
   type FabricationBundle,
 } from './exporters.ts';
+import { exportTiledPdf, type TiledPdfExportOptions, type TiledPdfResult } from './pdf-exporter.ts';
 import type { ScopeOptions } from './scope.ts';
 
 declare module '@deepseek-ai/cordis' {
@@ -32,9 +34,11 @@ export class FabricationService extends Service {
           };
         }
         const contributors = ctx.lunar.listExportLayers();
-        const files: Record<string, string> = {
+        const files: Record<string, string | Uint8Array> = {
           'project.svg': exportLayeredSvg(ir, contributors),
           'project.dxf': exportLayeredDxf(ir, contributors),
+          'project-a4.pdf': exportTiledPdf(ir, contributors, { paper: 'a4' }).bytes,
+          'project-a0.pdf': exportTiledPdf(ir, contributors, { paper: 'a0' }).bytes,
           'bom.json': JSON.stringify(ir.bom, null, 2) + '\n',
         };
         const bundle = createFabricationBundle(ir, contributors);
@@ -59,6 +63,16 @@ export class FabricationService extends Service {
     return exportLayeredDxf(ir, this.ctx.lunar.listExportLayers(), options);
   }
 
+  exportPdf(options?: TiledPdfExportOptions): TiledPdfResult {
+    const ir = this.ctx.lunar.getActiveIr();
+    if (!ir) throw new Error('No compiled IR available for PDF export');
+    return exportTiledPdf(ir, this.ctx.lunar.listExportLayers(), options);
+  }
+
+  importDxf(dxfText: string, options?: DxfImportOptions): DxfImportSummary {
+    return importDxfToLunar(dxfText, options);
+  }
+
   createBundle(options?: { margin?: number; coordinateMode?: 'preserve' | 'local' }): FabricationBundle {
     const ir = this.ctx.lunar.getActiveIr();
     if (!ir) throw new Error('No compiled IR available for fabrication bundle');
@@ -75,3 +89,5 @@ export function apply(ctx: Context): void {
 
 export * from './scope.ts';
 export * from './exporters.ts';
+export * from './pdf-exporter.ts';
+export * from './dxf-importer.ts';

@@ -5,6 +5,7 @@ import {
   positiveLengthMm,
   positiveMassKg,
   type CompiledSupportForm,
+  type ExternalArrangementSpec,
   type PanelMesh3D,
   type ResolvedPropertyValue,
   type SceneSeamAudit,
@@ -13,6 +14,11 @@ import {
   type SupportFormDynamicsMode,
 } from '@lunarstitch/core';
 import { VirtualComputedMount } from '@lunarstitch/vfs';
+import {
+  applyExternalArrangementSpec,
+  buildCapeletShoulderDrapeMeshes,
+  exportArrangementSpecSnapshot,
+} from './arrangement-strategies.ts';
 import {
   buildSeamGraphFoldedMeshes,
   detectBagStraps,
@@ -202,12 +208,14 @@ export class MannequinService extends Service {
   private strapPostureOverride: StrapPosture | null = null;
   private supportFormModeOverride: SupportFormMode | null = null;
   private customStlForm: CompiledSupportForm | null = null;
+  private externalArrangement: ExternalArrangementSpec | null = null;
   private stateVersion = 0;
 
   private cachedAuditIr: unknown = null;
   private cachedMeshSignature = '';
   private cachedPanelMeshes: PanelMesh3D[] = [];
   private cachedArrangementMode: 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet' = 'flat-sheet';
+  private cachedArrangementStrategyId = 'flat-tabletop@1';
   private cachedSimMeshes: Record<string, SimMesh2D> | null = null;
   private cachedAudit: SceneCollisionAudit | null = null;
   private cachedStrain: { fields: Record<string, PanelStrainField>; audit: SceneStrainAudit } | null =
@@ -364,6 +372,82 @@ export class MannequinService extends Service {
       ctx,
     );
 
+    // 3b. Register built-in Stage-A `ArrangementStrategy` plugins via Cordis effect registry
+    ctx.lunar.registerArrangementStrategy(
+      {
+        id: 'capelet-shoulder-drape@1',
+        label: 'Capelet Shoulder Cone Drape',
+        domain: 'apparel',
+        priority: 45,
+        matches: (arg) =>
+          Object.keys(arg.mannequins).length > 0 &&
+          Object.values(arg.ir.panels).some(
+            (p) => p.layer === 'capelet_front' || p.layer === 'capelet_back',
+          ),
+        arrange: (arg) => {
+          const meshes = buildCapeletShoulderDrapeMeshes(
+            arg.ir,
+            arg.mannequins as Record<string, CompiledMannequin>,
+            arg.simMeshes,
+          );
+          return meshes ? { arrangementMode: 'mannequin-wrap', panelMeshes: meshes } : null;
+        },
+      },
+      ctx,
+    );
+    ctx.lunar.registerArrangementStrategy(
+      {
+        id: 'mannequin-wrap@1',
+        label: 'Parametric Mannequin Wrap',
+        domain: 'apparel',
+        priority: 30,
+        matches: (arg) => Object.keys(arg.mannequins).length > 0,
+        arrange: (arg) => ({
+          arrangementMode: 'mannequin-wrap',
+          panelMeshes: buildScenePanelMeshes(
+            arg.ir,
+            arg.mannequins as Record<string, CompiledMannequin>,
+            arg.simMeshes,
+          ),
+        }),
+      },
+      ctx,
+    );
+    ctx.lunar.registerArrangementStrategy(
+      {
+        id: 'seam-graph-bag-fold@1',
+        label: 'Generic SeamGraph 3D Bag Fold',
+        domain: 'leather',
+        priority: 20,
+        matches: (arg) =>
+          Object.keys(arg.mannequins).length === 0 && arg.preferences.bagArrangement === '3d',
+        arrange: (arg) => {
+          const folded = buildSeamGraphFoldedMeshes(
+            arg.ir,
+            arg.simMeshes,
+            arg.supportForms,
+            { strapPosture: arg.preferences.strapPosture },
+          );
+          return folded ? { arrangementMode: 'seam-graph-fold', panelMeshes: folded } : null;
+        },
+      },
+      ctx,
+    );
+    ctx.lunar.registerArrangementStrategy(
+      {
+        id: 'flat-tabletop@1',
+        label: 'Flat 2D Tabletop Sheet',
+        domain: 'core',
+        priority: 0,
+        matches: () => true,
+        arrange: (arg) => ({
+          arrangementMode: 'flat-sheet',
+          panelMeshes: buildScenePanelMeshes(arg.ir, {}, arg.simMeshes),
+        }),
+      },
+      ctx,
+    );
+
     // 4. Mount `/scene` virtual directory exposing mannequins, support forms, placements,
     //    collision/strain/fit/seam audits, and canonical `solver-ir.json`
     ctx.vfs.mount(
@@ -399,6 +483,7 @@ export class MannequinService extends Service {
           JSON.stringify(
             {
               arrangementMode: this.cachedArrangementMode,
+              arrangementStrategyId: this.cachedArrangementStrategyId,
               panels: panelMeshes.map((m) => ({
                 panelName: m.panelName,
                 partName: m.partName,
@@ -410,6 +495,18 @@ export class MannequinService extends Service {
                 centerMeters: m.center,
               })),
             },
+            null,
+            2,
+          ) + '\n';
+
+        files['arrangement.json'] =
+          JSON.stringify(
+            this.externalArrangement ??
+              exportArrangementSpecSnapshot(
+                this.cachedArrangementStrategyId,
+                this.cachedArrangementMode,
+                panelMeshes,
+              ),
             null,
             2,
           ) + '\n';
@@ -634,6 +731,37 @@ export class MannequinService extends Service {
     return this.cachedArrangementMode;
   }
 
+  getActiveArrangementStrategyId(): string {
+    this.getPanelMeshes();
+    return this.cachedArrangementStrategyId;
+  }
+
+  setExternalArrangement(spec: ExternalArrangementSpec | null): void {
+    this.externalArrangement = spec;
+    this.stateVersion += 1;
+    this.invalidateCaches();
+  }
+
+  getExternalArrangement(): ExternalArrangementSpec | null {
+    return this.externalArrangement;
+  }
+
+  loadArrangementJson(jsonText: string): ExternalArrangementSpec {
+    const parsed = JSON.parse(jsonText) as ExternalArrangementSpec;
+    if (
+      !parsed ||
+      parsed.schemaVersion !== 'lunarstitch.arrangement/1' ||
+      !parsed.panels ||
+      typeof parsed.panels !== 'object'
+    ) {
+      throw new Error(
+        'Invalid /scene/arrangement.json: expected schemaVersion "lunarstitch.arrangement/1" and panels map.',
+      );
+    }
+    this.setExternalArrangement(parsed);
+    return parsed;
+  }
+
   getPanelMeshes(): PanelMesh3D[] {
     const ir = this.ctx.lunar.getActiveIr();
     if (!ir) return [];
@@ -641,8 +769,13 @@ export class MannequinService extends Service {
     const simMeshes = mesher ? mesher.meshIr(ir) : null;
     const effectiveStrapPosture = this.getStrapPosture();
     const effectiveFormMode = this.getSupportFormMode();
+    const strategyKeys = this.ctx.lunar
+      .listArrangementStrategies()
+      .map((s) => `${s.id}@${s.priority}`)
+      .join(',');
     const meshSignature =
       `${this.stateVersion}:${this.bagArrangement}:${effectiveStrapPosture}:${effectiveFormMode}:` +
+      `${this.externalArrangement ? 'ext' : strategyKeys}:` +
       (simMeshes
         ? Object.values(simMeshes)
             .map(
@@ -661,35 +794,49 @@ export class MannequinService extends Service {
     }
 
     const mannequins = this.getMannequins();
-    const hasMannequin = Object.keys(mannequins).length > 0;
     const activeForms = this.getActiveSupportForms();
 
-    let panelMeshes: PanelMesh3D[];
-    let mode: 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet';
+    let panelMeshes: PanelMesh3D[] | null = null;
+    let mode: 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet' = 'flat-sheet';
+    let strategyId = 'flat-tabletop@1';
 
-    if (hasMannequin) {
-      panelMeshes = buildScenePanelMeshes(ir, mannequins, simMeshes);
-      mode = 'mannequin-wrap';
-    } else if (this.bagArrangement === '3d') {
-      const folded = buildSeamGraphFoldedMeshes(ir, simMeshes, activeForms, {
-        strapPosture: effectiveStrapPosture,
-      });
-      if (folded) {
-        panelMeshes = folded;
-        mode = 'seam-graph-fold';
-      } else {
+    if (this.externalArrangement) {
+      panelMeshes = applyExternalArrangementSpec(ir, this.externalArrangement, simMeshes);
+      mode = this.externalArrangement.arrangementMode ?? 'flat-sheet';
+      strategyId = this.externalArrangement.strategyId ?? 'external-arrangement@1';
+    } else {
+      const argCtx = {
+        ir,
+        simMeshes,
+        mannequins,
+        supportForms: activeForms,
+        preferences: {
+          bagArrangement: this.bagArrangement,
+          strapPosture: effectiveStrapPosture,
+        },
+      };
+      for (const strategy of this.ctx.lunar.listArrangementStrategies()) {
+        if (!strategy.matches(argCtx)) continue;
+        const result = strategy.arrange(argCtx);
+        if (result && result.panelMeshes.length > 0) {
+          panelMeshes = result.panelMeshes;
+          mode = result.arrangementMode;
+          strategyId = strategy.id;
+          break;
+        }
+      }
+      if (!panelMeshes) {
         panelMeshes = buildScenePanelMeshes(ir, {}, simMeshes);
         mode = 'flat-sheet';
+        strategyId = 'flat-tabletop@1';
       }
-    } else {
-      panelMeshes = buildScenePanelMeshes(ir, {}, simMeshes);
-      mode = 'flat-sheet';
     }
 
     this.cachedAuditIr = ir;
     this.cachedMeshSignature = meshSignature;
     this.cachedPanelMeshes = panelMeshes;
     this.cachedArrangementMode = mode;
+    this.cachedArrangementStrategyId = strategyId;
     this.cachedSimMeshes = simMeshes;
     this.cachedAudit = null;
     this.cachedStrain = null;
@@ -813,6 +960,7 @@ export function apply(ctx: Context): void {
 export * from './parametric.ts';
 export * from './placement.ts';
 export * from './bag-arrangement.ts';
+export * from './arrangement-strategies.ts';
 export * from './forms.ts';
 export * from './sdf.ts';
 export * from './solver-ir.ts';

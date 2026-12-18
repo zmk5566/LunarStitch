@@ -101,6 +101,7 @@ export function inferMediaType(path: string): string {
   if (lower.endsWith('.json')) return 'application/json';
   if (lower.endsWith('.svg')) return 'image/svg+xml';
   if (lower.endsWith('.dxf')) return 'application/dxf';
+  if (lower.endsWith('.pdf')) return 'application/pdf';
   if (lower.endsWith('.md')) return 'text/markdown';
   if (lower.endsWith('.yml') || lower.endsWith('.yaml')) return 'application/yaml';
   if (lower.endsWith('.glb')) return 'model/gltf-binary';

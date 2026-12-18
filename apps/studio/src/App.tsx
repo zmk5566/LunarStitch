@@ -22,8 +22,18 @@ import type {
   SupportFormMode,
 } from '@lunarstitch/plugin-mannequin';
 import type { MesherConfig } from '@lunarstitch/plugin-mesher';
-import type { PhysicsFrameSnapshot, SolverMode } from '@lunarstitch/plugin-physics';
-import type { VfsStat } from '@lunarstitch/vfs';
+import {
+  AvbdWorkerClient,
+  type PhysicsFrameSnapshot,
+  type ProBridgeResultPayload,
+  type SolverMode,
+} from '@lunarstitch/plugin-physics';
+import {
+  createBrowserOpfsMount,
+  type BrowserOpfsMount,
+  type PersistentBackendKind,
+  type VfsStat,
+} from '@lunarstitch/vfs';
 import { STUDIO_EXAMPLES } from './examples.ts';
 import { PatternView2D } from './PatternView2D.tsx';
 import { linearRgbToHex, patchLunarBlockProperty } from './source-patcher.ts';
@@ -122,6 +132,18 @@ export function App() {
   const [renderedViews, setRenderedViews] = useState<MultiViewRenderBundle | null>(null);
   const [activeSourceText, setActiveSourceText] = useState(STUDIO_EXAMPLES[0].source);
   const [sliderDrafts, setSliderDrafts] = useState<Record<string, number>>({});
+  // OPFS persistent workspace + External Pro Bridge + Worker telemetry state
+  const [opfsBackend, setOpfsBackend] = useState<PersistentBackendKind | null>(null);
+  const [hasSavedOverride, setHasSavedOverride] = useState(false);
+  const opfsMountRef = useRef<BrowserOpfsMount | null>(null);
+  const workerClientRef = useRef<AvbdWorkerClient | null>(null);
+  const [workerOffThread, setWorkerOffThread] = useState(false);
+  const [proBridgeUrl, setProBridgeUrl] = useState('http://127.0.0.1:8765/solve');
+  const [proBridgeBusy, setProBridgeBusy] = useState(false);
+  const [proBridgeResult, setProBridgeResult] = useState<ProBridgeResultPayload | null>(null);
+  const [proBridgeError, setProBridgeError] = useState<string | null>(null);
+  const dxfInputRef = useRef<HTMLInputElement | null>(null);
+  const arrangementInputRef = useRef<HTMLInputElement | null>(null);
 
   const runtime = useMemo(
     () =>
@@ -166,10 +188,58 @@ export function App() {
   );
 
   useEffect(() => {
-    void refreshAll('/src/project.lunar');
-  }, [refreshAll]);
+    const client = new AvbdWorkerClient({ preferWorker: true });
+    workerClientRef.current = client;
+    setWorkerOffThread(client.isOffThread());
+    return () => {
+      client.dispose();
+      workerClientRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    void (async () => {
+      await runtime.ready;
+      const opfs = await createBrowserOpfsMount({ namespace: 'lunarstitch-studio-v2' });
+      if (disposed) return;
+      opfsMountRef.current = opfs;
+      runtime.vfs.mount('/workspace', opfs);
+      setOpfsBackend(opfs.getBackendKind());
+      const savedPath = `/workspace/projects/${STUDIO_EXAMPLES[0].id}.lunar`;
+      if (await runtime.vfs.exists(savedPath)) {
+        const savedText = await runtime.vfs.readText(savedPath);
+        if (savedText.trim()) {
+          await runtime.vfs.writeText('/src/project.lunar', savedText);
+          setHasSavedOverride(true);
+        }
+      }
+      await refreshAll('/src/project.lunar');
+    })();
+    return () => {
+      disposed = true;
+    };
+  }, [runtime, refreshAll]);
+
+  const persistActiveProjectToOpfs = useCallback(
+    async (projId: string, sourceText: string) => {
+      if (!opfsMountRef.current) return;
+      try {
+        await runtime.vfs.writeText(`/workspace/projects/${projId}.lunar`, sourceText);
+        if (await runtime.vfs.exists('/cybernetic/decision-trace.json')) {
+          const traceJson = await runtime.vfs.readText('/cybernetic/decision-trace.json');
+          await runtime.vfs.writeText(`/workspace/traces/${projId}-trace.json`, traceJson);
+        }
+        setHasSavedOverride(true);
+      } catch {
+        // Ignore transient storage errors
+      }
+    },
+    [runtime],
+  );
 
   const stopAndResetPhysics = useCallback(() => {
+    workerClientRef.current?.cancelPro();
     setSimRunning(false);
     setProSolving(false);
     setProProgress(null);
@@ -178,7 +248,7 @@ export function App() {
     setPhysicsSnapshot(null);
   }, [runtime]);
 
-  // 60fps interactive AVBD animation loop OR yielded deterministic Pro equilibrium loop with progress lock
+  // 60fps interactive AVBD animation loop OR off-main-thread Web Worker Pro equilibrium solve
   useEffect(() => {
     if (!simRunning && !proSolving) return;
     let rafId = 0;
@@ -188,6 +258,101 @@ export function App() {
     if (proSolving) {
       const maxProFrames = 240;
       let peakPercent = 2;
+      const client = workerClientRef.current;
+      const svc = runtime.physics;
+      const initBundle = svc?.getWorkerInitBundle() ?? null;
+
+      if (client && client.isOffThread() && svc && initBundle) {
+        void (async () => {
+          try {
+            await client.init(
+              initBundle.solverIr,
+              initBundle.mannequins,
+              initBundle.supportForms,
+              { mode: 'pro' },
+            );
+            if (cancelled) return;
+            const res = await client.solvePro(
+              {
+                maxFrames: maxProFrames,
+                maxVelocityMs: 0.025,
+                kineticEnergyJ: 8e-5,
+                progressEvery: 6,
+              },
+              (upd) => {
+                if (cancelled) return;
+                const snap = svc.ingestWorkerFrame(upd.frame, {
+                  mode: 'pro',
+                  computeCollisionAudit: false,
+                  workerOffThread: true,
+                });
+                if (!snap) return;
+                setPhysicsSnapshot(snap);
+                let rawPct: number;
+                let phase: string;
+                if (snap.stitchProgress < 0.99) {
+                  phase = 'Worker: Stitching darts & seams…';
+                  rawPct = 3 + snap.stitchProgress * 42;
+                } else {
+                  phase = 'Worker: Converging quasi-static equilibrium…';
+                  const frameFrac = Math.min(1, snap.tick / maxProFrames);
+                  const vClamped = Math.max(0.02, Math.min(0.6, snap.maxVelocityMs));
+                  const velFrac =
+                    (Math.log(0.6) - Math.log(vClamped)) / (Math.log(0.6) - Math.log(0.02));
+                  rawPct = 45 + 54 * Math.max(frameFrac, Math.max(0, Math.min(1, velFrac)));
+                }
+                peakPercent = Math.min(99, Math.max(peakPercent, Math.round(rawPct)));
+                setProProgress({
+                  frame: snap.tick,
+                  maxFrames: maxProFrames,
+                  percent: peakPercent,
+                  phase,
+                  maxVelocityMs: snap.maxVelocityMs,
+                  seamMeanMm: snap.seamGapSummary.meanGapMm,
+                  kineticEnergyJ: snap.kineticEnergyJ,
+                });
+              },
+            );
+            if (cancelled) return;
+            const finalSnap = svc.ingestWorkerFrame(res.frame, {
+              mode: 'pro',
+              computeCollisionAudit: true,
+              proReport: res.report,
+              workerOffThread: true,
+            });
+            if (finalSnap) {
+              setPhysicsSnapshot(finalSnap);
+              setProProgress({
+                frame: finalSnap.tick,
+                maxFrames: maxProFrames,
+                percent: 100,
+                phase: res.report.converged ? 'Worker equilibrium converged' : 'Worker solve complete',
+                maxVelocityMs: finalSnap.maxVelocityMs,
+                seamMeanMm: finalSnap.seamGapSummary.meanGapMm,
+                kineticEnergyJ: finalSnap.kineticEnergyJ,
+              });
+            }
+            void runtime.vfs.walk('/').then(setVfsFiles);
+            timerId = window.setTimeout(() => {
+              if (!cancelled) {
+                setProSolving(false);
+                setProProgress(null);
+              }
+            }, 120);
+          } catch {
+            if (!cancelled) {
+              setProSolving(false);
+              setProProgress(null);
+            }
+          }
+        })();
+        return () => {
+          cancelled = true;
+          client.cancelPro();
+          if (timerId) window.clearTimeout(timerId);
+        };
+      }
+
       const tickPro = () => {
         if (cancelled) return;
         const svc = runtime.physics;
@@ -283,6 +448,7 @@ export function App() {
   );
 
   const handleCancelProSolve = useCallback(() => {
+    workerClientRef.current?.cancelPro();
     setProSolving(false);
     setProProgress(null);
     void runtime.vfs.walk('/').then(setVfsFiles);
@@ -366,6 +532,7 @@ export function App() {
     proposalManager.resetForProjectSwitch();
     setProposals([]);
     runtime.mannequin?.clearCustomStlForm();
+    runtime.mannequin?.setExternalArrangement(null);
     runtime.mannequin?.resetStrapPostureAuto();
     runtime.mannequin?.resetSupportFormModeAuto();
     setExampleId(nextId);
@@ -375,8 +542,23 @@ export function App() {
     setFitDiagnosis(null);
     setGradeReport(null);
     setRenderedViews(null);
-    await runtime.vfs.writeText('/src/project.lunar', example.source);
-    const firstParam = example.source.split('\n').find((line) => line.trim().startsWith('param '));
+    setProBridgeResult(null);
+    setProBridgeError(null);
+    let sourceToLoad = example.source;
+    const savedPath = `/workspace/projects/${nextId}.lunar`;
+    if (opfsMountRef.current && (await runtime.vfs.exists(savedPath))) {
+      const savedText = await runtime.vfs.readText(savedPath);
+      if (savedText.trim()) {
+        sourceToLoad = savedText;
+        setHasSavedOverride(true);
+      } else {
+        setHasSavedOverride(false);
+      }
+    } else {
+      setHasSavedOverride(false);
+    }
+    await runtime.vfs.writeText('/src/project.lunar', sourceToLoad);
+    const firstParam = sourceToLoad.split('\n').find((line) => line.trim().startsWith('param '));
     if (firstParam) {
       setSearchText(firstParam.trim());
       setReplaceText(firstParam.trim());
@@ -388,9 +570,72 @@ export function App() {
     }
   };
 
+  const handleResetOpfsSaved = async () => {
+    const example = STUDIO_EXAMPLES.find((e) => e.id === exampleId);
+    if (!example) return;
+    const savedPath = `/workspace/projects/${exampleId}.lunar`;
+    if (await runtime.vfs.exists(savedPath)) {
+      await runtime.vfs.delete(savedPath);
+    }
+    setHasSavedOverride(false);
+    stopAndResetPhysics();
+    await runtime.vfs.writeText('/src/project.lunar', example.source);
+    await refreshAll('/src/project.lunar');
+  };
+
+  const handleImportDxfFile = async (file: File) => {
+    setProposalError(null);
+    try {
+      const dxfText = await file.text();
+      if (!runtime.fabrication) throw new Error('Fabrication plugin is disabled.');
+      const imported = runtime.fabrication.importDxf(dxfText, {
+        projectName: file.name.replace(/\.dxf$/i, ''),
+      });
+      stopAndResetPhysics();
+      proposalManager.resetForProjectSwitch();
+      setProposals([]);
+      runtime.mannequin?.setExternalArrangement(null);
+      await runtime.vfs.writeText('/src/project.lunar', imported.lunarSource);
+      await persistActiveProjectToOpfs(exampleId, imported.lunarSource);
+      await refreshAll('/src/project.lunar');
+    } catch (error) {
+      setProposalError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleImportArrangementFile = async (file: File) => {
+    setProposalError(null);
+    try {
+      const text = await file.text();
+      runtime.mannequin?.loadArrangementJson(text);
+      stopAndResetPhysics();
+      setSceneRev((r) => r + 1);
+      await refreshAll();
+    } catch (error) {
+      setProposalError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleRunProBridgeHttp = async () => {
+    if (!runtime.physics) return;
+    setProBridgeBusy(true);
+    setProBridgeError(null);
+    try {
+      const { snapshot, payload } = await runtime.physics.solveViaProBridgeHttp(proBridgeUrl);
+      setPhysicsSnapshot(snapshot);
+      setProBridgeResult(payload);
+      setVfsFiles(await runtime.vfs.walk('/'));
+    } catch (error) {
+      setProBridgeError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setProBridgeBusy(false);
+    }
+  };
+
   const handleEditorChange = async (nextSource: string) => {
     setViewerContent(nextSource);
     await runtime.vfs.writeText('/src/project.lunar', nextSource);
+    await persistActiveProjectToOpfs(exampleId, nextSource);
     const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
     setCompileResult(compiled);
     setVfsFiles(await runtime.vfs.walk('/'));
@@ -574,8 +819,11 @@ export function App() {
 
   const handleDownloadVfsFile = async (vfsPath: string, filename: string) => {
     if (!(await runtime.vfs.exists(vfsPath))) return;
-    const text = await runtime.vfs.readText(vfsPath);
-    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const stat = await runtime.vfs.stat(vfsPath);
+    const bytes = await runtime.vfs.readBytes(vfsPath);
+    const blob = new Blob([new Uint8Array(bytes)], {
+      type: stat?.mediaType ?? 'application/octet-stream',
+    });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -770,6 +1018,8 @@ export function App() {
       await proposalManager.apply(id);
       stopAndResetPhysics();
       setFitDiagnosis(null);
+      const updatedSrc = await runtime.vfs.readText('/src/project.lunar');
+      await persistActiveProjectToOpfs(exampleId, updatedSrc);
       await refreshAll('/src/project.lunar');
     } catch (error) {
       setProposalError(error instanceof Error ? error.message : String(error));
@@ -888,6 +1138,41 @@ export function App() {
           <button onClick={() => void handleDownloadVfsFile('/out/project.dxf', `${exampleId}.dxf`)}>
             Export DXF
           </button>
+          <button
+            onClick={() => void handleDownloadVfsFile('/out/project-a4.pdf', `${exampleId}-a4-1to1.pdf`)}
+            title="Download true 1:1 physical-mm tiled A4 PDF with 50mm calibration square"
+          >
+            Export PDF (1:1)
+          </button>
+          <button
+            onClick={() => dxfInputRef.current?.click()}
+            title="Import an AAMA/ASTM or R12 DXF pattern file directly into VFS"
+          >
+            Import DXF
+          </button>
+          <input
+            ref={dxfInputRef}
+            type="file"
+            accept=".dxf"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void handleImportDxfFile(f);
+              e.target.value = '';
+            }}
+          />
+          {opfsBackend && (
+            <span
+              className="status-pill ok"
+              title={`Browser persistent VFS mounted at /workspace (${opfsBackend})`}
+              style={{ cursor: hasSavedOverride ? 'pointer' : 'default' }}
+              onClick={() => {
+                if (hasSavedOverride) void handleResetOpfsSaved();
+              }}
+            >
+              {hasSavedOverride ? `${opfsBackend.toUpperCase()} · Saved (Reset)` : opfsBackend.toUpperCase()}
+            </span>
+          )}
           <button
             className={inspectorOpen ? 'primary' : ''}
             onClick={() => setInspectorOpen((v) => !v)}
@@ -1430,9 +1715,114 @@ export function App() {
                       </span>
                       <span>2D Meshers</span>
                       <span>{capabilities.meshers.map((m) => m.id).join(', ') || 'fallback'}</span>
+                      <span>Worker Physics</span>
+                      <span>{workerOffThread ? 'Web Worker (Off-Thread)' : 'Main Thread Fallback'}</span>
+                      <span>Persistent VFS</span>
+                      <span>{opfsBackend ? `/workspace (${opfsBackend})` : 'Initializing…'}</span>
                     </div>
                   </div>
                 )}
+
+                {capabilities && (
+                  <div className="plugin-card">
+                    <div className="plugin-card-head">
+                      <strong>Arrangement Strategies ({capabilities.arrangementStrategies.length})</strong>
+                      <span className="status-pill ok">
+                        {runtime.mannequin?.getActiveArrangementStrategyId() ?? 'none'}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6, fontSize: 11, fontFamily: 'var(--mono)' }}>
+                      {capabilities.arrangementStrategies.map((st) => {
+                        const active = runtime.mannequin?.getActiveArrangementStrategyId() === st.id;
+                        return (
+                          <div
+                            key={st.id}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              color: active ? 'var(--accent)' : 'var(--muted)',
+                            }}
+                          >
+                            <span>{active ? '● ' : '○ '}{st.id}</span>
+                            <span>p={st.priority}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                      <button
+                        style={{ flex: 1, fontSize: 11 }}
+                        onClick={() => void handleDownloadVfsFile('/scene/arrangement.json', `${exampleId}-arrangement.json`)}
+                      >
+                        Export arrangement.json
+                      </button>
+                      <button
+                        style={{ flex: 1, fontSize: 11 }}
+                        onClick={() => arrangementInputRef.current?.click()}
+                      >
+                        Import JSON
+                      </button>
+                      <input
+                        ref={arrangementInputRef}
+                        type="file"
+                        accept=".json"
+                        style={{ display: 'none' }}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) void handleImportArrangementFile(f);
+                          e.target.value = '';
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="plugin-card">
+                  <div className="plugin-card-head">
+                    <strong>External Pro Bridge (HTTP)</strong>
+                    <span className="vfs-meta">pro-bridge@1</span>
+                  </div>
+                  <p style={{ marginBottom: 6 }}>
+                    Dispatch <code>/scene/solver-ir.json</code> to Python Warp / DiffCloth server (
+                    <code>backends/pro-bridge-python/server.py</code>) for external solve &amp; gradients.
+                  </p>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      value={proBridgeUrl}
+                      onChange={(e) => setProBridgeUrl(e.target.value)}
+                      style={{ flex: 1, fontSize: 11, fontFamily: 'var(--mono)' }}
+                      aria-label="Pro Bridge HTTP endpoint"
+                    />
+                    <button
+                      className="primary"
+                      disabled={proBridgeBusy}
+                      style={{ fontSize: 11 }}
+                      onClick={() => void handleRunProBridgeHttp()}
+                    >
+                      {proBridgeBusy ? 'Solving…' : 'Run'}
+                    </button>
+                  </div>
+                  {proBridgeError && (
+                    <p className="diag-err" style={{ fontFamily: 'var(--mono)', fontSize: 10.5, marginTop: 6 }}>
+                      {proBridgeError}
+                    </p>
+                  )}
+                  {proBridgeResult && (
+                    <div className="kv-grid" style={{ marginTop: 6 }}>
+                      <span>Backend</span>
+                      <span>{proBridgeResult.backend} ({proBridgeResult.backendVersion})</span>
+                      <span>Iterations</span>
+                      <span>{proBridgeResult.iterations} · {proBridgeResult.wallTimeMs}ms</span>
+                      {proBridgeResult.parameterGradients &&
+                        Object.entries(proBridgeResult.parameterGradients).map(([k, v]) => (
+                          <div key={k} style={{ display: 'contents' }}>
+                            <span>{k}</span>
+                            <span>{Number(v).toFixed(4)}</span>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                </div>
               </>
             )}
 
@@ -1736,6 +2126,33 @@ export function App() {
                               {p.physicsEvaluation.deltaFromBaseline?.summary ??
                                 `Fit Score ${p.physicsEvaluation.fitScore}/100`}
                             </div>
+                            {p.physicsEvaluation.visualDiff && (
+                              <div
+                                style={{
+                                  display: 'grid',
+                                  gridTemplateColumns: '1fr 1fr',
+                                  gap: 6,
+                                  marginTop: 6,
+                                }}
+                              >
+                                <div style={{ textAlign: 'center' }}>
+                                  <img
+                                    src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(p.physicsEvaluation.visualDiff.beforeSvg)}`}
+                                    alt="Before strain preview"
+                                    style={{ width: '100%', height: 96, objectFit: 'contain', borderRadius: 4, background: '#0b0e14' }}
+                                  />
+                                  <div style={{ fontSize: 10, color: 'var(--muted)' }}>BEFORE</div>
+                                </div>
+                                <div style={{ textAlign: 'center' }}>
+                                  <img
+                                    src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(p.physicsEvaluation.visualDiff.afterSvg)}`}
+                                    alt="After strain preview"
+                                    style={{ width: '100%', height: 96, objectFit: 'contain', borderRadius: 4, background: '#0b0e14' }}
+                                  />
+                                  <div style={{ fontSize: 10, color: '#4ade80' }}>AFTER</div>
+                                </div>
+                              </div>
+                            )}
                           </div>
                         )}
                         {p.optimizationRounds && p.optimizationRounds.length > 0 && (
@@ -1804,12 +2221,25 @@ export function App() {
                   }}
                 >
                   <span>Reflective Decision Log ({decisionCount})</span>
-                  <button
-                    style={{ padding: '2px 7px', fontSize: 10.5 }}
-                    onClick={() => void handleSelectVfsFile('/cybernetic/decision-trace.json')}
-                  >
-                    Export Trace JSON
-                  </button>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button
+                      style={{ padding: '2px 7px', fontSize: 10.5 }}
+                      onClick={() => void handleSelectVfsFile('/cybernetic/decision-trace.json')}
+                    >
+                      View
+                    </button>
+                    <button
+                      style={{ padding: '2px 7px', fontSize: 10.5 }}
+                      onClick={() =>
+                        void handleDownloadVfsFile(
+                          '/cybernetic/decision-trace.json',
+                          `${exampleId}-decision-trace.json`,
+                        )
+                      }
+                    >
+                      Download JSON
+                    </button>
+                  </div>
                 </div>
 
                 <details style={{ marginTop: 8 }}>

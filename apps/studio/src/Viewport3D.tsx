@@ -1903,11 +1903,13 @@ export function Viewport3D({
             }
           >
             {physicsSnapshot
-              ? physicsSnapshot.mode === 'pro'
-                ? physicsSnapshot.converged
-                  ? `Pro · Converged · ${physicsSnapshot.tick}f`
-                  : `Pro · ${physicsSnapshot.tick}f · ${(physicsSnapshot.maxVelocityMs * 1000).toFixed(0)}mm/s`
-                : `AVBD · ${Math.round(physicsSnapshot.stitchProgress * 100)}% · ${physicsSnapshot.stepComputeMs.toFixed(1)}ms`
+              ? physicsSnapshot.externalBackend
+                ? `Pro Bridge (${physicsSnapshot.externalBackend}) · ${physicsSnapshot.tick}f`
+                : physicsSnapshot.mode === 'pro'
+                  ? physicsSnapshot.converged
+                    ? `Pro${physicsSnapshot.solverId.endsWith(':worker') ? ' · Worker' : ''} · Converged · ${physicsSnapshot.tick}f`
+                    : `Pro${physicsSnapshot.solverId.endsWith(':worker') ? ' · Worker' : ''} · ${physicsSnapshot.tick}f · ${(physicsSnapshot.maxVelocityMs * 1000).toFixed(0)}mm/s`
+                  : `AVBD · ${Math.round(physicsSnapshot.stitchProgress * 100)}% · ${physicsSnapshot.stepComputeMs.toFixed(1)}ms`
               : 'Pre-Wrap'}
           </span>
         </div>

@@ -1,0 +1,107 @@
+lunarstitch 0.2;
+
+// Dedicated ArrangementStrategy Showcase: Draped Collar Capelet
+// Demonstrates the formal Cordis `ArrangementStrategy` registry (`capelet-shoulder-drape@1`)
+// arranging a sculptural 2-panel shoulder capelet cleanly onto the mannequin without
+// modifying the classic bodice or skirt demos.
+project "Draped Collar Capelet" {
+  units mm;
+
+  param cape_neck_width = 350mm;
+  param cape_hem_width = 580mm;
+  param cape_length = 240mm;
+  param seam_allowance = 10mm;
+
+  part capelet_shell {
+    label = "Sculpted 2-panel wool shoulder capelet";
+    role = garment-shell;
+  }
+
+  mannequin fit_form {
+    preset = female-m;
+    bust = 900mm;
+    waist = 700mm;
+    hip = 960mm;
+    shoulder_width = 400mm;
+    torso_length = 425mm;
+  }
+
+  material wool_melton {
+    profile = "fabric.linen-medium@1";
+    thickness = 1.6mm;
+    areal_density = 0.34kg/m2;
+    working_strain_x = 2.0%;
+    working_strain_y = 2.5%;
+    shear = 12%;
+    bend = 0.42;
+    friction = 0.56;
+    base_color = "#8A7562";
+    roughness = 88%;
+  }
+
+  thread silk_topstitch {
+    diameter = 0.32mm;
+    tail_each = 40mm;
+  }
+
+  panel capelet_front {
+    shape = trapezoid;
+    material = wool_melton;
+    part = capelet_shell;
+    layer = capelet_front;
+    width = cape_hem_width;
+    top_width = cape_neck_width;
+    height = cape_length;
+    origin_x = 0mm;
+    origin_y = 0mm;
+  }
+
+  panel capelet_back {
+    shape = trapezoid;
+    material = wool_melton;
+    part = capelet_shell;
+    layer = capelet_back;
+    width = cape_hem_width;
+    top_width = cape_neck_width;
+    height = cape_length;
+    origin_x = cape_hem_width + 30mm;
+    origin_y = 0mm;
+  }
+
+  // Pair left & right sloped shoulder/arm-drape edges (note back turns 180 deg around Y)
+  path front_edge_left { kind = panel_edge; panel = capelet_front; edge = left; }
+  path front_edge_right { kind = panel_edge; panel = capelet_front; edge = right; }
+  path back_edge_left { kind = panel_edge; panel = capelet_back; edge = left; }
+  path back_edge_right { kind = panel_edge; panel = capelet_back; edge = right; }
+
+  seam cape_shoulder_right {
+    type = lockstitch;
+    construction = turned_inside;
+    seam_allowance = seam_allowance;
+    path_a = front_edge_right;
+    path_b = back_edge_left;
+    thread = silk_topstitch;
+    pitch = 3.0mm;
+  }
+
+  seam cape_shoulder_left {
+    type = lockstitch;
+    construction = turned_inside;
+    seam_allowance = seam_allowance;
+    path_a = front_edge_left;
+    path_b = back_edge_right;
+    thread = silk_topstitch;
+    pitch = 3.0mm;
+  }
+
+  // Decorative brass collar clasp button at center-front neckline
+  hardware collar_button {
+    kind = tack_button;
+    panel = capelet_front;
+    x = cape_hem_width / 2;
+    y = cape_length - 24mm;
+    diameter = 16mm;
+    hole_diameter = 2.5mm;
+    finish = antique_brass;
+  }
+}

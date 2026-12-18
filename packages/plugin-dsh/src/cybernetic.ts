@@ -130,6 +130,14 @@ export interface SandboxedPhysicsEvaluation {
   fitAudit: SceneFitAudit | null;
   diagnosis: CyberneticFitDiagnosis;
   deltaFromBaseline?: ProposalPhysicsDelta;
+  /** Compact 3/4 settled strain preview SVG for side-by-side Before -> After comparison. */
+  previewSvg?: string;
+  /** Side-by-side Before -> After settled strain SVGs when evaluated against a baseline. */
+  visualDiff?: {
+    view: '3/4';
+    beforeSvg: string;
+    afterSvg: string;
+  };
 }
 
 export type SnapshotViewName = '3/4' | 'front' | 'side' | 'back' | 'top' | '2d-pattern';
@@ -867,6 +875,19 @@ export function evaluateCandidatePhysics(
     dartGapSummary: bundle.dartGapSummary,
   });
 
+  const previewSvg = renderSingle3dSvgView({
+    view: '3/4',
+    mode: 'strain',
+    width: 240,
+    height: 240,
+    ir,
+    mannequin: bundle.mannequins[0] ?? null,
+    supportForms: bundle.supportForms,
+    panelMeshes: bundle.settledMeshes,
+    strainFields: bundle.strainFields,
+    hotspots: diagnosis.hotspots,
+  });
+
   const evalRes: SandboxedPhysicsEvaluation = {
     schemaVersion: 'lunarstitch.what-if-eval/1',
     evaluatedAt: new Date().toISOString(),
@@ -884,10 +905,18 @@ export function evaluateCandidatePhysics(
     },
     fitAudit: bundle.fitAudit,
     diagnosis,
+    previewSvg,
   };
 
   if (options.baseline) {
     const b = options.baseline;
+    if (b.previewSvg) {
+      evalRes.visualDiff = {
+        view: '3/4',
+        beforeSvg: b.previewSvg,
+        afterSvg: previewSvg,
+      };
+    }
     const fitScoreDelta = evalRes.fitScore - b.fitScore;
     const maxStretchDelta = Number((evalRes.metrics.globalMaxStretch - b.metrics.globalMaxStretch).toFixed(3));
     const meanStretchDelta = Number((evalRes.metrics.globalMeanStretch - b.metrics.globalMeanStretch).toFixed(3));

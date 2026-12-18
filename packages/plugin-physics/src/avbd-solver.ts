@@ -4094,6 +4094,22 @@ export class UnifiedAvbdThinShellSolver {
   }
 
   /**
+   * Packs all original (unwelded) vertex positions into a contiguous Float32Array
+   * (`totalVertices * 3`) suitable for zero-copy Transferable Web Worker streaming.
+   */
+  exportFlatPositionsFloat32(): Float32Array {
+    const out = new Float32Array(this.solverIr.totalVertices * 3);
+    for (let orig = 0; orig < this.solverIr.totalVertices; orig += 1) {
+      const d3 = this.dofOfVertex[orig] * 3;
+      const o3 = orig * 3;
+      out[o3] = this.pos[d3];
+      out[o3 + 1] = this.pos[d3 + 1];
+      out[o3 + 2] = this.pos[d3 + 2];
+    }
+    return out;
+  }
+
+  /**
    * Injects externally solved vertex positions (e.g., from Pro Bridge Warp/C-IPC backend)
    * directly into the solver buffer so all audits and 3D views update seamlessly.
    */
