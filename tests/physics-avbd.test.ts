@@ -219,60 +219,7 @@ test('structured leather bags stay upright via reinforcements, corner fold sprin
     return mx * 1000;
   };
 
-  // 1. Lunar Courier 13: bontex bottom + salpa walls + courier_payload form + strap rivets + Rest/Hang posture
-  const courierSrc = await readFile(resolve(LEATHER_DIR, 'lunar-courier-13.lunar'), 'utf8');
-  const rtC = createLunarRuntime({
-    initialFiles: { '/src/project.lunar': courierSrc },
-    autoCompile: false,
-  });
-  await rtC.ready;
-  const compiledC = await rtC.lunar.compileFromVfs('/src/project.lunar');
-  assert.equal(compiledC.ok, true);
-  assert.ok(compiledC.ir);
-  assert.equal(compiledC.ir.panels.bottom.reinforcement?.kind, 'bontex');
-  assert.equal(compiledC.ir.panels.front.reinforcement?.kind, 'salpa');
-  assert.equal(compiledC.ir.panels.flap.reinforcement, undefined);
-  assert.equal(compiledC.ir.bom.reinforcements.length, 2);
-  assert.ok(compiledC.ir.bom.reinforcementAreaMm2 > 0);
-  assert.equal(compiledC.ir.bom.hardwareTotal, 2);
-
-  // Default posture follows fixture enabled=false -> 'rest' (strap lays behind bag, no pins)
-  assert.equal(rtC.mannequin?.hasBagStrap(), true);
-  assert.equal(rtC.mannequin?.getStrapPosture(), 'rest');
-  const colC = rtC.mannequin?.getCollisionAudit();
-  assert.ok(colC?.collisionFree, `Courier 13 Stage-A form should be collision-free, got ${colC?.totalPenetratingVertices}`);
-  const solverIrRest = rtC.mannequin?.getSolverIr();
-  assert.equal(solverIrRest?.strapPosture, 'rest');
-  assert.equal(solverIrRest?.pinnedVertices, undefined);
-
-  const restA = rtC.mannequin!.getPanelMeshes();
-  assert.ok(maxYOf(restA, 'strap') < 280, `Rest strap should stay near bag height, got ${maxYOf(restA, 'strap')}mm`);
-
-  // Form: IN + Rest retains > 90% wall height with 0 post-solve form collisions (vertices & triangles!)
-  const proCIn = rtC.physics?.solveProEquilibrium({ maxFrames: 120 });
-  assert.ok(proCIn);
-  const ratioIn = maxYOf(proCIn.snapshot.panelMeshes, 'front') / maxYOf(restA, 'front');
-  assert.ok(ratioIn > 0.9, `Courier Form:IN should retain > 90% front height, got ${(ratioIn * 100).toFixed(1)}%`);
-  assert.ok(proCIn.snapshot.seamGapSummary.meanGapMm < 1.0);
-  assert.equal(proCIn.snapshot.collisionAudit?.collisionFree, true);
-  assert.equal(proCIn.snapshot.collisionAudit?.totalIntersectingTriangles, 0);
-
-  // Form: OUT (empty!) still retains > 84% wall height via bontex/salpa + corner fold springs
-  rtC.mannequin?.setSupportFormsEnabled(false);
-  const proCOut = rtC.physics?.solveProEquilibrium({ maxFrames: 120 });
-  assert.ok(proCOut);
-  const ratioOut = maxYOf(proCOut.snapshot.panelMeshes, 'front') / maxYOf(restA, 'front');
-  assert.ok(ratioOut > 0.84, `Courier empty Form:OUT should retain > 84% front height, got ${(ratioOut * 100).toFixed(1)}%`);
-
-  // Switching to Hang posture arches strap upward & emits pinned apex vertices
-  rtC.mannequin?.setSupportFormsEnabled(true);
-  rtC.mannequin?.setStrapPosture('hang');
-  const solverIrHang = rtC.mannequin?.getSolverIr();
-  assert.equal(solverIrHang?.strapPosture, 'hang');
-  assert.ok((solverIrHang?.pinnedVertices?.[0]?.localVertexIndices.length ?? 0) >= 3);
-  await rtC.dispose();
-
-  // 2. Lunar Mini Satchel 220: salpa walls + satchel_insert form + Hang default (fixture enabled=true)
+  // 1. Lunar Mini Satchel 220: salpa walls + satchel_insert form + strap rivets + Hang/Rest posture
   const satchelSrc = await readFile(resolve(LEATHER_DIR, 'lunar-mini-satchel-220.lunar'), 'utf8');
   const rtS = createLunarRuntime({
     initialFiles: { '/src/project.lunar': satchelSrc },
@@ -281,10 +228,21 @@ test('structured leather bags stay upright via reinforcements, corner fold sprin
   await rtS.ready;
   const compiledS = await rtS.lunar.compileFromVfs('/src/project.lunar');
   assert.equal(compiledS.ok, true);
-  assert.equal(compiledS.ir?.bom.reinforcements.length, 1);
-  assert.equal(compiledS.ir?.bom.hardwareTotal, 2);
+  assert.ok(compiledS.ir);
+  assert.equal(compiledS.ir.panels.front.reinforcement?.kind, 'salpa');
+  assert.equal(compiledS.ir.panels.u_gusset.reinforcement?.kind, 'salpa');
+  assert.equal(compiledS.ir.panels.flap.reinforcement, undefined);
+  assert.equal(compiledS.ir.bom.reinforcements.length, 1);
+  assert.ok(compiledS.ir.bom.reinforcementAreaMm2 > 0);
+  assert.equal(compiledS.ir.bom.hardwareTotal, 2);
+
+  // Default posture follows fixture enabled=true -> 'hang' (emits pinned apex vertices)
+  assert.equal(rtS.mannequin?.hasBagStrap(), true);
   assert.equal(rtS.mannequin?.getStrapPosture(), 'hang');
   assert.equal(rtS.mannequin?.getCollisionAudit()?.collisionFree, true);
+  const solverIrHang = rtS.mannequin?.getSolverIr();
+  assert.equal(solverIrHang?.strapPosture, 'hang');
+  assert.ok((solverIrHang?.pinnedVertices?.[0]?.localVertexIndices.length ?? 0) >= 3);
 
   const stageAS = rtS.mannequin!.getPanelMeshes();
   // Stage-A strap seams must be cleanly aligned (no 200mm crossed strap ends!)
@@ -302,8 +260,14 @@ test('structured leather bags stay upright via reinforcements, corner fold sprin
     `flap_facing should start strictly outside front wall (${(facingMinZ * 1000).toFixed(1)}mm > ${(frontMaxZ * 1000).toFixed(1)}mm)`,
   );
 
-  // Form: IN + Rest retains > 92% front height with 0 vertex & 0 triangle form collisions
+  // Form: IN + Rest lays strap behind bag (no pins) & retains > 92% front height with 0/0 collisions
   rtS.mannequin?.setStrapPosture('rest');
+  const solverIrRest = rtS.mannequin?.getSolverIr();
+  assert.equal(solverIrRest?.strapPosture, 'rest');
+  assert.equal(solverIrRest?.pinnedVertices, undefined);
+  const restAS = rtS.mannequin!.getPanelMeshes();
+  assert.ok(maxYOf(restAS, 'strap') < 180, `Rest strap should stay near bag height, got ${maxYOf(restAS, 'strap')}mm`);
+
   const proSRest = rtS.physics?.solveProEquilibrium({ maxFrames: 140 });
   assert.ok(proSRest);
   assert.equal(proSRest.snapshot.collisionAudit?.collisionFree, true);
@@ -331,7 +295,7 @@ test('structured leather bags stay upright via reinforcements, corner fold sprin
   assert.ok(satEmptyRatio > 0.9, `Mini Satchel empty Hang should retain > 90% front height, got ${(satEmptyRatio * 100).toFixed(1)}%`);
   await rtS.dispose();
 
-  // 3. Single Source of Truth check: MacBook Sleeve without reinforcement emits 0 BOM reinforcements
+  // 2. Single Source of Truth check: MacBook Sleeve without reinforcement emits 0 BOM reinforcements
   const sleeveSrc = await readFile(resolve(LEATHER_DIR, 'macbook-13-sleeve.lunar'), 'utf8');
   const rtM = createLunarRuntime({
     initialFiles: { '/src/project.lunar': sleeveSrc },

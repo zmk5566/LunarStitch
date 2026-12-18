@@ -2,7 +2,6 @@
 import bodiceSource from '../../../examples/apparel/tailored-bodice-block.lunar?raw';
 import skirtSource from '../../../examples/apparel/a-line-skirt.lunar?raw';
 import sleeveSource from '../../../examples/leather/macbook-13-sleeve.lunar?raw';
-import courierSource from '../../../examples/leather/lunar-courier-13.lunar?raw';
 import miniSource from '../../../examples/leather/lunar-mini-satchel-220.lunar?raw';
 
 export interface StudioExample {
@@ -36,17 +35,10 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
     source: sleeveSource,
   },
   {
-    id: 'courier',
-    label: 'Lunar Courier 13',
-    domain: 'leather',
-    description: 'Eleven-panel messenger with turned-inside seam intent',
-    source: courierSource,
-  },
-  {
     id: 'mini',
     label: 'Lunar Mini Satchel 220',
     domain: 'leather',
-    description: 'Six-panel unlined satchel with exact 4 mm pitch seams',
+    description: 'Six-panel structured satchel with salpa stiffeners, shaping form, and exact 4 mm pitch seams',
     source: miniSource,
   },
 ];
