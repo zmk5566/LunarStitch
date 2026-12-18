@@ -263,7 +263,69 @@ export function exportLayeredSvg(
     const halfProng = cl.prongSpacingMm * 0.5;
     const slitHalf = 1.6;
 
-    if (cl.kind === 'turn_lock') {
+    if (cl.kind === 'tuck_lock') {
+      // Authentic rectangular satchel tuck-lock (插扣): flap tongue plate + 2 rivet holes on side A;
+      // lower spring catch housing + twin vertical prong slits + bottom release tab on side B!
+      const hwW = cl.diameterMm * 0.45;
+      const hwH = cl.diameterMm * (side === 'a' ? 0.38 : 0.48);
+      const rectPts = (rx: number, ry: number, cy = 0): Point2D[] => [
+        xform(-rx, cy - ry),
+        xform(rx, cy - ry),
+        xform(rx, cy + ry),
+        xform(-rx, cy + ry),
+      ];
+      hardwareElements.push({
+        id: `cl-${side === 'a' ? 'tuck-plate' : 'tuck-box'}-${cl.name}-${side}`,
+        kind: 'polygon',
+        points: rectPts(hwW, hwH),
+        attributes: attrs,
+      });
+      if (side === 'a') {
+        hardwareElements.push(
+          {
+            id: `cl-prong-l-${cl.name}-${side}`,
+            kind: 'circle',
+            center: xform(-halfProng, 0),
+            radius: Math.max(1.2, cl.holeDiameterMm * 0.5),
+            attributes: attrs,
+          },
+          {
+            id: `cl-prong-r-${cl.name}-${side}`,
+            kind: 'circle',
+            center: xform(halfProng, 0),
+            radius: Math.max(1.2, cl.holeDiameterMm * 0.5),
+            attributes: attrs,
+          },
+          {
+            id: `cl-tuck-tongue-${cl.name}-${side}`,
+            kind: 'polygon',
+            points: rectPts(hwW * 0.42, hwH * 0.42, hwH + hwH * 0.35),
+            attributes: attrs,
+          },
+        );
+      } else {
+        hardwareElements.push(
+          {
+            id: `cl-slit-l-${cl.name}-${side}`,
+            kind: 'line',
+            points: [xform(-halfProng, -slitHalf), xform(-halfProng, slitHalf)],
+            attributes: attrs,
+          },
+          {
+            id: `cl-slit-r-${cl.name}-${side}`,
+            kind: 'line',
+            points: [xform(halfProng, -slitHalf), xform(halfProng, slitHalf)],
+            attributes: attrs,
+          },
+          {
+            id: `cl-tuck-release-${cl.name}-${side}`,
+            kind: 'line',
+            points: [xform(-hwW * 0.55, -hwH * 0.52), xform(hwW * 0.55, -hwH * 0.52)],
+            attributes: attrs,
+          },
+        );
+      }
+    } else if (cl.kind === 'turn_lock') {
       const hwW = cl.diameterMm * 0.5;
       const hwH = cl.diameterMm * 0.34;
       const rectPts = (rx: number, ry: number): Point2D[] => [
@@ -497,7 +559,22 @@ export function exportLayeredDxf(
     });
     const halfProng = cl.prongSpacingMm * 0.5;
     const slitHalf = 1.6;
-    if (cl.kind === 'turn_lock') {
+    if (cl.kind === 'tuck_lock') {
+      const hwW = cl.diameterMm * 0.45;
+      const hwH = cl.diameterMm * (side === 'a' ? 0.38 : 0.48);
+      output += polyline(
+        [xform(-hwW, -hwH), xform(hwW, -hwH), xform(hwW, hwH), xform(-hwW, hwH)],
+        'HARDWARE',
+        true,
+      );
+      if (side === 'a') {
+        output += circle(xform(-halfProng, 0), Math.max(1.2, cl.holeDiameterMm * 0.5), 'HARDWARE');
+        output += circle(xform(halfProng, 0), Math.max(1.2, cl.holeDiameterMm * 0.5), 'HARDWARE');
+      } else {
+        output += polyline([xform(-halfProng, -slitHalf), xform(-halfProng, slitHalf)], 'HARDWARE', false);
+        output += polyline([xform(halfProng, -slitHalf), xform(halfProng, slitHalf)], 'HARDWARE', false);
+      }
+    } else if (cl.kind === 'turn_lock') {
       const hwW = cl.diameterMm * 0.5;
       const hwH = cl.diameterMm * 0.34;
       output += polyline(

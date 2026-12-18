@@ -101,7 +101,7 @@ export interface SeamBridgeSpec {
 
 export interface BoundClosureVisual {
   name: string;
-  kind: 'magnetic_snap' | 'turn_lock';
+  kind: 'magnetic_snap' | 'tuck_lock' | 'turn_lock';
   panelA: string;
   pointA: BoundSurfacePoint;
   tangentA: BoundSurfacePoint;
@@ -1904,6 +1904,71 @@ export function createTurnLockLatchGeometry(): THREE.BufferGeometry {
 }
 
 /**
+ * L4 Authentic Satchel Tuck-Lock Upper Flap Plate + Spring Tongue (插扣公扣插舌):
+ * Rectangular beveled brass flap plate with a tapered downward-protruding insertion tongue!
+ */
+export function createTuckLockTongueGeometry(): THREE.BufferGeometry {
+  const s = new THREE.Shape();
+  // Upper mounting plate (x in [-0.88, 0.88], y in [-0.15, 0.72]) + tapered tongue down to y = -1.05
+  s.moveTo(-0.88, 0.72);
+  s.lineTo(0.88, 0.72);
+  s.lineTo(0.88, -0.15);
+  s.lineTo(0.42, -0.15);
+  s.lineTo(0.32, -1.05);
+  s.lineTo(-0.32, -1.05);
+  s.lineTo(-0.42, -0.15);
+  s.lineTo(-0.88, -0.15);
+  s.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.2,
+    bevelEnabled: true,
+    bevelThickness: 0.05,
+    bevelSize: 0.04,
+    bevelSegments: 2,
+    curveSegments: 8,
+  });
+  geo.rotateX(-Math.PI / 2);
+  geo.translate(0, 0.05, 0);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * L4 Authentic Satchel Tuck-Lock Lower Catch Box (插扣母扣锁盒):
+ * Beveled rectangular brass housing with recessed top tongue receiver & rounded bottom release tab!
+ */
+export function createTuckLockBoxGeometry(): THREE.BufferGeometry {
+  const s = new THREE.Shape();
+  const rx = 0.92;
+  const ryTop = 0.52;
+  const ryBot = -1.02;
+  const r = 0.16;
+  s.moveTo(-rx + r, ryBot);
+  s.lineTo(rx - r, ryBot);
+  s.quadraticCurveTo(rx, ryBot, rx, ryBot + r);
+  s.lineTo(rx, ryTop - r);
+  s.quadraticCurveTo(rx, ryTop, rx - r, ryTop);
+  s.lineTo(-rx + r, ryTop);
+  s.quadraticCurveTo(-rx, ryTop, -rx, ryTop - r);
+  s.lineTo(-rx, ryBot + r);
+  s.quadraticCurveTo(-rx, ryBot, -rx + r, ryBot);
+
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.34,
+    bevelEnabled: true,
+    bevelThickness: 0.06,
+    bevelSize: 0.05,
+    bevelSegments: 3,
+    curveSegments: 10,
+  });
+  geo.rotateX(-Math.PI / 2);
+  geo.translate(0, 0.06, 0);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
  * L4 Magnetic Snap Stud (磁吸公扣): beveled brass disc with raised central magnetic post.
  */
 export function createMagneticSnapStudGeometry(): THREE.BufferGeometry {
@@ -2026,7 +2091,12 @@ export function updateClosureVisualMeshes(
     const engaged = engagedByName.get(spec.name) ?? spec.initiallyClosed;
     const r = spec.radiusM;
 
-    if (spec.kind === 'turn_lock') {
+    if (spec.kind === 'tuck_lock') {
+      // Tuck-lock (插扣): rectangular brass upper flap plate + spring tongue on exterior of panelA (`flap`),
+      // and lower brass catch housing on exterior of panelB (`front`)!
+      orientOnSurface(partA, _posA, _nA, _tA, spec.normalOffsetAM, r, r * 0.85, 0);
+      orientOnSurface(partB, _posB, _nB, _tB, spec.normalOffsetBM, r, r * 0.95, 0);
+    } else if (spec.kind === 'turn_lock') {
       // Side A: beveled oval brass escutcheon bezel mounted visibly on flap EXTERIOR
       orientOnSurface(partA, _posA, _nA, _tA, spec.normalOffsetAM, r, r, 0);
       // Side B: brass pedestal plate on front exterior
@@ -2059,9 +2129,10 @@ export function updateClosureVisualMeshes(
         }
       }
     } else {
-      // Magnetic snap: socket on inner face of flap (-nA facing toward front), stud on outer face of front (+nB)
+      // Hidden magnetic snap (磁吸扣): socket flush on inner face of `flap_facing` (-nA facing toward `front`),
+      // stud flush on outer face of `front` (+nB). Outer flap stays 100% pristine unpunched leather!
       const innerNormalA = _nA.clone().negate();
-      orientOnSurface(partA, _posA, innerNormalA, _tA, spec.normalOffsetAM + 0.0018, r, r * 0.45, 0);
+      orientOnSurface(partA, _posA, innerNormalA, _tA, spec.normalOffsetAM, r, r * 0.45, 0);
       orientOnSurface(partB, _posB, _nB, _tB, spec.normalOffsetBM, r, r * 0.52, 0);
     }
   }

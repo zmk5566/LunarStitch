@@ -34,6 +34,8 @@ import {
   createPrickingPunchGeometry,
   createSeamBridgeGeometry,
   createTackButtonGeometry,
+  createTuckLockBoxGeometry,
+  createTuckLockTongueGeometry,
   createTurnLockBezelGeometry,
   createTurnLockLatchGeometry,
   createTwistedThreadTextures,
@@ -1223,7 +1225,18 @@ export function Viewport3D({
             clearcoatRoughness: 0.16,
           });
           const matB = matA.clone();
-          if (cl.kind === 'turn_lock') {
+          if (cl.kind === 'tuck_lock') {
+            const tongueMesh = new THREE.Mesh(createTuckLockTongueGeometry(), matA);
+            tongueMesh.renderOrder = 12;
+            const boxMesh = new THREE.Mesh(createTuckLockBoxGeometry(), matB);
+            boxMesh.renderOrder = 11;
+            group.add(tongueMesh, boxMesh);
+            closureMeshListRef.current.push({
+              spec: cl,
+              partA: tongueMesh,
+              partB: boxMesh,
+            });
+          } else if (cl.kind === 'turn_lock') {
             const bezelMesh = new THREE.Mesh(createTurnLockBezelGeometry(), matA);
             bezelMesh.renderOrder = 12;
             const postMesh = new THREE.Mesh(createCraftRivetGeometry(), matB);
@@ -1681,20 +1694,29 @@ export function Viewport3D({
                   : 'Empty'}
             </button>
           )}
-          {!mannequin && hasClosures && bagArrangement === '3d' && (
-            <button
-              className={closuresEngagedCount > 0 ? 'primary' : ''}
-              onClick={onToggleClosures}
-              title={
-                closuresEngagedCount > 0
-                  ? 'Bag clasps locked — click to open (or drag flap outward with Grab in Interactive mode!)'
-                  : 'Bag clasps open — click to latch shut (or drag flap close to front post to auto-snap!)'
-              }
-            >
-              Clasp: {closuresEngagedCount > 0 ? 'Closed' : 'Open'} ({closuresEngagedCount}/
-              {closuresTotalCount})
-            </button>
-          )}
+          {!mannequin && hasClosures && bagArrangement === '3d' && (() => {
+            const anyMagnetic = Object.values(ir?.closures ?? {}).some(
+              (c) => c.kind === 'magnetic_snap',
+            );
+            return (
+              <button
+                className={closuresEngagedCount > 0 ? 'primary' : ''}
+                onClick={onToggleClosures}
+                title={
+                  anyMagnetic
+                    ? closuresEngagedCount > 0
+                      ? 'Magnetic snaps closed — click to open (or drag flap outward with Grab in Interactive mode!)'
+                      : 'Magnetic snaps open — click to close (or drag flap near front studs to auto-snap!)'
+                    : closuresEngagedCount > 0
+                      ? 'Mechanical tuck-locks latched — click to unlock'
+                      : 'Mechanical tuck-locks unlocked — click to latch'
+                }
+              >
+                {anyMagnetic ? 'Snap' : 'Tuck-Lock'}: {closuresEngagedCount > 0 ? 'Closed' : 'Open'}{' '}
+                ({closuresEngagedCount}/{closuresTotalCount})
+              </button>
+            );
+          })()}
           {!mannequin && (
             <>
               <input

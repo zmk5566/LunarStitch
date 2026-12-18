@@ -1025,7 +1025,13 @@ export class TriangleSpatialHash {
 
         const sepCur = dx * nx + dy * ny + dz * nz;
         if (dist < best0Dist) {
-          if (best0Tri >= 0 && triPanel[t] !== triPanel[best0Tri]) {
+          // Promote old `best0` to `best1` if it belongs to a different panel OR forms a distinct
+          // folded contact half-space (`dot(n, n0) < 0.7`), preventing 2-substep ping-pong inside creases
+          // while still deduplicating coplanar adjacent triangles on flat panels!
+          if (
+            best0Tri >= 0 &&
+            (triPanel[t] !== triPanel[best0Tri] || nx * b0nx + ny * b0ny + nz * b0nz < 0.7)
+          ) {
             best1Dist = best0Dist;
             best1Sep = best0Sep;
             best1Tri = best0Tri;
@@ -1039,7 +1045,12 @@ export class TriangleSpatialHash {
           b0w0 = cp.w0; b0w1 = cp.w1; b0w2 = cp.w2;
           b0nx = nx; b0ny = ny; b0nz = nz;
           b0minD = minDist;
-        } else if (dist < best1Dist && triPanel[t] !== triPanel[best0Tri]) {
+        } else if (
+          dist < best1Dist &&
+          (best0Tri < 0 ||
+            triPanel[t] !== triPanel[best0Tri] ||
+            nx * b0nx + ny * b0ny + nz * b0nz < 0.7)
+        ) {
           best1Dist = dist;
           best1Sep = sepCur;
           best1Tri = t;

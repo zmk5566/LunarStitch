@@ -495,7 +495,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     const props = block.properties;
     const kind = oneOf(
       String(props.kind ?? 'magnetic_snap'),
-      ['magnetic_snap', 'turn_lock'] as const,
+      ['magnetic_snap', 'tuck_lock', 'turn_lock'] as const,
       `closure ${block.name}.kind`,
     ) as ClosureKind;
 
@@ -527,41 +527,46 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
       );
     }
 
+    const isMechanical = kind === 'tuck_lock' || kind === 'turn_lock';
     const diameterMm =
       props.diameter !== undefined
         ? positiveLengthMm(props.diameter, `closure ${block.name}.diameter`)
-        : kind === 'turn_lock'
-          ? 20
-          : 14;
+        : kind === 'tuck_lock'
+          ? 22
+          : kind === 'turn_lock'
+            ? 20
+            : 14;
     const holeDiameterMm =
       props.hole_diameter !== undefined
         ? nonNegativeLengthMm(props.hole_diameter, `closure ${block.name}.hole_diameter`)
-        : kind === 'turn_lock'
-          ? 8
-          : 3.5;
+        : kind === 'tuck_lock'
+          ? 3.0
+          : kind === 'turn_lock'
+            ? 8
+            : 3.5;
     const prongSpacingMm =
       props.prong_spacing !== undefined
         ? positiveLengthMm(props.prong_spacing, `closure ${block.name}.prong_spacing`)
-        : kind === 'turn_lock'
-          ? Math.max(10, diameterMm * 0.68)
+        : isMechanical
+          ? Math.max(10, diameterMm * 0.64)
           : Math.max(7, diameterMm * 0.56);
     const holdingForceN =
       props.holding_force !== undefined
         ? positiveForceN(props.holding_force, `closure ${block.name}.holding_force`)
-        : kind === 'turn_lock'
-          ? 16
+        : isMechanical
+          ? 45
           : 12;
     const captureRadiusMm =
       props.capture_radius !== undefined
         ? positiveLengthMm(props.capture_radius, `closure ${block.name}.capture_radius`)
-        : kind === 'turn_lock'
-          ? 24
+        : isMechanical
+          ? 0
           : 28;
     const stackThicknessMm =
       props.stack_thickness !== undefined
         ? nonNegativeLengthMm(props.stack_thickness, `closure ${block.name}.stack_thickness`)
-        : kind === 'turn_lock'
-          ? 3.2
+        : isMechanical
+          ? 3.4
           : 2.6;
     const angleRad =
       props.angle !== undefined

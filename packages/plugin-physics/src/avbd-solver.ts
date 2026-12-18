@@ -1905,9 +1905,13 @@ export class UnifiedAvbdThinShellSolver {
       }
     }
     this.activeGrab = { panelName, vertexIndex: globalIdx, target, falloff };
-    // Allow dragging an explicitly opened flap back onto the body to auto-snap shut!
+    // Allow dragging an explicitly opened magnetic-snap flap back onto the body to auto-snap shut!
     for (const cl of this.closures) {
-      if (cl.manualLockedOpen && (cl.panelA === panelName || cl.panelB === panelName)) {
+      if (
+        cl.kind === 'magnetic_snap' &&
+        cl.manualLockedOpen &&
+        (cl.panelA === panelName || cl.panelB === panelName || /flap/i.test(panelName))
+      ) {
         cl.manualLockedOpen = false;
       }
     }
@@ -3714,12 +3718,14 @@ export class UnifiedAvbdThinShellSolver {
       const bz = cl.wb0 * pos[b0 + 2] + cl.wb1 * pos[b1 + 2] + cl.wb2 * pos[b2 + 2];
       const rawDist = Math.hypot(ax - bx, ay - by, az - bz);
       cl.lastGapMm = rawDist * 1000;
+      const isMagnetic = cl.kind === 'magnetic_snap';
 
       if (cl.engaged) {
         const stretch = Math.max(0, rawDist - cl.restGapM);
         const tensionN = cl.kClasp * stretch;
         cl.lastTensionN = tensionN;
-        if (this.mode === 'interactive' && stitchProgress >= 0.99 && cl.cooldownSec <= 0) {
+        // Only magnetic snaps pull open by tension; mechanical tuck_lock / turn_lock stay locked until manually unlatched!
+        if (isMagnetic && this.mode === 'interactive' && stitchProgress >= 0.99 && cl.cooldownSec <= 0) {
           // Break cleanly at exact `holdingForceN` ONLY when the user actively pulls the flap/closure
           // AWAY from the mating post (prevents breaking while pushing the flap shut onto the clasp!).
           let grabPullingApart = false;
@@ -3748,18 +3754,20 @@ export class UnifiedAvbdThinShellSolver {
         }
       } else {
         cl.lastTensionN = 0;
-        if (cl.rearmRequired && rawDist > cl.captureRadiusM * 1.35) {
-          cl.rearmRequired = false;
-        }
-        if (
-          !cl.manualLockedOpen &&
-          !cl.rearmRequired &&
-          cl.cooldownSec <= 0 &&
-          stitchProgress >= 0.99 &&
-          rawDist <= cl.captureRadiusM
-        ) {
-          cl.engaged = true;
-          cl.cooldownSec = 0.25;
+        if (isMagnetic && cl.captureRadiusM > 0) {
+          if (cl.rearmRequired && rawDist > cl.captureRadiusM * 1.35) {
+            cl.rearmRequired = false;
+          }
+          if (
+            !cl.manualLockedOpen &&
+            !cl.rearmRequired &&
+            cl.cooldownSec <= 0 &&
+            stitchProgress >= 0.99 &&
+            rawDist <= cl.captureRadiusM
+          ) {
+            cl.engaged = true;
+            cl.cooldownSec = 0.25;
+          }
         }
       }
     }

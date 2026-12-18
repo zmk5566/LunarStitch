@@ -508,10 +508,25 @@ export function App() {
       stopAndResetPhysics();
       await runtime.ready;
       let nextSource = await runtime.vfs.readText('/src/project.lunar');
-      const nextDia = nextKind === 'turn_lock' ? '20mm' : '14mm';
+      const nextDia = nextKind === 'tuck_lock' ? '22mm' : nextKind === 'turn_lock' ? '20mm' : '14mm';
+      const nextForce = nextKind === 'magnetic_snap' ? '12N' : '45N';
+      const hasFlapFacingParam =
+        Boolean(curIr.panels.flap_facing) &&
+        /\bparam\s+flap_facing_closure_y\b/.test(nextSource);
+      const hasFlapClosureParam =
+        Boolean(curIr.panels.flap) && /\bparam\s+flap_closure_y\b/.test(nextSource);
+
       for (const cName of closureNames) {
         nextSource = patchLunarBlockProperty(nextSource, 'closure', cName, 'kind', nextKind);
         nextSource = patchLunarBlockProperty(nextSource, 'closure', cName, 'diameter', nextDia);
+        nextSource = patchLunarBlockProperty(nextSource, 'closure', cName, 'holding_force', nextForce);
+        if (nextKind === 'magnetic_snap' && hasFlapFacingParam) {
+          nextSource = patchLunarBlockProperty(nextSource, 'closure', cName, 'panel_a', 'flap_facing');
+          nextSource = patchLunarBlockProperty(nextSource, 'closure', cName, 'y_a', 'flap_facing_closure_y');
+        } else if (nextKind !== 'magnetic_snap' && hasFlapClosureParam) {
+          nextSource = patchLunarBlockProperty(nextSource, 'closure', cName, 'panel_a', 'flap');
+          nextSource = patchLunarBlockProperty(nextSource, 'closure', cName, 'y_a', 'flap_closure_y');
+        }
       }
       await runtime.vfs.writeText('/src/project.lunar', nextSource);
       const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
@@ -1073,8 +1088,8 @@ export function App() {
                           void handleSwitchAllClosureKind(e.target.value as ClosureKind)
                         }
                       >
-                        <option value="turn_lock">Turn-Lock (Visible Brass · 20mm)</option>
                         <option value="magnetic_snap">Magnetic Snap (Hidden Brass · 14mm)</option>
+                        <option value="tuck_lock">Tuck-Lock (Mechanical Brass · 22mm)</option>
                       </select>
                     </div>
                     <div className="kv-grid" style={{ marginTop: 6 }}>
@@ -1086,7 +1101,10 @@ export function App() {
                             <span>{cl.name}</span>
                             <span>
                               {engaged ? 'Closed' : 'Open'}
-                              {live ? ` · ${live.gapMm.toFixed(1)}mm` : ''} · {cl.holdingForceN}N
+                              {live ? ` · ${live.gapMm.toFixed(1)}mm` : ''} ·{' '}
+                              {cl.kind === 'magnetic_snap'
+                                ? `${cl.holdingForceN}N mag`
+                                : 'Mechanical'}
                             </span>
                           </div>
                         );

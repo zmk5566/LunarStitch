@@ -62,6 +62,8 @@ project "Lunar Mini Satchel 220" {
   // Keep the outer mark registered to the same front-body point when the
   // top-turn allowance moves the front fold in material space.
   param flap_closure_y = flap_front_fold_y + finished_height - (front_closure_y - seam_allowance);
+  // Matching local Y on the interior `flap_facing` panel so hidden magnetic snap prongs never pierce the outer flap!
+  param flap_facing_closure_y = flap_closure_y - (flap_front_fold_y + flap_facing_fold_setback);
   param closure_half_spacing = 55mm;
   param closure_mark_length = 36mm;
 
@@ -395,31 +397,32 @@ project "Lunar Mini Satchel 220" {
     both_faces = true;
   }
 
-  // First-class twin antique-brass closures at the authored front/flap registration zones.
-  // Switchable between `turn_lock` and `magnetic_snap` in Studio or DSL; Interactive mode supports drag-to-unlatch & auto-snap.
+  // First-class hidden twin antique-brass magnetic snaps mounted between `flap_facing` and `front`
+  // (authentic luxury leathercraft: prongs stay hidden behind the outer flap leather!).
+  // Interactive mode supports drag-to-pull-open (> 12N) and magnetic auto-snap; switchable to mechanical `tuck_lock` in Studio.
   closure clasp_left {
-    kind = turn_lock;
-    panel_a = flap;
+    kind = magnetic_snap;
+    panel_a = flap_facing;
     x_a = flap_width / 2 - closure_half_spacing;
-    y_a = flap_closure_y;
+    y_a = flap_facing_closure_y;
     panel_b = front;
     x_b = face_cut_width / 2 - closure_half_spacing;
     y_b = front_closure_y;
-    diameter = 20mm;
-    holding_force = 14N;
+    diameter = 14mm;
+    holding_force = 12N;
     finish = antique_brass;
   }
 
   closure clasp_right {
-    kind = turn_lock;
-    panel_a = flap;
+    kind = magnetic_snap;
+    panel_a = flap_facing;
     x_a = flap_width / 2 + closure_half_spacing;
-    y_a = flap_closure_y;
+    y_a = flap_facing_closure_y;
     panel_b = front;
     x_b = face_cut_width / 2 + closure_half_spacing;
     y_b = front_closure_y;
-    diameter = 20mm;
-    holding_force = 14N;
+    diameter = 14mm;
+    holding_force = 12N;
     finish = antique_brass;
   }
 }
