@@ -186,7 +186,7 @@ export function App() {
     let cancelled = false;
 
     if (proSolving) {
-      const maxProFrames = 140;
+      const maxProFrames = 240;
       let peakPercent = 2;
       const tickPro = () => {
         if (cancelled) return;
@@ -298,7 +298,7 @@ export function App() {
     if (initSnap) setPhysicsSnapshot(initSnap);
     setProProgress({
       frame: 0,
-      maxFrames: 140,
+      maxFrames: 240,
       percent: 2,
       phase: 'Initializing AVBD 3×3 Hessian solver…',
       maxVelocityMs: 0,
@@ -1088,7 +1088,7 @@ export function App() {
                           void handleSwitchAllClosureKind(e.target.value as ClosureKind)
                         }
                       >
-                        <option value="magnetic_snap">Magnetic Snap (Hidden Brass · 14mm)</option>
+                        <option value="magnetic_snap">Magnetic Disc (Hidden Flat · 14mm)</option>
                         <option value="tuck_lock">Tuck-Lock (Mechanical Brass · 22mm)</option>
                       </select>
                     </div>

@@ -1969,38 +1969,41 @@ export function createTuckLockBoxGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * L4 Magnetic Snap Stud (磁吸公扣): beveled brass disc with raised central magnetic post.
+ * L4 Ultra-Thin Flat Magnetic Disc — Mating Wafer (超薄平圆磁吸片 — 前片平片):
+ * Minimalist beveled flat circular disc (~1.1mm slim) sitting flush on `front`,
+ * with ZERO protruding nipple/post!
  */
 export function createMagneticSnapStudGeometry(): THREE.BufferGeometry {
   const profile = [
     new THREE.Vector2(0.0, 0.0),
     new THREE.Vector2(1.0, 0.0),
-    new THREE.Vector2(1.0, 0.22),
-    new THREE.Vector2(0.86, 0.32),
-    new THREE.Vector2(0.42, 0.34),
-    new THREE.Vector2(0.4, 0.72),
-    new THREE.Vector2(0.28, 0.86),
-    new THREE.Vector2(0.0, 0.88),
+    new THREE.Vector2(1.0, 0.09),
+    new THREE.Vector2(0.92, 0.155),
+    new THREE.Vector2(0.66, 0.16),
+    new THREE.Vector2(0.62, 0.148),
+    new THREE.Vector2(0.0, 0.152),
   ];
-  const geo = new THREE.LatheGeometry(profile, 24);
+  const geo = new THREE.LatheGeometry(profile, 28);
   geo.computeVertexNormals();
   return geo;
 }
 
 /**
- * L4 Magnetic Snap Socket (磁吸母扣): beveled brass disc with recessed central magnetic well.
+ * L4 Ultra-Thin Flat Magnetic Disc — Interior Flap Wafer (超薄平圆磁吸片 — 包盖内衬平片):
+ * Minimalist beveled flat circular wafer (~1.1mm slim) sitting flush on the inner face of
+ * `flap_facing`, leaving the exterior flap 100% smooth unpunched leather!
  */
 export function createMagneticSnapSocketGeometry(): THREE.BufferGeometry {
   const profile = [
     new THREE.Vector2(0.0, 0.0),
     new THREE.Vector2(1.0, 0.0),
-    new THREE.Vector2(1.0, 0.3),
-    new THREE.Vector2(0.88, 0.44),
-    new THREE.Vector2(0.54, 0.44),
-    new THREE.Vector2(0.48, 0.18),
-    new THREE.Vector2(0.0, 0.16),
+    new THREE.Vector2(1.0, 0.09),
+    new THREE.Vector2(0.92, 0.155),
+    new THREE.Vector2(0.58, 0.155),
+    new THREE.Vector2(0.54, 0.125),
+    new THREE.Vector2(0.0, 0.125),
   ];
-  const geo = new THREE.LatheGeometry(profile, 24);
+  const geo = new THREE.LatheGeometry(profile, 28);
   geo.computeVertexNormals();
   return geo;
 }
@@ -2129,11 +2132,11 @@ export function updateClosureVisualMeshes(
         }
       }
     } else {
-      // Hidden magnetic snap (磁吸扣): socket flush on inner face of `flap_facing` (-nA facing toward `front`),
-      // stud flush on outer face of `front` (+nB). Outer flap stays 100% pristine unpunched leather!
+      // Hidden ultra-thin flat magnetic wafer (超薄平圆磁吸片): sits flush on inner face of `flap_facing`
+      // (-nA facing toward `front`) and flush on outer face of `front` (+nB). Outer flap stays 100% clean leather!
       const innerNormalA = _nA.clone().negate();
-      orientOnSurface(partA, _posA, innerNormalA, _tA, spec.normalOffsetAM, r, r * 0.45, 0);
-      orientOnSurface(partB, _posB, _nB, _tB, spec.normalOffsetBM, r, r * 0.52, 0);
+      orientOnSurface(partA, _posA, innerNormalA, _tA, Math.max(0.0005, spec.normalOffsetAM - 0.00018), r, r, 0);
+      orientOnSurface(partB, _posB, _nB, _tB, Math.max(0.0005, spec.normalOffsetBM - 0.00018), r, r, 0);
     }
   }
 }

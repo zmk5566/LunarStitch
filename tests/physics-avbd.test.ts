@@ -334,22 +334,22 @@ test('6-DOF dynamic payload coupling and first-class closures (magnetic_snap def
   assert.equal(compiled.ok, true);
   assert.ok(compiled.ir);
 
-  // 1. Single Source of Truth: Mini Satchel defaults to hidden twin `magnetic_snap` mounted on `flap_facing` <-> `front`
-  assert.equal(compiled.ir.bom.closuresTotal, 2);
-  assert.equal(compiled.ir.closures.clasp_left.kind, 'magnetic_snap');
-  assert.equal(compiled.ir.closures.clasp_left.panelA, 'flap_facing');
-  assert.equal(compiled.ir.closures.clasp_right.holdingForceN, 12);
+  // 1. Single Source of Truth: Mini Satchel defaults to hidden single centered flat `magnetic_snap` on `flap_facing` <-> `front`
+  assert.equal(compiled.ir.bom.closuresTotal, 1);
+  assert.equal(compiled.ir.closures.clasp_center.kind, 'magnetic_snap');
+  assert.equal(compiled.ir.closures.clasp_center.panelA, 'flap_facing');
+  assert.equal(compiled.ir.closures.clasp_center.holdingForceN, 12);
   const svgMag = await rt.vfs.readText('/out/project.svg');
   const dxfMag = await rt.vfs.readText('/out/project.dxf');
-  assert.ok(svgMag.includes('data-closure="clasp_left"'), 'SVG must include magnetic_snap closure marks');
-  assert.ok(svgMag.includes('cl-disc-clasp_left-a'), 'SVG must include magnetic_snap disc & prong slits on flap_facing');
+  assert.ok(svgMag.includes('data-closure="clasp_center"'), 'SVG must include magnetic_snap closure marks');
+  assert.ok(svgMag.includes('cl-disc-clasp_center-a'), 'SVG must include magnetic_snap disc & prong slits on flap_facing');
   assert.ok(dxfMag.includes('HARDWARE'), 'DXF must export closure hardware layer');
 
   // 2. Dynamic 6-DOF payload moves under gravity with suspended bag in Pro & Interactive (0/0 collisions, stays suspended!)
   assert.equal(rt.mannequin?.getSupportFormMode(), 'dynamic');
   const initSnap = rt.physics?.initializeFromScene({ mode: 'pro' });
   const initBodyY = initSnap?.supportFormPoses?.[0]?.position[1] ?? 0;
-  const pro = rt.physics?.solveProEquilibrium({ maxFrames: 140 });
+  const pro = rt.physics?.solveProEquilibrium({ maxFrames: 240 });
   assert.ok(pro);
   assert.equal(pro.report.converged, true, 'Pro Hang+Dynamic satchel should converge cleanly');
   assert.equal(pro.snapshot.collisionAudit?.collisionFree, true);
@@ -399,9 +399,9 @@ test('6-DOF dynamic payload coupling and first-class closures (magnetic_snap def
   rt.physics?.beginGrab(cl0.panelA, vClaspA, [pA0[0], pA0[1] + 0.03, pA0[2] + 0.11]);
   for (let f = 0; f < 35; f += 1) snap = rt.physics!.step(1 / 60, false)!;
   assert.equal(
-    snap.closureStates?.find((c) => c.name === 'clasp_left')?.engaged,
+    snap.closureStates?.find((c) => c.name === 'clasp_center')?.engaged,
     false,
-    'pulling flap outward past holding_force must pop magnetic_snap clasp_left open',
+    'pulling flap outward past holding_force must pop magnetic_snap clasp_center open',
   );
 
   for (let f = 0; f < 45; f += 1) {
@@ -413,9 +413,9 @@ test('6-DOF dynamic payload coupling and first-class closures (magnetic_snap def
   rt.physics?.endGrab();
   for (let f = 0; f < 25; f += 1) snap = rt.physics!.step(1 / 60, false)!;
   assert.equal(
-    snap.closureStates?.find((c) => c.name === 'clasp_left')?.engaged,
+    snap.closureStates?.find((c) => c.name === 'clasp_center')?.engaged,
     true,
-    'dragging flap back near front stud must auto-snap magnetic_snap clasp_left shut and hold after release',
+    'dragging flap back near front stud must auto-snap magnetic_snap clasp_center shut and hold after release',
   );
 
   // 5. Mechanical `tuck_lock` craft is fully preserved across IR, BOM, 2D SVG/DXF, AND stays strictly mechanical (no magnetic pull-break!)
@@ -428,11 +428,11 @@ test('6-DOF dynamic payload coupling and first-class closures (magnetic_snap def
   await rt.vfs.writeText('/src/project.lunar', tuckSrc);
   const compiledTuck = await rt.lunar.compileFromVfs('/src/project.lunar');
   assert.equal(compiledTuck.ok, true);
-  assert.equal(compiledTuck.ir?.closures.clasp_left.kind, 'tuck_lock');
+  assert.equal(compiledTuck.ir?.closures.clasp_center.kind, 'tuck_lock');
   assert.equal(compiledTuck.ir?.bom.closures[0].kind, 'tuck_lock');
   const svgTuck = await rt.vfs.readText('/out/project.svg');
-  assert.ok(svgTuck.includes('cl-tuck-plate-clasp_left-a'), 'SVG must emit tuck_lock plate marks');
-  assert.ok(svgTuck.includes('cl-tuck-box-clasp_left-b'), 'SVG must emit tuck_lock catch box marks');
+  assert.ok(svgTuck.includes('cl-tuck-plate-clasp_center-a'), 'SVG must emit tuck_lock plate marks');
+  assert.ok(svgTuck.includes('cl-tuck-box-clasp_center-b'), 'SVG must emit tuck_lock catch box marks');
 
   // Verify tuck_lock stays mechanically locked even when dragged outward (only toggles via explicit setAllClosuresEngaged)
   rt.physics?.setMode('interactive');
@@ -447,7 +447,7 @@ test('6-DOF dynamic payload coupling and first-class closures (magnetic_snap def
   for (let f = 0; f < 30; f += 1) tuckSnap = rt.physics!.step(1 / 60, false)!;
   rt.physics?.endGrab();
   assert.equal(
-    tuckSnap.closureStates?.find((c) => c.name === 'clasp_left')?.engaged,
+    tuckSnap.closureStates?.find((c) => c.name === 'clasp_center')?.engaged,
     true,
     'mechanical tuck_lock must stay locked under Grab drag (never pull-break like magnetic_snap)',
   );

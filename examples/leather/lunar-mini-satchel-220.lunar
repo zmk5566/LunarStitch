@@ -62,10 +62,8 @@ project "Lunar Mini Satchel 220" {
   // Keep the outer mark registered to the same front-body point when the
   // top-turn allowance moves the front fold in material space.
   param flap_closure_y = flap_front_fold_y + finished_height - (front_closure_y - seam_allowance);
-  // Matching local Y on the interior `flap_facing` panel so hidden magnetic snap prongs never pierce the outer flap!
+  // Matching local Y on the interior `flap_facing` panel so the hidden flat magnetic disc never pierces the outer flap!
   param flap_facing_closure_y = flap_closure_y - (flap_front_fold_y + flap_facing_fold_setback);
-  param closure_half_spacing = 55mm;
-  param closure_mark_length = 36mm;
 
   param strap_length = 1100mm;
   param strap_width = 25mm;
@@ -322,13 +320,6 @@ project "Lunar Mini Satchel 220" {
   path back_anchor_lower { kind = line; panel = back; start_x = 20mm; start_y = face_cut_height - anchor_lower_station; end_x = 20mm + anchor_stitch_span; end_y = face_cut_height - anchor_lower_station; }
   path back_anchor_upper { kind = line; panel = back; start_x = 20mm; start_y = face_cut_height - anchor_upper_station; end_x = 20mm + anchor_stitch_span; end_y = face_cut_height - anchor_upper_station; }
 
-  // Two closure registration zones better resist the twist introduced by the
-  // asymmetric strap. They are not yet represented as physical fasteners.
-  path front_closure_left { kind = line; panel = front; start_x = face_cut_width / 2 - closure_half_spacing - closure_mark_length / 2; start_y = front_closure_y; end_x = face_cut_width / 2 - closure_half_spacing + closure_mark_length / 2; end_y = front_closure_y; }
-  path front_closure_right { kind = line; panel = front; start_x = face_cut_width / 2 + closure_half_spacing - closure_mark_length / 2; start_y = front_closure_y; end_x = face_cut_width / 2 + closure_half_spacing + closure_mark_length / 2; end_y = front_closure_y; }
-  path flap_closure_left { kind = line; panel = flap; start_x = flap_width / 2 - closure_half_spacing - closure_mark_length / 2; start_y = flap_closure_y; end_x = flap_width / 2 - closure_half_spacing + closure_mark_length / 2; end_y = flap_closure_y; }
-  path flap_closure_right { kind = line; panel = flap; start_x = flap_width / 2 + closure_half_spacing - closure_mark_length / 2; start_y = flap_closure_y; end_x = flap_width / 2 + closure_half_spacing + closure_mark_length / 2; end_y = flap_closure_y; }
-
   seam front_to_gusset { type = saddle; construction = turned_inside; seam_allowance = seam_allowance; join_face_a = exterior; join_face_b = exterior; allowance_side = interior; allowance_lay = together; allowance_lay_toward = path_b; finish = turn_right_side_out; path_a = front_open_perimeter; path_b = gusset_front_rail; thread = waxed_poly_06; hole = round_150; pitch = 4mm; pitch_mode = exact; end_margin = 4mm; pitch_tolerance = 12%; }
   seam back_to_gusset { type = saddle; construction = turned_inside; seam_allowance = seam_allowance; join_face_a = exterior; join_face_b = exterior; allowance_side = interior; allowance_lay = together; allowance_lay_toward = path_b; finish = turn_right_side_out; path_a = back_open_perimeter; path_b = gusset_back_rail; thread = waxed_poly_06; hole = round_150; pitch = 4mm; pitch_mode = exact; end_margin = 4mm; pitch_tolerance = 12%; }
 
@@ -397,29 +388,16 @@ project "Lunar Mini Satchel 220" {
     both_faces = true;
   }
 
-  // First-class hidden twin antique-brass magnetic snaps mounted between `flap_facing` and `front`
-  // (authentic luxury leathercraft: prongs stay hidden behind the outer flap leather!).
+  // First-class hidden single centered ultra-thin flat magnetic disc mounted between
+  // `flap_facing` and `front` (outer flap stays 100% smooth leather with zero exterior hardware!).
   // Interactive mode supports drag-to-pull-open (> 12N) and magnetic auto-snap; switchable to mechanical `tuck_lock` in Studio.
-  closure clasp_left {
+  closure clasp_center {
     kind = magnetic_snap;
     panel_a = flap_facing;
-    x_a = flap_width / 2 - closure_half_spacing;
+    x_a = flap_width / 2;
     y_a = flap_facing_closure_y;
     panel_b = front;
-    x_b = face_cut_width / 2 - closure_half_spacing;
-    y_b = front_closure_y;
-    diameter = 14mm;
-    holding_force = 12N;
-    finish = antique_brass;
-  }
-
-  closure clasp_right {
-    kind = magnetic_snap;
-    panel_a = flap_facing;
-    x_a = flap_width / 2 + closure_half_spacing;
-    y_a = flap_facing_closure_y;
-    panel_b = front;
-    x_b = face_cut_width / 2 + closure_half_spacing;
+    x_b = face_cut_width / 2;
     y_b = front_closure_y;
     diameter = 14mm;
     holding_force = 12N;
