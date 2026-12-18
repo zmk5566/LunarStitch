@@ -136,6 +136,16 @@ export interface MannequinMeshData {
   normals: number[];
   indices: number[];
   uvs: number[];
+  /** Number of indices belonging to the torso shell (excluding optional attached arm capsules). */
+  torsoIndexCount?: number;
+}
+
+export interface MannequinArmCollider {
+  side: 'left' | 'right';
+  start: Point3D;
+  end: Point3D;
+  startRadius: number;
+  endRadius: number;
 }
 
 export interface CompiledMannequin {
@@ -155,9 +165,101 @@ export interface CompiledMannequin {
     version: 1;
     coordinateSystem: 'y-up-meters-z-front';
     slices: MannequinColliderSlice[];
+    arms?: MannequinArmCollider[];
     bounds: { min: Point3D; max: Point3D };
   };
   mesh: MannequinMeshData;
+}
+
+/**
+ * Exact C1-continuous Euclidean signed distance & analytical unit outward normal
+ * to a tapered rounded-cone / capsule arm collider (Inigo Quilez exact round-cone).
+ */
+export function evaluateTaperedCapsuleDistance(
+  arm: MannequinArmCollider,
+  x: number,
+  y: number,
+  z: number,
+): { distanceM: number; nx: number; ny: number; nz: number } {
+  const bax = arm.end.x - arm.start.x;
+  const bay = arm.end.y - arm.start.y;
+  const baz = arm.end.z - arm.start.z;
+  const L = Math.hypot(bax, bay, baz) || 1e-6;
+  const ax = bax / L;
+  const ay = bay / L;
+  const az = baz / L;
+
+  const pax = x - arm.start.x;
+  const pay = y - arm.start.y;
+  const paz = z - arm.start.z;
+
+  const yProj = pax * ax + pay * ay + paz * az;
+  const px = pax - yProj * ax;
+  const py = pay - yProj * ay;
+  const pz = paz - yProj * az;
+  const perp = Math.hypot(px, py, pz);
+
+  const r1 = arm.startRadius;
+  const r2 = arm.endRadius;
+  const b = (r1 - r2) / L;
+  const a = Math.sqrt(Math.max(1e-6, 1 - b * b));
+  const s = -perp * b + yProj * a;
+
+  if (s < 0) {
+    // Deltoid spherical cap at `start`
+    const dCenter = Math.hypot(pax, pay, paz);
+    const inv = dCenter > 1e-8 ? 1 / dCenter : 0;
+    return {
+      distanceM: dCenter - r1,
+      nx: inv > 0 ? pax * inv : -ax,
+      ny: inv > 0 ? pay * inv : -ay,
+      nz: inv > 0 ? paz * inv : -az,
+    };
+  }
+  if (s > L * a) {
+    // Distal forearm spherical cap at `end`
+    const pbx = x - arm.end.x;
+    const pby = y - arm.end.y;
+    const pbz = z - arm.end.z;
+    const dCenter = Math.hypot(pbx, pby, pbz);
+    const inv = dCenter > 1e-8 ? 1 / dCenter : 0;
+    return {
+      distanceM: dCenter - r2,
+      nx: inv > 0 ? pbx * inv : ax,
+      ny: inv > 0 ? pby * inv : ay,
+      nz: inv > 0 ? pbz * inv : az,
+    };
+  }
+  // Conical flank: exact signed distance `perp * a + yProj * b - r1`, normal = `a * ePerp + b * eAxis`
+  let ex = 0;
+  let ey = 0;
+  let ez = 1;
+  if (perp > 1e-8) {
+    ex = px / perp;
+    ey = py / perp;
+    ez = pz / perp;
+  } else {
+    // Fallback perpendicular axis
+    const tx = Math.abs(ax) < 0.9 ? 1 : 0;
+    const ty = Math.abs(ax) < 0.9 ? 0 : 1;
+    const cx = ay * 0 - az * ty;
+    const cy = az * tx - ax * 0;
+    const cz = ax * ty - ay * tx;
+    const cl = Math.hypot(cx, cy, cz) || 1;
+    ex = cx / cl;
+    ey = cy / cl;
+    ez = cz / cl;
+  }
+  const nx = a * ex + b * ax;
+  const ny = a * ey + b * ay;
+  const nz = a * ez + b * az;
+  const nLen = Math.hypot(nx, ny, nz) || 1;
+  return {
+    distanceM: perp * a + yProj * b - r1,
+    nx: nx / nLen,
+    ny: ny / nLen,
+    nz: nz / nLen,
+  };
 }
 
 /**
@@ -250,11 +352,13 @@ export function generateParametricMannequin({
   preset = 'female-m',
   overrides = {},
   externalAsset,
+  arms = false,
 }: {
   name: string;
   preset?: string;
   overrides?: Partial<MannequinMeasurementsMm>;
   externalAsset?: CompiledMannequin['externalAsset'];
+  arms?: boolean;
 }): CompiledMannequin {
   const basePreset = MANNEQUIN_PRESETS[preset] ?? MANNEQUIN_PRESETS['female-m'];
   const m: MannequinMeasurementsMm = {
@@ -482,6 +586,35 @@ export function generateParametricMannequin({
     indices.push(topCenterIdx, topRow + ri, topRow + ri + 1);
   }
 
+  const torsoIndexCount = indices.length;
+
+  // Optional detachable studio linen arms (tapered rounded capsules + smooth shoulder domes)
+  const armColliders: MannequinArmCollider[] = [];
+  if (arms) {
+    const rStart = Math.max(0.04, Math.min(0.054, mm(m.bust) * 0.049));
+    const rEnd = rStart * 0.72;
+    const armLen = Math.min(0.46, Math.max(0.34, mm(m.armLength) * 0.74));
+    const shoulderSlice = interpolateSlice(controlSlices, yShoulder);
+    for (const side of ['left', 'right'] as const) {
+      const sign = side === 'left' ? 1 : -1;
+      const sx = sign * (shoulderHalf * 0.94);
+      const sy = yShoulder - rStart * 0.65;
+      const sz = shoulderSlice.zOffset;
+      const ex = sx + sign * armLen * 0.295;
+      const ey = sy - armLen * 0.952;
+      const ez = sz + 0.024;
+      const arm: MannequinArmCollider = {
+        side,
+        start: { x: sx, y: sy, z: sz },
+        end: { x: ex, y: ey, z: ez },
+        startRadius: rStart,
+        endRadius: rEnd,
+      };
+      armColliders.push(arm);
+      appendTaperedCapsuleMesh(positions, uvs, indices, arm, 18, 16);
+    }
+  }
+
   const normals = computeVertexNormals(positions, indices);
 
   const ringPolyline = (yTarget: number, offset = 0.002): Point3D[] => {
@@ -547,6 +680,21 @@ export function generateParametricMannequin({
   const maxRx = Math.max(...controlSlices.map((s) => s.rx));
   const maxRz = Math.max(...controlSlices.map((s) => Math.max(s.rzFront, s.rzBack)));
 
+  let minX = -maxRx;
+  let maxX = maxRx;
+  let minY = yPelvisBottom;
+  let maxY = yNeckTop;
+  let minZ = -maxRz;
+  let maxZ = maxRz + bustMound;
+  for (const arm of armColliders) {
+    minX = Math.min(minX, arm.start.x - arm.startRadius, arm.end.x - arm.endRadius);
+    maxX = Math.max(maxX, arm.start.x + arm.startRadius, arm.end.x + arm.endRadius);
+    minY = Math.min(minY, arm.start.y - arm.startRadius, arm.end.y - arm.endRadius);
+    maxY = Math.max(maxY, arm.start.y + arm.startRadius, arm.end.y + arm.endRadius);
+    minZ = Math.min(minZ, arm.start.z - arm.startRadius, arm.end.z - arm.endRadius);
+    maxZ = Math.max(maxZ, arm.start.z + arm.startRadius, arm.end.z + arm.endRadius);
+  }
+
   return {
     name,
     preset,
@@ -560,13 +708,104 @@ export function generateParametricMannequin({
       version: 1,
       coordinateSystem: 'y-up-meters-z-front',
       slices: sampledSlices,
+      ...(armColliders.length > 0 ? { arms: armColliders } : {}),
       bounds: {
-        min: { x: -maxRx, y: yPelvisBottom, z: -maxRz },
-        max: { x: maxRx, y: yNeckTop, z: maxRz + bustMound },
+        min: { x: minX, y: minY, z: minZ },
+        max: { x: maxX, y: maxY, z: maxZ },
       },
     },
-    mesh: { positions, normals, indices, uvs },
+    mesh: { positions, normals, indices, uvs, torsoIndexCount },
   };
+}
+
+function appendTaperedCapsuleMesh(
+  positions: number[],
+  uvs: number[],
+  indices: number[],
+  arm: MannequinArmCollider,
+  radialSteps: number,
+  bodySteps: number,
+): void {
+  const bax = arm.end.x - arm.start.x;
+  const bay = arm.end.y - arm.start.y;
+  const baz = arm.end.z - arm.start.z;
+  const L = Math.hypot(bax, bay, baz) || 1e-6;
+  const ax = bax / L;
+  const ay = bay / L;
+  const az = baz / L;
+
+  // Orthonormal basis (e1, e2) perpendicular to arm axis
+  const fx = 0 - (0 * ax + 0 * ay + 1 * az) * ax;
+  const fy = 0 - (0 * ax + 0 * ay + 1 * az) * ay;
+  const fz = 1 - (0 * ax + 0 * ay + 1 * az) * az;
+  const fLen = Math.hypot(fx, fy, fz) || 1;
+  const e1x = fx / fLen;
+  const e1y = fy / fLen;
+  const e1z = fz / fLen;
+  const e2x = ay * e1z - az * e1y;
+  const e2y = az * e1x - ax * e1z;
+  const e2z = ax * e1y - ay * e1x;
+
+  // Build smooth longitudinal profile: top hemisphere (5 steps) + tapered shaft + bottom hemisphere (5 steps)
+  const capSteps = 5;
+  const b = (arm.startRadius - arm.endRadius) / L;
+  const a = Math.sqrt(Math.max(1e-6, 1 - b * b));
+  const phiTangent = Math.asin(Math.max(-0.9, Math.min(0.9, b)));
+
+  const profile: Array<{ s: number; r: number }> = [];
+  for (let i = 0; i < capSteps; i += 1) {
+    const t = i / capSteps;
+    const ang = -Math.PI * 0.5 + t * (Math.PI * 0.5 + phiTangent);
+    profile.push({ s: Math.sin(ang) * arm.startRadius, r: Math.max(0.0005, Math.cos(ang) * arm.startRadius) });
+  }
+  for (let i = 0; i <= bodySteps; i += 1) {
+    const t = i / bodySteps;
+    const s0 = arm.startRadius * b;
+    const r0 = arm.startRadius * a;
+    const s1 = L + arm.endRadius * b;
+    const r1 = arm.endRadius * a;
+    profile.push({ s: s0 + (s1 - s0) * t, r: r0 + (r1 - r0) * t });
+  }
+  for (let i = 1; i <= capSteps; i += 1) {
+    const t = i / capSteps;
+    const ang = phiTangent + t * (Math.PI * 0.5 - phiTangent);
+    profile.push({
+      s: L + Math.sin(ang) * arm.endRadius,
+      r: Math.max(0.0005, Math.cos(ang) * arm.endRadius),
+    });
+  }
+
+  const baseVertex = positions.length / 3;
+  const stride = radialSteps + 1;
+  for (let pi = 0; pi < profile.length; pi += 1) {
+    const { s, r } = profile[pi];
+    const vCoord = pi / Math.max(1, profile.length - 1);
+    const cx = arm.start.x + ax * s;
+    const cy = arm.start.y + ay * s;
+    const cz = arm.start.z + az * s;
+    for (let ri = 0; ri <= radialSteps; ri += 1) {
+      const u = ri / radialSteps;
+      const th = u * Math.PI * 2;
+      const ct = Math.cos(th);
+      const st = Math.sin(th);
+      positions.push(
+        cx + (e1x * ct + e2x * st) * r,
+        cy + (e1y * ct + e2y * st) * r,
+        cz + (e1z * ct + e2z * st) * r,
+      );
+      uvs.push(u, vCoord);
+    }
+  }
+
+  for (let pi = 0; pi < profile.length - 1; pi += 1) {
+    for (let ri = 0; ri < radialSteps; ri += 1) {
+      const i0 = baseVertex + pi * stride + ri;
+      const i1 = i0 + 1;
+      const i2 = baseVertex + (pi + 1) * stride + ri;
+      const i3 = i2 + 1;
+      indices.push(i0, i2, i3, i0, i3, i1);
+    }
+  }
 }
 
 function computeVertexNormals(positions: number[], indices: number[]): number[] {

@@ -154,6 +154,48 @@ export function exportLayeredSvg(
           attributes: attrs,
         });
       }
+    } else if (hw.kind === 'd_ring') {
+      // Authentic leathercraft D-ring hardware drafting symbol: flat straight bar + semicircular arch + leather tab loop
+      const halfW = hw.diameterMm * 0.5;
+      const ca = Math.cos(hw.angleRad);
+      const sa = Math.sin(hw.angleRad);
+      const px = -sa;
+      const py = ca;
+      const xform = (lx: number, ly: number): Point2D => ({
+        x: hw.point.x + ca * lx + px * ly,
+        y: hw.point.y + sa * lx + py * ly,
+      });
+      const archPts: Point2D[] = [];
+      for (let i = 0; i <= 14; i += 1) {
+        const ang = (i / 14) * Math.PI;
+        archPts.push(xform(Math.cos(ang) * halfW, Math.sin(ang) * halfW * 0.85));
+      }
+      hardwareElements.push(
+        {
+          id: `hw-dring-arch-${hw.name}`,
+          kind: 'polygon',
+          points: archPts,
+          attributes: attrs,
+        },
+        {
+          id: `hw-dring-tab-${hw.name}`,
+          kind: 'polygon',
+          points: [
+            xform(-halfW * 0.82, -halfW * 0.85),
+            xform(halfW * 0.82, -halfW * 0.85),
+            xform(halfW * 0.82, 0),
+            xform(-halfW * 0.82, 0),
+          ],
+          attributes: attrs,
+        },
+        {
+          id: `hw-dring-rivet-${hw.name}`,
+          kind: 'circle',
+          center: xform(0, -halfW * 0.45),
+          radius: Math.max(1.5, halfW * 0.2),
+          attributes: attrs,
+        },
+      );
     } else if (hw.kind === 'tack_button') {
       // Standard apparel pattern drafting symbol for a tack/shank button: outer cap circle, inner rim, post hole & center X
       const outerR = hw.diameterMm * 0.5;
@@ -520,6 +562,32 @@ export function exportLayeredDxf(
         ],
         'HARDWARE',
         false,
+      );
+    } else if (hw.kind === 'd_ring') {
+      const halfW = hw.diameterMm * 0.5;
+      const ca = Math.cos(hw.angleRad);
+      const sa = Math.sin(hw.angleRad);
+      const px = -sa;
+      const py = ca;
+      const xform = (lx: number, ly: number): Point2D => ({
+        x: hw.point.x + ca * lx + px * ly,
+        y: hw.point.y + sa * lx + py * ly,
+      });
+      const archPts: Point2D[] = [];
+      for (let i = 0; i <= 12; i += 1) {
+        const ang = (i / 12) * Math.PI;
+        archPts.push(xform(Math.cos(ang) * halfW, Math.sin(ang) * halfW * 0.85));
+      }
+      output += polyline(archPts, 'HARDWARE', true);
+      output += polyline(
+        [
+          xform(-halfW * 0.82, -halfW * 0.85),
+          xform(halfW * 0.82, -halfW * 0.85),
+          xform(halfW * 0.82, 0),
+          xform(-halfW * 0.82, 0),
+        ],
+        'HARDWARE',
+        true,
       );
     } else {
       const outerR = hw.diameterMm * 0.5;

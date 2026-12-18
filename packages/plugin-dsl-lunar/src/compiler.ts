@@ -238,6 +238,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     const bodyPlacement = compileBodyPlacement(props, block.name);
     const reinforcement = compilePanelReinforcement(props, block.name);
     const edgeFinish = compilePanelEdgeFinish(props, block.name);
+    const gussetFold = compilePanelGussetFold(props, block.name);
     const panel: CompiledPanel = {
       name: block.name,
       shape: shapeName,
@@ -262,6 +263,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
       ...(bodyPlacement ? { bodyPlacement } : {}),
       ...(reinforcement ? { reinforcement } : {}),
       ...(edgeFinish ? { edgeFinish } : {}),
+      ...(gussetFold ? { gussetFold } : {}),
       ...(shapeResult.metadata ? { metadata: shapeResult.metadata } : {}),
     };
     panels[panel.name] = panel;
@@ -331,7 +333,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
 
     const kind = oneOf(
       String(props.kind ?? 'rivet'),
-      ['rivet', 'tack_button', 'buttonhole', 'stud', 'snap', 'grommet', 'bartack'] as const,
+      ['rivet', 'tack_button', 'buttonhole', 'stud', 'snap', 'grommet', 'bartack', 'd_ring'] as const,
       `${block.name}.kind`,
     ) as HardwareKind;
 
@@ -340,23 +342,25 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
       (mat?.profileRef ?? '').startsWith('leather.') || (mat?.thickness ?? 0) >= 1.1;
 
     const defaultDia =
-      kind === 'tack_button'
-        ? 17
-        : kind === 'buttonhole'
-          ? 4.2
-          : kind === 'bartack'
-            ? 2.6
-            : kind === 'grommet'
-              ? 12
-              : kind === 'snap'
+      kind === 'd_ring'
+        ? 20
+        : kind === 'tack_button'
+          ? 17
+          : kind === 'buttonhole'
+            ? 4.2
+            : kind === 'bartack'
+              ? 2.6
+              : kind === 'grommet'
                 ? 12
-                : 9;
+                : kind === 'snap'
+                  ? 12
+                  : 9;
     const diameterMm =
       props.diameter !== undefined
         ? positiveLengthMm(props.diameter, `${block.name}.diameter`)
         : defaultDia;
     const defaultHoleDia =
-      kind === 'bartack' || kind === 'buttonhole'
+      kind === 'bartack' || kind === 'buttonhole' || kind === 'd_ring'
         ? 0
         : kind === 'grommet'
           ? diameterMm * 0.55
@@ -389,7 +393,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     const bothFaces =
       props.both_faces !== undefined
         ? booleanValue(props.both_faces, `${block.name}.both_faces`)
-        : isThickLeather && kind !== 'bartack' && kind !== 'buttonhole';
+        : isThickLeather && kind !== 'bartack' && kind !== 'buttonhole' && kind !== 'd_ring';
 
     let point: { x: number; y: number };
     let angleRad =
@@ -1161,6 +1165,24 @@ function compilePanelEdgeFinish(
   };
 }
 
+function compilePanelGussetFold(
+  props: Record<string, ResolvedPropertyValue>,
+  panelName: string,
+): CompiledPanel['gussetFold'] | undefined {
+  if (props.gusset_fold === undefined) return undefined;
+  const kind = oneOf(
+    String(props.gusset_fold).toLowerCase(),
+    ['none', 'accordion'] as const,
+    `${panelName}.gusset_fold`,
+  );
+  if (kind === 'none') return undefined;
+  const pleatDepthMm =
+    props.pleat_depth !== undefined
+      ? positiveLengthMm(props.pleat_depth, `${panelName}.pleat_depth`)
+      : 16;
+  return { kind, pleatDepthMm: Number(pleatDepthMm.toFixed(2)) };
+}
+
 function compileBodyPlacement(
   props: Record<string, ResolvedPropertyValue>,
   panelName: string,
@@ -1177,6 +1199,10 @@ function compileBodyPlacement(
       : undefined;
   const sideRaw = props.body_side !== undefined ? String(props.body_side) : 'center';
   const side = oneOf(sideRaw, ['center', 'left', 'right'] as const, `${panelName}.body_side`);
+  const layerOrder =
+    props.layer_order !== undefined
+      ? Math.max(0, Math.round(scalarValue(props.layer_order, `${panelName}.layer_order`)))
+      : 0;
   return {
     ...(props.mannequin !== undefined ? { mannequin: String(props.mannequin) } : {}),
     zone,
@@ -1186,6 +1212,7 @@ function compileBodyPlacement(
     offsetMm,
     ...(wrapAngleDeg !== undefined ? { wrapAngleDeg } : {}),
     side,
+    ...(layerOrder > 0 ? { layerOrder } : {}),
   };
 }
 

@@ -1,5 +1,6 @@
 import type { CompiledSupportForm, SupportFormCollider } from '@lunarstitch/core';
 import {
+  evaluateTaperedCapsuleDistance,
   sampleMannequinRingPoint,
   type CompiledMannequin,
   type MannequinColliderSlice,
@@ -89,16 +90,21 @@ function horizontalMannequinDistance(
 
 function rawMannequinSdfDistance(mannequin: CompiledMannequin, x: number, y: number, z: number): number {
   const slices = mannequin.colliderProxy.slices;
-  const minY = mannequin.colliderProxy.bounds.min.y;
-  const maxY = mannequin.colliderProxy.bounds.max.y;
+  const minY = slices.length > 0 ? slices[0].y : mannequin.colliderProxy.bounds.min.y;
+  const maxY = slices.length > 0 ? slices[slices.length - 1].y : mannequin.colliderProxy.bounds.max.y;
   const clampedY = Math.max(minY, Math.min(maxY, y));
   const dHoriz = horizontalMannequinDistance(slices, x, clampedY, z);
   const dVert = y < minY ? minY - y : y > maxY ? y - maxY : Math.max(minY - y, y - maxY);
 
-  if (dHoriz > 0 && dVert > 0) {
-    return Math.hypot(dHoriz, dVert);
+  let dist = dHoriz > 0 && dVert > 0 ? Math.hypot(dHoriz, dVert) : Math.max(dHoriz, dVert);
+  const arms = mannequin.colliderProxy.arms;
+  if (arms && arms.length > 0) {
+    for (const arm of arms) {
+      const armRes = evaluateTaperedCapsuleDistance(arm, x, y, z);
+      if (armRes.distanceM < dist) dist = armRes.distanceM;
+    }
   }
-  return Math.max(dHoriz, dVert);
+  return dist;
 }
 
 /**

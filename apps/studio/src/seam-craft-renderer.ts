@@ -54,7 +54,18 @@ export interface BoundHardwareInstance {
   normalOffsetM: number;
   bothFaces: boolean;
   colorHex: number;
-  kind: 'rivet' | 'stud' | 'tack_button' | 'grommet';
+  kind: 'rivet' | 'stud' | 'tack_button' | 'grommet' | 'd_ring';
+}
+
+export interface BoundZipperTrack {
+  seamName: string;
+  panelA: string;
+  panelB: string;
+  pairsA: BoundSurfacePoint[];
+  pairsB: BoundSurfacePoint[];
+  gaugeM: number;
+  sliderFraction: number;
+  colorHex: number;
 }
 
 export interface PanelSeamCreaseProfile {
@@ -127,6 +138,8 @@ export interface CompiledCraftVisuals {
   hardware: BoundHardwareInstance[];
   tackButtons: BoundHardwareInstance[];
   grommets: BoundHardwareInstance[];
+  dRings: BoundHardwareInstance[];
+  zipperTracks: BoundZipperTrack[];
   closures: BoundClosureVisual[];
   /** Total GPU instances needed for stitches (counting bothFaces as 2). */
   totalStitchInstances: number;
@@ -134,6 +147,9 @@ export interface CompiledCraftVisuals {
   totalHardwareInstances: number;
   totalTackButtonInstances: number;
   totalGrommetInstances: number;
+  totalDRingInstances: number;
+  totalZipperToothInstances: number;
+  totalZipperSliderInstances: number;
   creasesByPanel: Map<string, PanelSeamCreaseProfile>;
   leatherRims: LeatherEdgeRimSpec[];
   seamBridges: SeamBridgeSpec[];
@@ -425,6 +441,18 @@ function buildPanelCreaseProfile(
     const edgeCrease = offsetPolylineInward(closedOutline, localOutline, 2.3);
     allLines.push({ pts: edgeCrease, kind: 1, influenceMm: 3.4, aoStrength: 0.16 });
   }
+  if (panel.gussetFold?.kind === 'accordion') {
+    const cx = panel.width * 0.5;
+    allLines.push({
+      pts: [
+        { x: cx, y: 2 },
+        { x: cx, y: Math.max(4, panel.height - 2) },
+      ],
+      kind: 1,
+      influenceMm: 9.0,
+      aoStrength: 0.22,
+    });
+  }
 
   // L3 Apparel Pressed Hem / Opening Turn-Up Fold Line (inset 11mm along unstitched edges)
   if (!isLeather && openBoundaryChainsMm.length > 0) {
@@ -600,6 +628,8 @@ export function compileCraftVisuals(
   const hardware: BoundHardwareInstance[] = [];
   const tackButtons: BoundHardwareInstance[] = [];
   const grommets: BoundHardwareInstance[] = [];
+  const dRings: BoundHardwareInstance[] = [];
+  const zipperTracks: BoundZipperTrack[] = [];
   const closures: BoundClosureVisual[] = [];
   const creasesByPanel = new Map<string, PanelSeamCreaseProfile>();
   const leatherRims: LeatherEdgeRimSpec[] = [];
@@ -612,12 +642,17 @@ export function compileCraftVisuals(
       hardware,
       tackButtons,
       grommets,
+      dRings,
+      zipperTracks,
       closures,
       totalStitchInstances: 0,
       totalPunchInstances: 0,
       totalHardwareInstances: 0,
       totalTackButtonInstances: 0,
       totalGrommetInstances: 0,
+      totalDRingInstances: 0,
+      totalZipperToothInstances: 0,
+      totalZipperSliderInstances: 0,
       creasesByPanel,
       leatherRims,
       seamBridges,
@@ -671,12 +706,15 @@ export function compileCraftVisuals(
       );
       const halfThickM = ((mat?.thickness ?? (isLeather ? 1.8 : 0.45)) * 0.001) * 0.5;
 
-      // Determine stitch row offsets inward from the path (leather paths are already inset; apparel seams get crisp topstitch rows)
-      const rowOffsetsMm: number[] = isLeather
-        ? [0]
-        : isDenim || seam.type === 'french' || seam.type === 'flat_felled'
-          ? [2.4, 6.2] // Classic twin-needle topstitching!
-          : [1.8];
+      // Determine stitch row offsets inward from the path (leather paths are already inset; zipper tape stitches sit 3.2mm inward)
+      const rowOffsetsMm: number[] =
+        seam.type === 'zipper'
+          ? [3.2]
+          : isLeather
+            ? [0]
+            : isDenim || seam.type === 'french' || seam.type === 'flat_felled'
+              ? [2.4, 6.2] // Classic twin-needle topstitching!
+              : [1.8];
 
       // Visual thread radius in meters (slightly boosted for legibility at 1.2m studio camera distance)
       const radiusM = isLeather
@@ -731,7 +769,7 @@ export function compileCraftVisuals(
         }
 
         // Leather French pricking-iron punch holes at each stitch puncture
-        if (isLeather) {
+        if (isLeather && seam.type !== 'zipper') {
           for (let k = 0; k < boundPts.length; k += 1) {
             const p = boundPts[k];
             const tanPt = boundPts[k + 1] ?? boundPts[k - 1];
@@ -751,6 +789,67 @@ export function compileCraftVisuals(
 
     processPath(pathA);
     processPath(pathB);
+
+    // Compile first-class 3D metal zipper teeth + fabric zipper tape bridge + slider for `seam.type === 'zipper'`
+    if (seam.type === 'zipper' && pathA && pathB && pathA.points.length >= 2 && pathB.points.length >= 2) {
+      const pmA = meshByPanel.get(pathA.panel);
+      const pmB = meshByPanel.get(pathB.panel);
+      const panA = ir.panels[pathA.panel];
+      const panB = ir.panels[pathB.panel];
+      if (pmA && pmB && panA && panB) {
+        const plan = seam.plan as Record<string, number | string | undefined>;
+        const gaugeMm = Number(plan.gaugeMm ?? 5);
+        const teethPitchMm = Math.max(2.6, Number(plan.teethPitchMm ?? 3.1));
+        const sliderFraction = Number(plan.sliderFraction ?? 0.72);
+        const finishHexStr = String(plan.finishHex ?? '#C59A4B');
+        const finishHex = Number.parseInt(finishHexStr.replace('#', ''), 16) || 0xc59a4b;
+
+        const localA = toPanelLocalPoints(pathA.points, panA);
+        const localB = toPanelLocalPoints(pathB.points, panB);
+        const lenMm = Math.hypot(
+          localA[localA.length - 1].x - localA[0].x,
+          localA[localA.length - 1].y - localA[0].y,
+        );
+        const toothCount = Math.max(8, Math.min(120, Math.round(lenMm / teethPitchMm)));
+        const resA = resamplePolylineExactCount(localA, toothCount);
+        const resB = resamplePolylineExactCount(localB, toothCount);
+        const boundA = resA.map((pt) => bindPoint2DToMesh(pmA, pt.x, pt.y));
+        const boundB = resB.map((pt) => bindPoint2DToMesh(pmB, pt.x, pt.y));
+        if (boundA.every(Boolean) && boundB.every(Boolean)) {
+          const validA = boundA as BoundSurfacePoint[];
+          let validB = boundB as BoundSurfacePoint[];
+          const dSame = dist3dBound(validA[0], pmA.positions, validB[0], pmB.positions);
+          const dFlip = dist3dBound(
+            validA[0],
+            pmA.positions,
+            validB[validB.length - 1],
+            pmB.positions,
+          );
+          if (dFlip < dSame) validB = [...validB].reverse();
+
+          zipperTracks.push({
+            seamName: seam.name,
+            panelA: pathA.panel,
+            panelB: pathB.panel,
+            pairsA: validA,
+            pairsB: validB,
+            gaugeM: gaugeMm * 0.001,
+            sliderFraction,
+            colorHex: finishHex,
+          });
+          // Recessed dark woven zipper tape backing right underneath the interlocking brass teeth
+          seamBridges.push({
+            seamName: seam.name,
+            panelA: pathA.panel,
+            panelB: pathB.panel,
+            pairsA: validA,
+            pairsB: validB,
+            colorHex: 0x241914,
+            isLeather: true,
+          });
+        }
+      }
+    }
 
     // Compile watertight Seam Valley Bridge Strip for stitched apparel seams
     if (!isLeatherSeam && pathA && pathB && pathA.points.length >= 2 && pathB.points.length >= 2) {
@@ -903,24 +1002,34 @@ export function compileCraftVisuals(
           tangentPt: rTan,
           radiusM,
           heightM:
-            hw.kind === 'tack_button'
-              ? Math.max(0.0034, radiusM * 0.45)
-              : hw.kind === 'grommet'
-                ? Math.max(0.0016, radiusM * 0.28)
-                : Math.max(0.0018, radiusM * 0.58),
-          normalOffsetM: isLeather ? halfThickM + 0.00022 : 0.00055,
+            hw.kind === 'd_ring'
+              ? Math.max(0.0044, radiusM * 0.42)
+              : hw.kind === 'tack_button'
+                ? Math.max(0.0034, radiusM * 0.45)
+                : hw.kind === 'grommet'
+                  ? Math.max(0.0016, radiusM * 0.28)
+                  : Math.max(0.0018, radiusM * 0.58),
+          normalOffsetM:
+            hw.kind === 'd_ring'
+              ? halfThickM + 0.0036
+              : isLeather
+                ? halfThickM + 0.00022
+                : 0.00055,
           bothFaces: hw.bothFaces,
           colorHex: colorNum,
           kind:
-            hw.kind === 'tack_button'
-              ? 'tack_button'
-              : hw.kind === 'grommet'
-                ? 'grommet'
-                : hw.kind === 'stud'
-                  ? 'stud'
-                  : 'rivet',
+            hw.kind === 'd_ring'
+              ? 'd_ring'
+              : hw.kind === 'tack_button'
+                ? 'tack_button'
+                : hw.kind === 'grommet'
+                  ? 'grommet'
+                  : hw.kind === 'stud'
+                    ? 'stud'
+                    : 'rivet',
         };
-        if (hw.kind === 'tack_button') tackButtons.push(inst);
+        if (hw.kind === 'd_ring') dRings.push(inst);
+        else if (hw.kind === 'tack_button') tackButtons.push(inst);
         else if (hw.kind === 'grommet') grommets.push(inst);
         else hardware.push(inst);
       }
@@ -1145,6 +1254,11 @@ export function compileCraftVisuals(
   for (const tb of tackButtons) totalTackButtonInstances += tb.bothFaces ? 2 : 1;
   let totalGrommetInstances = 0;
   for (const gr of grommets) totalGrommetInstances += gr.bothFaces ? 2 : 1;
+  let totalDRingInstances = 0;
+  for (const dr of dRings) totalDRingInstances += dr.bothFaces ? 2 : 1;
+  let totalZipperToothInstances = 0;
+  for (const zt of zipperTracks) totalZipperToothInstances += zt.pairsA.length;
+  const totalZipperSliderInstances = zipperTracks.length;
 
   return {
     stitches,
@@ -1152,12 +1266,17 @@ export function compileCraftVisuals(
     hardware,
     tackButtons,
     grommets,
+    dRings,
+    zipperTracks,
     closures,
     totalStitchInstances,
     totalPunchInstances,
     totalHardwareInstances,
     totalTackButtonInstances,
     totalGrommetInstances,
+    totalDRingInstances,
+    totalZipperToothInstances,
+    totalZipperSliderInstances,
     creasesByPanel,
     leatherRims,
     seamBridges,
@@ -1287,7 +1406,7 @@ export function updateSeamBridgeGeometry(
   const pmB = panelMeshesByName.get(spec.panelB);
   const normA = normalsByPanel.get(spec.panelA);
   const normB = normalsByPanel.get(spec.panelB);
-  if (!pmA || !pmB || !normA || !normB || stitchProgress < 0.88) {
+  if (!pmA || !pmB || !normA || !normB || (!spec.isLeather && stitchProgress < 0.88)) {
     outP.fill(0);
     posAttr.needsUpdate = true;
     return;
@@ -1316,7 +1435,8 @@ export function updateSeamBridgeGeometry(
     evalBoundPoint(spec.pairsB[s + 1], pmB.positions, normB, _b1, _nb1);
 
     const base = s * 12;
-    if (_a0.distanceTo(_b0) > 0.006 || _a1.distanceTo(_b1) > 0.006) {
+    const maxBridgeGap = spec.isLeather ? 0.015 : 0.006;
+    if (_a0.distanceTo(_b0) > maxBridgeGap || _a1.distanceTo(_b1) > maxBridgeGap) {
       for (let k = 0; k < 12; k += 1) outP[base + k] = 0;
       continue;
     }
@@ -2290,8 +2410,13 @@ export function updateCraftInstancedMeshes(
 
       evalBoundPoint(hw.point, pm.positions, norms, _p0, _n0);
       evalBoundPoint(hw.tangentPt, pm.positions, norms, _p1, _n1);
-      if (!hw.bothFaces && mannequinCenterZ !== null) {
-        if (_n0.x * _p0.x + _n0.z * (_p0.z - mannequinCenterZ) < 0) _n0.negate();
+      if (!hw.bothFaces) {
+        if (mannequinCenterZ !== null) {
+          if (_n0.x * _p0.x + _n0.z * (_p0.z - mannequinCenterZ) < 0) _n0.negate();
+        } else if (hw.kind === 'd_ring') {
+          // Orient exterior bag gusset D-rings strictly outward away from bag center (0, y, 0)
+          if (_n0.x * _p0.x + _n0.z * _p0.z < 0) _n0.negate();
+        }
       }
       _dir.copy(_p1).sub(_p0);
       if (_dir.lengthSq() < 1e-10) _dir.set(1, 0, 0);
@@ -2340,4 +2465,281 @@ export function updateCraftInstancedMeshes(
   updateHardwarePool(craft.hardware, hardwareInstMesh, craft.totalHardwareInstances);
   updateHardwarePool(craft.tackButtons, tackButtonInstMesh, craft.totalTackButtonInstances);
   updateHardwarePool(craft.grommets, grommetInstMesh, craft.totalGrommetInstances);
+}
+
+/**
+ * L4 Authentic Cast-Brass Leathercraft D-Ring Geometry (normalized to radius=1 in X/Z, height=1 in +Y).
+ * Flat bottom mounting crossbar at z = 0, curved semicircular brass arch rising into +Z (toward strap!).
+ */
+export function createDRingGeometry(): THREE.BufferGeometry {
+  const outer = new THREE.Shape();
+  outer.moveTo(-1.0, -0.15);
+  outer.lineTo(1.0, -0.15);
+  outer.absarc(0, 0.05, 1.0, 0, Math.PI, false);
+  outer.closePath();
+
+  const inner = new THREE.Path();
+  inner.moveTo(-0.68, 0.14);
+  inner.lineTo(0.68, 0.14);
+  inner.absarc(0, 0.14, 0.68, 0, Math.PI, false);
+  inner.closePath();
+  outer.holes.push(inner);
+
+  const geo = new THREE.ExtrudeGeometry(outer, {
+    depth: 0.68,
+    bevelEnabled: true,
+    bevelThickness: 0.14,
+    bevelSize: 0.09,
+    bevelSegments: 3,
+    curveSegments: 16,
+  });
+  // Extrude is in XY with depth along +Z -> rotate +90deg around X so D-arch points into +Z and thickness is +Y!
+  geo.rotateX(Math.PI / 2);
+  geo.translate(0, 0.82, 0);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * L4 Authentic #5 Metal Zipper Tooth Block (YKK Excella beveled rectangular brass element).
+ */
+export function createZipperToothGeometry(): THREE.BufferGeometry {
+  const s = new THREE.Shape();
+  const rx = 0.5;
+  const ry = 0.5;
+  const r = 0.16;
+  s.moveTo(-rx + r, -ry);
+  s.lineTo(rx - r, -ry);
+  s.quadraticCurveTo(rx, -ry, rx, -ry + r);
+  s.lineTo(rx, ry - r);
+  s.quadraticCurveTo(rx, ry, rx - r, ry);
+  s.lineTo(-rx + r, ry);
+  s.quadraticCurveTo(-rx, ry, -rx, ry - r);
+  s.lineTo(-rx, -ry + r);
+  s.quadraticCurveTo(-rx, -ry, -rx + r, -ry);
+
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.72,
+    bevelEnabled: true,
+    bevelThickness: 0.14,
+    bevelSize: 0.1,
+    bevelSegments: 2,
+    curveSegments: 6,
+  });
+  geo.rotateX(-Math.PI / 2);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * L4 Authentic Cast-Metal Zipper Slider Body + Raised Pull-Tab (normalized unit size).
+ */
+export function createZipperSliderGeometry(): THREE.BufferGeometry {
+  const s = new THREE.Shape();
+  // Tapered slider crown + extended rounded pull-tab along +Z
+  s.moveTo(-0.55, -0.72);
+  s.lineTo(0.55, -0.72);
+  s.lineTo(0.46, 0.45);
+  s.lineTo(0.32, 0.55);
+  s.lineTo(0.36, 1.85);
+  s.quadraticCurveTo(0.36, 2.25, 0, 2.25);
+  s.quadraticCurveTo(-0.36, 2.25, -0.36, 1.85);
+  s.lineTo(-0.32, 0.55);
+  s.lineTo(-0.46, 0.45);
+  s.closePath();
+
+  const pullHole = new THREE.Path();
+  pullHole.absarc(0, 1.72, 0.15, 0, Math.PI * 2, true);
+  s.holes.push(pullHole);
+
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.44,
+    bevelEnabled: true,
+    bevelThickness: 0.1,
+    bevelSize: 0.06,
+    bevelSegments: 2,
+    curveSegments: 10,
+  });
+  geo.rotateX(Math.PI / 2);
+  geo.translate(0, 0.54, 0);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Updates 3D D-ring hardware anchors, interlocking metallic zipper teeth, and zipper slider pullers at 60fps.
+ */
+export function updateDRingAndZipperMeshes(
+  craft: CompiledCraftVisuals,
+  dRingInstMesh: THREE.InstancedMesh | null,
+  zipperToothInstMesh: THREE.InstancedMesh | null,
+  zipperSliderInstMesh: THREE.InstancedMesh | null,
+  panelMeshesByName: Map<string, PanelMesh3D>,
+  normalsByPanel: Map<string, Float32Array>,
+  writeColors = false,
+): void {
+  const _n0 = new THREE.Vector3();
+  const _n1 = new THREE.Vector3();
+  const _a = new THREE.Vector3();
+  const _b = new THREE.Vector3();
+  const _span = new THREE.Vector3();
+
+  // 1. D-Ring force anchors on side gussets
+  if (dRingInstMesh && craft.totalDRingInstances > 0) {
+    let idx = 0;
+    for (const hw of craft.dRings) {
+      const pm = panelMeshesByName.get(hw.panelName);
+      const norms = normalsByPanel.get(hw.panelName);
+      if (!pm || !norms) continue;
+      evalBoundPoint(hw.point, pm.positions, norms, _p0, _n0);
+      evalBoundPoint(hw.tangentPt, pm.positions, norms, _p1, _n1);
+      if (_n0.x * _p0.x + _n0.z * _p0.z < 0) _n0.negate();
+      _dir.copy(_p1).sub(_p0);
+      if (_dir.lengthSq() < 1e-10) _dir.set(0, 1, 0);
+      else _dir.normalize();
+      _dir.addScaledVector(_n0, -_dir.dot(_n0)).normalize();
+      _side.crossVectors(_n0, _dir).normalize();
+
+      _basis.set(
+        _side.x, _n0.x, _dir.x, 0,
+        _side.y, _n0.y, _dir.y, 0,
+        _side.z, _n0.z, _dir.z, 0,
+        0, 0, 0, 1,
+      );
+      _quat.setFromRotationMatrix(_basis);
+      _scale.set(hw.radiusM, hw.heightM, hw.radiusM);
+      _mat.compose(
+        _mid.set(
+          _p0.x + _n0.x * hw.normalOffsetM,
+          _p0.y + _n0.y * hw.normalOffsetM,
+          _p0.z + _n0.z * hw.normalOffsetM,
+        ),
+        _quat,
+        _scale,
+      );
+      dRingInstMesh.setMatrixAt(idx, _mat);
+      if (writeColors) {
+        _color.setHex(hw.colorHex);
+        dRingInstMesh.setColorAt(idx, _color);
+      }
+      idx += 1;
+    }
+    dRingInstMesh.instanceMatrix.needsUpdate = true;
+    if (writeColors && dRingInstMesh.instanceColor) dRingInstMesh.instanceColor.needsUpdate = true;
+  }
+
+  // 2. Interlocking metal zipper teeth & sculpted zipper slider pullers
+  if (
+    (zipperToothInstMesh && craft.totalZipperToothInstances > 0) ||
+    (zipperSliderInstMesh && craft.totalZipperSliderInstances > 0)
+  ) {
+    let tIdx = 0;
+    let sIdx = 0;
+    for (const track of craft.zipperTracks) {
+      const pmA = panelMeshesByName.get(track.panelA);
+      const pmB = panelMeshesByName.get(track.panelB);
+      const normA = normalsByPanel.get(track.panelA);
+      const normB = normalsByPanel.get(track.panelB);
+      if (!pmA || !pmB || !normA || !normB) continue;
+
+      const count = track.pairsA.length;
+      const sliderK = Math.max(1, Math.min(count - 2, Math.round((count - 1) * track.sliderFraction)));
+      for (let k = 0; k < count; k += 1) {
+        evalBoundPoint(track.pairsA[k], pmA.positions, normA, _a, _n0);
+        evalBoundPoint(track.pairsB[k], pmB.positions, normB, _b, _n1);
+        const kNext = Math.min(count - 1, k + 1);
+        const kPrev = Math.max(0, k - 1);
+        evalBoundPoint(track.pairsA[kPrev], pmA.positions, normA, _p0, _n1);
+        evalBoundPoint(track.pairsA[kNext], pmA.positions, normA, _p1, _n1);
+
+        _dir.copy(_p1).sub(_p0);
+        if (_dir.lengthSq() < 1e-10) _dir.set(1, 0, 0);
+        else _dir.normalize();
+
+        _span.copy(_b).sub(_a);
+        const gapM = _span.length();
+        // Orient zipper normal upward (+Y for top zipper deck)
+        _n0.add(_n1);
+        if (_n0.y < 0) _n0.negate();
+        if (_n0.lengthSq() < 1e-8) _n0.set(0, 1, 0);
+        else _n0.normalize();
+        _dir.addScaledVector(_n0, -_dir.dot(_n0)).normalize();
+        _side.crossVectors(_n0, _dir).normalize();
+
+        _mid.copy(_a).add(_b).multiplyScalar(0.5);
+        // Alternating left/right stagger creates authentic interlocking metal teeth look
+        const stagger = ((k & 1) === 0 ? 1 : -1) * Math.min(0.0012, gapM * 0.16);
+        const toothW = Math.max(track.gaugeM * 0.72, Math.min(track.gaugeM * 1.18, gapM * 0.88));
+        const toothL = Math.max(0.0016, track.gaugeM * 0.38);
+        const toothH = Math.max(0.0018, track.gaugeM * 0.42);
+
+        if (zipperToothInstMesh) {
+          _basis.set(
+            _side.x, _n0.x, _dir.x, 0,
+            _side.y, _n0.y, _dir.y, 0,
+            _side.z, _n0.z, _dir.z, 0,
+            0, 0, 0, 1,
+          );
+          _quat.setFromRotationMatrix(_basis);
+          _scale.set(toothW, toothH, toothL);
+          _mat.compose(
+            _p0.set(
+              _mid.x + _side.x * stagger + _n0.x * 0.0005,
+              _mid.y + _side.y * stagger + _n0.y * 0.0005,
+              _mid.z + _side.z * stagger + _n0.z * 0.0005,
+            ),
+            _quat,
+            _scale,
+          );
+          zipperToothInstMesh.setMatrixAt(tIdx, _mat);
+          if (writeColors) {
+            _color.setHex(track.colorHex);
+            zipperToothInstMesh.setColorAt(tIdx, _color);
+          }
+          tIdx += 1;
+        }
+
+        if (zipperSliderInstMesh && k === sliderK) {
+          _basis.set(
+            _side.x, _n0.x, _dir.x, 0,
+            _side.y, _n0.y, _dir.y, 0,
+            _side.z, _n0.z, _dir.z, 0,
+            0, 0, 0, 1,
+          );
+          _quat.setFromRotationMatrix(_basis);
+          const sW = track.gaugeM * 2.05;
+          const sH = track.gaugeM * 1.05;
+          const sL = track.gaugeM * 2.2;
+          _scale.set(sW, sH, sL);
+          _mat.compose(
+            _p0.set(
+              _mid.x + _n0.x * 0.0012,
+              _mid.y + _n0.y * 0.0012,
+              _mid.z + _n0.z * 0.0012,
+            ),
+            _quat,
+            _scale,
+          );
+          zipperSliderInstMesh.setMatrixAt(sIdx, _mat);
+          if (writeColors) {
+            _color.setHex(track.colorHex);
+            zipperSliderInstMesh.setColorAt(sIdx, _color);
+          }
+          sIdx += 1;
+        }
+      }
+    }
+    if (zipperToothInstMesh) {
+      zipperToothInstMesh.instanceMatrix.needsUpdate = true;
+      if (writeColors && zipperToothInstMesh.instanceColor) {
+        zipperToothInstMesh.instanceColor.needsUpdate = true;
+      }
+    }
+    if (zipperSliderInstMesh) {
+      zipperSliderInstMesh.instanceMatrix.needsUpdate = true;
+      if (writeColors && zipperSliderInstMesh.instanceColor) {
+        zipperSliderInstMesh.instanceColor.needsUpdate = true;
+      }
+    }
+  }
 }

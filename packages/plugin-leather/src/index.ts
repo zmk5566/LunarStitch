@@ -3,9 +3,13 @@ import {
   expectDimension,
   holePolygon,
   lengthMm,
+  pointAtDistance,
+  polylineMetrics,
   positiveLengthMm,
   scalarValue,
+  type ExportLayerContribution,
   type ExportLayerElement,
+  type Point2D,
   type ResolvedPropertyValue,
 } from '@lunarstitch/core';
 import {
@@ -144,12 +148,97 @@ export function apply(ctx: Context): void {
     ctx,
   );
 
-  // 4. Contribute `PUNCH` fabrication layer + `holes.json` bundle file
+  // 3b. Register first-class metal/coil `zipper` seam planner (e.g. #5 YKK Excella recessed top zipper strip)
+  ctx.lunar.registerSeamPlanner(
+    'zipper',
+    ({ seamName, properties, pathA, pathB, materialA, materialB, threads }) => {
+      const lenA = polylineMetrics(pathA.points).length;
+      const lenB = polylineMetrics(pathB.points).length;
+      const meanLen = (lenA + lenB) * 0.5;
+      const gaugeMm =
+        properties.gauge !== undefined
+          ? positiveLengthMm(properties.gauge, `${seamName}.gauge`)
+          : 5.0;
+      const tapeWidthMm =
+        properties.tape_width !== undefined
+          ? positiveLengthMm(properties.tape_width, `${seamName}.tape_width`)
+          : 12.0;
+      const sliderFraction =
+        properties.slider_fraction !== undefined
+          ? Math.max(0.08, Math.min(0.92, scalarValue(properties.slider_fraction, `${seamName}.slider_fraction`)))
+          : 0.72;
+      const pitchMm =
+        properties.pitch !== undefined
+          ? positiveLengthMm(properties.pitch, `${seamName}.pitch`)
+          : 3.5;
+      const finishRaw = String(properties.finish ?? 'antique_brass').toLowerCase();
+      const finishHex = /^#[0-9a-f]{6}$/i.test(finishRaw)
+        ? finishRaw.toUpperCase()
+        : finishRaw === 'gunmetal'
+          ? '#4B5563'
+          : finishRaw === 'nickel' || finishRaw === 'silver'
+            ? '#CBD5E1'
+            : '#C59A4B';
+      const threadName = properties.thread !== undefined ? String(properties.thread) : undefined;
+      const thread = threadName ? threads[threadName] : undefined;
+      if (threadName && !thread) {
+        throw new Error(`seam ${seamName}.thread references unknown '${threadName}'`);
+      }
+      const assembledThickness = materialA.thickness + materialB.thickness;
+      const teethPitchMm = Math.max(2.2, gaugeMm * 0.58);
+      const teethCount = Math.max(6, Math.round(meanLen / teethPitchMm));
+      const stitchCount = Math.max(2, Math.round(meanLen / pitchMm)) * 2;
+      const tails = (thread?.tailEach ?? 80) * 2;
+      const stitchBody = meanLen * 2.2 + stitchCount * (materialA.thickness + 0.6);
+
+      return {
+        name: seamName,
+        type: 'zipper',
+        craftDomain: 'leather',
+        construction: String(properties.construction ?? 'zipper_gusset'),
+        pathA: pathA.name,
+        pathB: pathB.name,
+        ...(thread ? { thread: thread.name } : {}),
+        assembledThickness,
+        plan: {
+          kind: 'zipper',
+          gaugeMm,
+          tapeWidthMm,
+          teethPitchMm,
+          teethCount,
+          sliderFraction,
+          finishHex,
+          pitchMm,
+          pathLengthA: lenA,
+          pathLengthB: lenB,
+          countPerPanel: stitchCount / 2,
+          totalHoleCount: 0,
+        },
+        threadEstimate: {
+          count: 2,
+          length: stitchBody + tails,
+          components: { stitchBody, tails },
+          method: `#${Math.round(gaugeMm)} metal zipper tape twin-track stitch`,
+        },
+        withinTolerance: Math.abs(lenA - lenB) <= Math.max(2, meanLen * 0.03),
+        metadata: { gaugeMm, tapeWidthMm, sliderFraction, finishHex, pitch: pitchMm },
+      };
+    },
+    ctx,
+  );
+
+  // 4. Contribute `PUNCH`, `FOLD` (accordion gusset creases), & `ZIPPER` (metal teeth/slider marks) layers
   ctx.lunar.registerExportLayer(
     {
       id: 'leather-punch',
       domain: 'leather',
       contribute(ir, panelNames, translationMm) {
+        const layers: ExportLayerContribution[] = [];
+        const t = (pt: Point2D): Point2D => ({
+          x: pt.x + translationMm.x,
+          y: pt.y + translationMm.y,
+        });
+
         const holes: Array<PlannedHole & { seam: string }> = [];
         for (const seam of Object.values(ir.seams)) {
           if (seam.type !== 'saddle') continue;
@@ -164,36 +253,34 @@ export function apply(ctx: Context): void {
             });
           }
         }
-        if (holes.length === 0) return [];
-
-        const elements: ExportLayerElement[] = holes.map((hole) => {
-          const panel = ir.panels[hole.panel];
-          const attrs = {
-            'data-panel': hole.panel,
-            'data-part': panel?.part ?? hole.panel,
-            'data-material': panel?.material ?? '',
-            'data-seam': hole.seam,
-          };
-          if (hole.shape === 'round') {
+        if (holes.length > 0) {
+          const elements: ExportLayerElement[] = holes.map((hole) => {
+            const panel = ir.panels[hole.panel];
+            const attrs = {
+              'data-panel': hole.panel,
+              'data-part': panel?.part ?? hole.panel,
+              'data-material': panel?.material ?? '',
+              'data-seam': hole.seam,
+            };
+            if (hole.shape === 'round') {
+              return {
+                id: hole.id,
+                kind: 'circle',
+                center: { x: hole.x, y: hole.y },
+                radius: hole.width / 2,
+                points: holePolygon(hole),
+                attributes: attrs,
+              };
+            }
             return {
               id: hole.id,
-              kind: 'circle',
-              center: { x: hole.x, y: hole.y },
-              radius: hole.width / 2,
+              kind: 'polygon',
               points: holePolygon(hole),
               attributes: attrs,
             };
-          }
-          return {
-            id: hole.id,
-            kind: 'polygon',
-            points: holePolygon(hole),
-            attributes: attrs,
-          };
-        });
+          });
 
-        return [
-          {
+          layers.push({
             layerId: 'PUNCH',
             stroke: '#dc2626',
             strokeWidth: 0.15,
@@ -215,8 +302,130 @@ export function apply(ctx: Context): void {
                   ) + '\n',
               },
             ],
-          },
-        ];
+          });
+        }
+
+        // FOLD layer: center valley-fold crease + V-chevron indicators for authored accordion gussets
+        const foldElements: ExportLayerElement[] = [];
+        for (const panel of Object.values(ir.panels)) {
+          if (!panelNames.has(panel.name) || panel.gussetFold?.kind !== 'accordion') continue;
+          const cx = panel.x + panel.width * 0.5;
+          const y0 = panel.y + 4;
+          const y1 = panel.y + panel.height - 4;
+          const attrs = {
+            'data-panel': panel.name,
+            'data-gusset-fold': 'accordion',
+            'data-pleat-depth-mm': String(panel.gussetFold.pleatDepthMm),
+          };
+          foldElements.push({
+            id: `fold-center-${panel.name}`,
+            kind: 'line',
+            points: [t({ x: cx, y: y0 }), t({ x: cx, y: y1 })],
+            attributes: attrs,
+          });
+          for (const [ci, frac] of [
+            [0, 0.28],
+            [1, 0.72],
+          ] as const) {
+            const cy = panel.y + panel.height * frac;
+            foldElements.push({
+              id: `fold-chev-${panel.name}-${ci}`,
+              kind: 'polyline',
+              points: [
+                t({ x: cx - 5.5, y: cy + 4 }),
+                t({ x: cx, y: cy }),
+                t({ x: cx + 5.5, y: cy + 4 }),
+              ],
+              attributes: attrs,
+            });
+          }
+        }
+        if (foldElements.length > 0) {
+          layers.push({
+            layerId: 'FOLD',
+            stroke: '#7c3aed',
+            strokeWidth: 0.28,
+            dashArray: '5 2 1.5 2',
+            elements: foldElements,
+          });
+        }
+
+        // ZIPPER layer: interlocking metal teeth ticks + slider mark along authored `zipper` seams
+        const zipperElements: ExportLayerElement[] = [];
+        for (const seam of Object.values(ir.seams)) {
+          if (seam.type !== 'zipper') continue;
+          const plan = seam.plan as Record<string, number | string | undefined>;
+          const gaugeMm = Number(plan.gaugeMm ?? 5);
+          const teethPitchMm = Math.max(2.6, Number(plan.teethPitchMm ?? 3.2));
+          const sliderFrac = Number(plan.sliderFraction ?? 0.72);
+          for (const [sideIdx, pathName] of [
+            [0, seam.pathA],
+            [1, seam.pathB],
+          ] as const) {
+            const path = ir.paths[pathName];
+            if (!path || !panelNames.has(path.panel) || path.points.length < 2) continue;
+            const panel = ir.panels[path.panel];
+            const metrics = polylineMetrics(path.points);
+            const steps = Math.max(4, Math.floor((metrics.length - 8) / teethPitchMm));
+            const attrs = {
+              'data-panel': path.panel,
+              'data-seam': seam.name,
+              'data-zipper-gauge-mm': String(gaugeMm),
+            };
+            const pCenterX = panel.x + panel.width * 0.5;
+            const pCenterY = panel.y + panel.height * 0.5;
+            for (let k = 0; k <= steps; k += 1) {
+              const s = 4 + ((metrics.length - 8) * k) / Math.max(1, steps);
+              const pt = pointAtDistance(metrics, s);
+              let nx = -Math.sin(pt.tangent);
+              let ny = Math.cos(pt.tangent);
+              if (nx * (pt.x - pCenterX) + ny * (pt.y - pCenterY) < 0) {
+                nx = -nx;
+                ny = -ny;
+              }
+              const toothLen = gaugeMm * 0.52;
+              zipperElements.push({
+                id: `zip-tooth-${seam.name}-${sideIdx}-${k}`,
+                kind: 'line',
+                points: [
+                  t({ x: pt.x - nx * 0.6, y: pt.y - ny * 0.6 }),
+                  t({ x: pt.x + nx * toothLen, y: pt.y + ny * toothLen }),
+                ],
+                attributes: attrs,
+              });
+            }
+            if (sideIdx === 0) {
+              const sp = pointAtDistance(metrics, metrics.length * sliderFrac);
+              const ca = Math.cos(sp.tangent);
+              const sa = Math.sin(sp.tangent);
+              const px = -sa;
+              const py = ca;
+              const hw = 4.5;
+              const hh = gaugeMm * 0.65;
+              zipperElements.push({
+                id: `zip-slider-${seam.name}`,
+                kind: 'polygon',
+                points: [
+                  t({ x: sp.x - ca * hw - px * hh, y: sp.y - sa * hw - py * hh }),
+                  t({ x: sp.x + ca * hw - px * hh, y: sp.y + sa * hw - py * hh }),
+                  t({ x: sp.x + ca * hw + px * hh, y: sp.y + sa * hw + py * hh }),
+                  t({ x: sp.x - ca * hw + px * hh, y: sp.y - sa * hw + py * hh }),
+                ],
+                attributes: { ...attrs, 'data-role': 'zipper-slider' },
+              });
+            }
+          }
+        }
+        if (zipperElements.length > 0) {
+          layers.push({
+            layerId: 'ZIPPER',
+            stroke: '#b45309',
+            strokeWidth: 0.28,
+            elements: zipperElements,
+          });
+        }
+
+        return layers;
       },
     },
     ctx,

@@ -27,6 +27,7 @@ import {
   compileCraftVisuals,
   createArchedStitchGeometry,
   createCraftRivetGeometry,
+  createDRingGeometry,
   createGrommetGeometry,
   createLeatherEdgeRimGeometry,
   createMagneticSnapSocketGeometry,
@@ -39,8 +40,11 @@ import {
   createTurnLockBezelGeometry,
   createTurnLockLatchGeometry,
   createTwistedThreadTextures,
+  createZipperSliderGeometry,
+  createZipperToothGeometry,
   updateClosureVisualMeshes,
   updateCraftInstancedMeshes,
+  updateDRingAndZipperMeshes,
   updateLeatherEdgeRimGeometry,
   updateSeamBridgeGeometry,
   weldClosedDartDisplayPositions,
@@ -334,6 +338,9 @@ export function Viewport3D({
   const hardwareMeshRef = useRef<THREE.InstancedMesh | null>(null);
   const tackButtonMeshRef = useRef<THREE.InstancedMesh | null>(null);
   const grommetMeshRef = useRef<THREE.InstancedMesh | null>(null);
+  const dRingMeshRef = useRef<THREE.InstancedMesh | null>(null);
+  const zipperToothMeshRef = useRef<THREE.InstancedMesh | null>(null);
+  const zipperSliderMeshRef = useRef<THREE.InstancedMesh | null>(null);
   const threadTexRef = useRef<{
     normalMap: THREE.CanvasTexture;
     roughnessMap: THREE.CanvasTexture;
@@ -775,6 +782,9 @@ export function Viewport3D({
     hardwareMeshRef.current = null;
     tackButtonMeshRef.current = null;
     grommetMeshRef.current = null;
+    dRingMeshRef.current = null;
+    zipperToothMeshRef.current = null;
+    zipperSliderMeshRef.current = null;
     craftDataRef.current = null;
 
     // 1. Render parametric mannequin (dressmaker form + stand + tailoring tapes + landmarks)
@@ -1210,6 +1220,36 @@ export function Viewport3D({
         grommetMeshRef.current = grommetInst;
       }
 
+      let dRingInst: THREE.InstancedMesh | null = null;
+      if (craft.totalDRingInstances > 0) {
+        const drGeo = createDRingGeometry();
+        dRingInst = new THREE.InstancedMesh(drGeo, makeMetalMat(), craft.totalDRingInstances);
+        dRingInst.frustumCulled = false;
+        dRingInst.renderOrder = 12;
+        group.add(dRingInst);
+        dRingMeshRef.current = dRingInst;
+      }
+
+      let zipperToothInst: THREE.InstancedMesh | null = null;
+      if (craft.totalZipperToothInstances > 0) {
+        const ztGeo = createZipperToothGeometry();
+        zipperToothInst = new THREE.InstancedMesh(ztGeo, makeMetalMat(), craft.totalZipperToothInstances);
+        zipperToothInst.frustumCulled = false;
+        zipperToothInst.renderOrder = 11;
+        group.add(zipperToothInst);
+        zipperToothMeshRef.current = zipperToothInst;
+      }
+
+      let zipperSliderInst: THREE.InstancedMesh | null = null;
+      if (craft.totalZipperSliderInstances > 0) {
+        const zsGeo = createZipperSliderGeometry();
+        zipperSliderInst = new THREE.InstancedMesh(zsGeo, makeMetalMat(), craft.totalZipperSliderInstances);
+        zipperSliderInst.frustumCulled = false;
+        zipperSliderInst.renderOrder = 13;
+        group.add(zipperSliderInst);
+        zipperSliderMeshRef.current = zipperSliderInst;
+      }
+
       // Layer 4b: First-class paired bag closures (`turn_lock` bezel + rotating thumb-turn latch;
       //           `magnetic_snap` socket + stud), bound live to both panel surfaces!
       if (craft.closures.length > 0) {
@@ -1284,6 +1324,15 @@ export function Viewport3D({
         panelMeshDataMapRef.current,
         baseNormalsByPanel,
         manCenterZ,
+        true,
+      );
+      updateDRingAndZipperMeshes(
+        craft,
+        dRingInst,
+        zipperToothInst,
+        zipperSliderInst,
+        panelMeshDataMapRef.current,
+        baseNormalsByPanel,
         true,
       );
 
@@ -1473,6 +1522,15 @@ export function Viewport3D({
         panelMeshDataMapRef.current,
         baseNormalsByPanel,
         manCenterZ,
+        false,
+      );
+      updateDRingAndZipperMeshes(
+        craft,
+        dRingMeshRef.current,
+        zipperToothMeshRef.current,
+        zipperSliderMeshRef.current,
+        panelMeshDataMapRef.current,
+        baseNormalsByPanel,
         false,
       );
       const stitchProg = physicsSnapshot?.stitchProgress ?? 0;

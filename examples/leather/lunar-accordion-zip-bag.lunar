@@ -1,0 +1,304 @@
+lunarstitch 0.2;
+
+// Dedicated Phase 4 Structured Leather Craft Showcase:
+// - Accordion V-pleated side gussets (`gusset_fold = accordion` -> 2D FOLD crease + 3D inward V-pleat)
+// - Top recessed zipper gusset strips joined by first-class #5 brass `seam { type = zipper; }`
+// - Twin antique-brass D-ring hardware force anchors (`kind = d_ring`) carrying the crossbody strap
+// - 6-DOF gravity-coupled rigid camera body payload (`dynamics = dynamic`)
+project "Lunar Accordion Zip Camera Bag" {
+  units mm;
+
+  param bag_w = 220mm;
+  param bag_h = 150mm;
+  param bag_d = 84mm;
+  param zip_strip_h = 38.5mm;
+  param strap_len = 860mm;
+  param strap_w = 22mm;
+  param inset = 3.8mm;
+  param pitch = 3.85mm;
+
+  material cognac_shell {
+    profile = "leather.medium@1";
+    surface = "polyhaven.brown-leather@1";
+    thickness = 1.6mm;
+    base_color = "#8B4D2E";
+    roughness = 48%;
+  }
+
+  material gusset_skived {
+    profile = "leather.soft@1";
+    surface = "polyhaven.brown-leather@1";
+    thickness = 1.25mm;
+    bend = 0.42;
+    base_color = "#824528";
+    roughness = 50%;
+  }
+
+  material bridle_strap {
+    profile = "leather.firm@1";
+    surface = "polyhaven.brown-leather@1";
+    thickness = 2.4mm;
+    base_color = "#703A20";
+    roughness = 44%;
+  }
+
+  thread waxed_ecru {
+    diameter = 0.65mm;
+    tail_each = 110mm;
+  }
+
+  hole french_iron_385 {
+    shape = slot;
+    width = 1.15mm;
+    height = 0.55mm;
+    angle = 32deg;
+  }
+
+  part bag_shell {
+    label = "Structured Cognac Camera Body";
+    role = structural-shell;
+  }
+
+  part accordion_sides {
+    label = "Accordion V-Pleated Side Gussets";
+    role = expanding-gusset;
+  }
+
+  part zipper_deck {
+    label = "Top Recessed #5 Brass Zipper Deck";
+    role = closure-deck;
+  }
+
+  part strap_assembly {
+    label = "D-Ring Anchored Crossbody Strap";
+    role = carry-load-path;
+  }
+
+  // 6-DOF dynamic rigid payload (mirrorless camera body) resting cleanly inside the accordion pleats
+  form camera_insert {
+    shape = rounded_box;
+    label = "Mirrorless Camera Insert (520 g)";
+    width = 166mm;
+    height = 104mm;
+    depth = 52mm;
+    radius = 12mm;
+    dynamics = dynamic;
+    mass = 520g;
+    base_y = 6mm;
+  }
+
+  // =========================================================================
+  // 8 Authoritative Leather Panels
+  // =========================================================================
+  panel base_panel {
+    shape = rect;
+    part = bag_shell;
+    material = cognac_shell;
+    reinforcement = salpa;
+    reinforcement_thickness = 0.8mm;
+    width = bag_w;
+    height = bag_d;
+    origin_x = 0mm;
+    origin_y = 0mm;
+  }
+
+  panel front_wall {
+    shape = rect;
+    part = bag_shell;
+    material = cognac_shell;
+    reinforcement = salpa;
+    reinforcement_thickness = 0.8mm;
+    width = bag_w;
+    height = bag_h;
+    origin_x = 0mm;
+    origin_y = bag_d + 28mm;
+  }
+
+  panel back_wall {
+    shape = rect;
+    part = bag_shell;
+    material = cognac_shell;
+    reinforcement = salpa;
+    reinforcement_thickness = 0.8mm;
+    width = bag_w;
+    height = bag_h;
+    origin_x = bag_w + 30mm;
+    origin_y = bag_d + 28mm;
+  }
+
+  panel left_gusset {
+    shape = rect;
+    part = accordion_sides;
+    material = gusset_skived;
+    gusset_fold = accordion;
+    pleat_depth = 16mm;
+    width = bag_d;
+    height = bag_h;
+    origin_x = bag_w * 2 + 60mm;
+    origin_y = bag_d + 28mm;
+  }
+
+  panel right_gusset {
+    shape = rect;
+    part = accordion_sides;
+    material = gusset_skived;
+    gusset_fold = accordion;
+    pleat_depth = 16mm;
+    width = bag_d;
+    height = bag_h;
+    origin_x = bag_w * 2 + bag_d + 88mm;
+    origin_y = bag_d + 28mm;
+  }
+
+  panel top_zip_front {
+    shape = rect;
+    part = zipper_deck;
+    layer = top_zipper;
+    material = gusset_skived;
+    width = bag_w;
+    height = zip_strip_h;
+    origin_x = 0mm;
+    origin_y = bag_d + bag_h + 56mm;
+  }
+
+  panel top_zip_back {
+    shape = rect;
+    part = zipper_deck;
+    layer = top_zipper;
+    material = gusset_skived;
+    width = bag_w;
+    height = zip_strip_h;
+    origin_x = bag_w + 30mm;
+    origin_y = bag_d + bag_h + 56mm;
+  }
+
+  panel carry_strap {
+    shape = rounded_rect;
+    part = strap_assembly;
+    layer = load_path;
+    material = bridle_strap;
+    width = strap_len;
+    height = strap_w;
+    radius = 6mm;
+    origin_x = 0mm;
+    origin_y = bag_d + bag_h + zip_strip_h + 84mm;
+  }
+
+  // =========================================================================
+  // Twin Cast-Brass D-Ring Force Anchors (Strict 2D HARDWARE <-> 3D PBR Brass)
+  // =========================================================================
+  hardware d_ring_left {
+    kind = d_ring;
+    panel = left_gusset;
+    x = bag_d / 2;
+    y = bag_h - 14mm;
+    diameter = 24mm;
+    angle = 90deg;
+    finish = antique_brass;
+  }
+
+  hardware d_ring_right {
+    kind = d_ring;
+    panel = right_gusset;
+    x = bag_d / 2;
+    y = bag_h - 14mm;
+    diameter = 24mm;
+    angle = 90deg;
+    finish = antique_brass;
+  }
+
+  // Brass anchor rivets reinforcing D-ring mounting tabs on the side gussets
+  hardware d_rivet_left  { kind = rivet; panel = left_gusset;  x = bag_d / 2; y = bag_h - 28mm; diameter = 8mm; finish = antique_brass; }
+  hardware d_rivet_right { kind = rivet; panel = right_gusset; x = bag_d / 2; y = bag_h - 28mm; diameter = 8mm; finish = antique_brass; }
+
+  anchor strap_apex {
+    panel = carry_strap;
+    x = strap_len / 2;
+    y = strap_w / 2;
+  }
+
+  fixture strap_hook {
+    kind = material_hook;
+    anchor = strap_apex;
+    target = support_rod;
+    compliance = 0;
+    enabled = true;
+    terminal = true;
+    label = "Material hook at camera bag strap apex";
+  }
+
+  // =========================================================================
+  // Base-to-Wall Box Corner Saddle Seams
+  // =========================================================================
+  path base_front { kind = line; panel = base_panel; start_x = inset; start_y = inset; end_x = bag_w - inset; end_y = inset; }
+  path front_bot  { kind = line; panel = front_wall; start_x = inset; start_y = inset; end_x = bag_w - inset; end_y = inset; }
+
+  path base_back  { kind = line; panel = base_panel; start_x = inset; start_y = bag_d - inset; end_x = bag_w - inset; end_y = bag_d - inset; }
+  path back_bot   { kind = line; panel = back_wall;  start_x = inset; start_y = inset; end_x = bag_w - inset; end_y = inset; }
+
+  path base_left  { kind = line; panel = base_panel;  start_x = inset; start_y = inset; end_x = inset; end_y = bag_d - inset; }
+  path lg_bot     { kind = line; panel = left_gusset; start_x = inset; start_y = inset; end_x = bag_d - inset; end_y = inset; }
+
+  path base_right { kind = line; panel = base_panel;   start_x = bag_w - inset; start_y = inset; end_x = bag_w - inset; end_y = bag_d - inset; }
+  path rg_bot     { kind = line; panel = right_gusset; start_x = inset; start_y = inset; end_x = bag_d - inset; end_y = inset; }
+
+  // Vertical wall-to-accordion-gusset corner seams
+  path front_left  { kind = line; panel = front_wall;   start_x = inset; start_y = inset; end_x = inset; end_y = bag_h - inset; }
+  path lg_front    { kind = line; panel = left_gusset;  start_x = inset; start_y = inset; end_x = inset; end_y = bag_h - inset; }
+
+  path back_left   { kind = line; panel = back_wall;    start_x = inset; start_y = inset; end_x = inset; end_y = bag_h - inset; }
+  path lg_back     { kind = line; panel = left_gusset;  start_x = bag_d - inset; start_y = inset; end_x = bag_d - inset; end_y = bag_h - inset; }
+
+  path front_right { kind = line; panel = front_wall;   start_x = bag_w - inset; start_y = inset; end_x = bag_w - inset; end_y = bag_h - inset; }
+  path rg_front    { kind = line; panel = right_gusset; start_x = inset; start_y = inset; end_x = inset; end_y = bag_h - inset; }
+
+  path back_right  { kind = line; panel = back_wall;    start_x = bag_w - inset; start_y = inset; end_x = bag_w - inset; end_y = bag_h - inset; }
+  path rg_back     { kind = line; panel = right_gusset; start_x = bag_d - inset; start_y = inset; end_x = bag_d - inset; end_y = bag_h - inset; }
+
+  // Top zipper gusset strip attachment seams + center #5 metal zipper seam
+  path front_top    { kind = line; panel = front_wall;    start_x = inset; start_y = bag_h - inset; end_x = bag_w - inset; end_y = bag_h - inset; }
+  path tzf_outer    { kind = line; panel = top_zip_front; start_x = inset; start_y = inset;         end_x = bag_w - inset; end_y = inset; }
+
+  path back_top     { kind = line; panel = back_wall;     start_x = inset; start_y = bag_h - inset; end_x = bag_w - inset; end_y = bag_h - inset; }
+  path tzb_outer    { kind = line; panel = top_zip_back;  start_x = inset; start_y = inset;         end_x = bag_w - inset; end_y = inset; }
+
+  path tzf_zip_edge { kind = line; panel = top_zip_front; start_x = inset; start_y = zip_strip_h;   end_x = bag_w - inset; end_y = zip_strip_h; }
+  path tzb_zip_edge { kind = line; panel = top_zip_back;  start_x = inset; start_y = zip_strip_h;   end_x = bag_w - inset; end_y = zip_strip_h; }
+
+  // Strap-to-D-ring anchor tab seams
+  path strap_end_l  { kind = line; panel = carry_strap;  start_x = 12mm;            start_y = 4mm;          end_x = 12mm;            end_y = strap_w - 4mm; }
+  path lg_dring_bar { kind = line; panel = left_gusset;  start_x = bag_d / 2 - 7mm; start_y = bag_h - 14mm; end_x = bag_d / 2 + 7mm; end_y = bag_h - 14mm; }
+
+  path strap_end_r  { kind = line; panel = carry_strap;  start_x = strap_len - 12mm; start_y = 4mm;          end_x = strap_len - 12mm; end_y = strap_w - 4mm; }
+  path rg_dring_bar { kind = line; panel = right_gusset; start_x = bag_d / 2 - 7mm;  start_y = bag_h - 14mm; end_x = bag_d / 2 + 7mm;  end_y = bag_h - 14mm; }
+
+  // Compiled Leather Seams
+  seam s_base_front { type = saddle; construction = corner; path_a = base_front; path_b = front_bot; hole = french_iron_385; thread = waxed_ecru; pitch = pitch; end_margin = 4mm; }
+  seam s_base_back  { type = saddle; construction = corner; path_a = base_back;  path_b = back_bot;  hole = french_iron_385; thread = waxed_ecru; pitch = pitch; end_margin = 4mm; }
+  seam s_base_left  { type = saddle; construction = corner; path_a = base_left;  path_b = lg_bot;    hole = french_iron_385; thread = waxed_ecru; pitch = pitch; end_margin = 4mm; }
+  seam s_base_right { type = saddle; construction = corner; path_a = base_right; path_b = rg_bot;    hole = french_iron_385; thread = waxed_ecru; pitch = pitch; end_margin = 4mm; }
+
+  seam s_corner_fl  { type = saddle; construction = corner; path_a = front_left;  path_b = lg_front; hole = french_iron_385; thread = waxed_ecru; pitch = pitch; end_margin = 4mm; }
+  seam s_corner_bl  { type = saddle; construction = corner; path_a = back_left;   path_b = lg_back;  hole = french_iron_385; thread = waxed_ecru; pitch = pitch; end_margin = 4mm; }
+  seam s_corner_fr  { type = saddle; construction = corner; path_a = front_right; path_b = rg_front; hole = french_iron_385; thread = waxed_ecru; pitch = pitch; end_margin = 4mm; }
+  seam s_corner_br  { type = saddle; construction = corner; path_a = back_right;  path_b = rg_back;  hole = french_iron_385; thread = waxed_ecru; pitch = pitch; end_margin = 4mm; }
+
+  seam s_top_front  { type = saddle; construction = corner; path_a = front_top; path_b = tzf_outer; hole = french_iron_385; thread = waxed_ecru; pitch = pitch; end_margin = 4mm; }
+  seam s_top_back   { type = saddle; construction = corner; path_a = back_top;  path_b = tzb_outer; hole = french_iron_385; thread = waxed_ecru; pitch = pitch; end_margin = 4mm; }
+
+  seam top_brass_zipper {
+    type = zipper;
+    construction = zipper_gusset;
+    path_a = tzf_zip_edge;
+    path_b = tzb_zip_edge;
+    thread = waxed_ecru;
+    gauge = 5mm;
+    tape_width = 12mm;
+    slider_fraction = 0.72;
+    finish = antique_brass;
+    pitch = 3.6mm;
+  }
+
+  seam s_strap_left  { type = saddle; construction = lap; path_a = strap_end_l; path_b = lg_dring_bar; hole = french_iron_385; thread = waxed_ecru; pitch = 3.5mm; end_margin = 2mm; }
+  seam s_strap_right { type = saddle; construction = lap; path_a = strap_end_r; path_b = rg_dring_bar; hole = french_iron_385; thread = waxed_ecru; pitch = 3.5mm; end_margin = 2mm; }
+}

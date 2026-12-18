@@ -337,6 +337,11 @@ button.danger {
   stroke-width: 1.45;
 }
 
+.svg-stage svg g#FOLD path,
+.svg-stage svg g#ZIPPER path {
+  stroke-width: 1.4;
+}
+
 .svg-stage svg g#DART path,
 .svg-stage svg g#NOTCH path,
 .svg-stage svg g#GRAINLINE path {

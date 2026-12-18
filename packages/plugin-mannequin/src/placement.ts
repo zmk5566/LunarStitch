@@ -425,7 +425,11 @@ export function buildScenePanelMeshes(
     const mannequin = bp?.mannequin ? mannequins[bp.mannequin] ?? defaultMannequin : defaultMannequin;
 
     if (bp && mannequin) {
-      const offsetM = bp.offsetMm * 0.001;
+      const layerOrder = bp.layerOrder ?? 0;
+      const offsetM =
+        layerOrder > 0
+          ? Math.max(bp.offsetMm * 0.001, 0.012 + layerOrder * 0.014)
+          : bp.offsetMm * 0.001;
       const minClearanceM = Math.max(0.006, offsetM * 0.55);
       const poly = panel.sewOutline ?? panel.outline;
       const b = boundsOfPointSets([poly]);
@@ -448,19 +452,92 @@ export function buildScenePanelMeshes(
 
       if (isSleeve) {
         const isLeft = bp.side === 'left' || bp.zone.includes('left');
-        const shoulder = isLeft ? mannequin.landmarks.shoulder_l.position : mannequin.landmarks.shoulder_r.position;
         const sign = isLeft ? 1 : -1;
-        const armRadius = Math.max(0.05, widthM / (2 * Math.PI));
-        const raw = buildMesh(32, 20, (u, v) => {
-          const angle = (u - 0.5) * Math.PI * 1.92;
-          const along = (1 - v) * heightM;
-          const r = armRadius * (0.72 + 0.28 * v) + offsetM;
-          const droopX = shoulder.x + sign * (0.045 + along * 0.28);
-          const droopY = shoulder.y - 0.02 - along * 0.94;
+        const arm = mannequin.colliderProxy.arms?.find((a) => a.side === (isLeft ? 'left' : 'right'));
+        const shoulder = isLeft ? mannequin.landmarks.shoulder_l.position : mannequin.landmarks.shoulder_r.position;
+        const armStart = arm
+          ? arm.start
+          : { x: shoulder.x - sign * 0.008, y: shoulder.y - 0.032, z: shoulder.z };
+        const armEnd = arm
+          ? arm.end
+          : { x: armStart.x + sign * 0.13, y: armStart.y - 0.41, z: armStart.z + 0.024 };
+        const rStart = arm ? arm.startRadius : 0.045;
+        const rEnd = arm ? arm.endRadius : 0.032;
+
+        const bax = armEnd.x - armStart.x;
+        const bay = armEnd.y - armStart.y;
+        const baz = armEnd.z - armStart.z;
+        const armLen = Math.hypot(bax, bay, baz) || 0.42;
+        const ax = bax / armLen;
+        const ay = bay / armLen;
+        const az = baz / armLen;
+
+        // Orthonormal cylinder frame around the arm axis:
+        // eFront points toward +Z (chest front), eTop points upward-outward over the deltoid shoulder cap!
+        const fDot = az;
+        const fx0 = -fDot * ax;
+        const fy0 = -fDot * ay;
+        const fz0 = 1 - fDot * az;
+        const fLen = Math.hypot(fx0, fy0, fz0) || 1;
+        const eFx = fx0 / fLen;
+        const eFy = fy0 / fLen;
+        const eFz = fz0 / fLen;
+
+        let eTx = eFy * az - eFz * ay;
+        let eTy = eFz * ax - eFx * az;
+        let eTz = eFx * ay - eFy * ax;
+        if (eTy < 0) {
+          eTx = -eTx;
+          eTy = -eTy;
+          eTz = -eTz;
+        }
+        const tLen = Math.hypot(eTx, eTy, eTz) || 1;
+        eTx /= tLen;
+        eTy /= tLen;
+        eTz /= tLen;
+
+        const meta = (panel.metadata ?? {}) as Record<string, number | undefined>;
+        const capHeightMm = meta.capHeight ?? Math.min(panel.height * 0.42, 138);
+        const yCrownMm = b.maxY;
+        const yBicepMm = yCrownMm - capHeightMm;
+        const cuffHalfM = ((meta.cuffWidth ?? panel.width * 0.78) * 0.5) * 0.001;
+        const bicepHalfM = panelHalfW * 0.001;
+
+        const raw = buildMesh(36, 24, (_u, v, pxMm, pyMm) => {
+          const dxMm = pxMm - panelCenterX;
+          // Axial coordinate along the arm: crown (pyMm = yCrownMm) sits right at shoulder acromion (s = -0.024m),
+          // bicep line sits at s = capHeight - 0.024m, cuff descends cleanly down the arm!
+          const sCrown = -0.022;
+          const sAlong = sCrown + (yCrownMm - pyMm) * 0.001;
+          const tArm = Math.max(0, Math.min(1, sAlong / armLen));
+          const armR = rStart + (rEnd - rStart) * tArm;
+
+          // Match sleeve circumference along shaft (tapers smoothly from bicep to cuff)
+          const shaftFrac = Math.max(0, Math.min(1, (pyMm - b.minY) / Math.max(1, yBicepMm - b.minY)));
+          const localHalfCircM = cuffHalfM + (bicepHalfM - cuffHalfM) * shaftFrac;
+          const sleeveR = Math.max(armR + offsetM, localHalfCircM / Math.PI);
+
+          // Wrap circumferentially around the arm cylinder:
+          // phi = 0 -> top of shoulder (+eTop); phi = +PI/2 -> front (+eFront); phi = -PI/2 -> back (-eFront);
+          // phi = +-PI -> underarm pit (-eTop) where underarm_left & underarm_right meet!
+          // On Left arm (+X): 2D +dx (cap_right) faces +Z front -> meets front_bodice.armhole_right!
+          // On Right arm (-X): 2D -dx (cap_left) faces +Z front -> meets front_bodice.armhole_left!
+          const xFrac = Math.max(-1, Math.min(1, dxMm / Math.max(1e-3, panelHalfW)));
+          const phi = sign * xFrac * Math.PI * 0.96;
+
+          const cosP = Math.cos(phi);
+          const sinP = Math.sin(phi);
+          // Slight inward tuck at sleeve crown so cap edge hugs the bodice armhole cleanly
+          const capT = Math.max(0, Math.min(1, (pyMm - yBicepMm) / Math.max(1, capHeightMm)));
+          const crownSlideM = -0.014 * smoothstep(capT) * Math.max(0, cosP);
+
+          const cx = armStart.x + ax * (sAlong + crownSlideM);
+          const cy = armStart.y + ay * (sAlong + crownSlideM);
+          const cz = armStart.z + az * (sAlong + crownSlideM);
           return [
-            droopX + sign * Math.cos(angle) * r * 0.35,
-            droopY + Math.cos(angle) * r * 0.22,
-            shoulder.z + Math.sin(angle) * r,
+            cx + (eTx * cosP + eFx * sinP) * sleeveR,
+            cy + (eTy * cosP + eFy * sinP) * sleeveR,
+            cz + (eTz * cosP + eFz * sinP) * sleeveR,
           ];
         });
         return enforceMannequinClearance(mannequin, raw, minClearanceM);
@@ -502,12 +579,15 @@ export function buildScenePanelMeshes(
       // - Along curved neckline (0 -> halfNeckMm): phi glides smoothly 0 -> PI/2 around circular collar
       // - Along entire sloped shoulder seam (halfNeckMm -> halfShoulderMm, distBelowShoulder = 0):
       //   collarLat = 1 & approachTop = 1 -> phi = PI/2 everywhere, meeting flush at shoulderRidgeZ!
-      const armholeV = 0.54;
+      const meta = (panel.metadata ?? {}) as Record<string, number | undefined>;
       const bodiceTopY = yNeckBase + 0.008;
       const torsoSpanY = Math.max(0.25, bodiceTopY - yWaist);
+      // Respect authored bodice length (longer inner shirts extend below waist; cropped outer vests end higher)
+      const effectiveSpanY = torsoSpanY * (heightM / Math.max(0.35, torsoSpanY + 0.025));
+      const armholeDepthMm = meta.armholeDepth ?? panel.height * 0.46;
+      const armholeV = Math.max(0.38, Math.min(0.62, 1 - armholeDepthMm / Math.max(1, panel.height)));
       const sideHalfRad = Math.PI / 2;
 
-      const meta = (panel.metadata ?? {}) as Record<string, number | undefined>;
       const halfNeckMm = (meta.neckWidth ?? panel.width * 0.34) / 2;
       const halfShoulderMm = (meta.shoulderWidth ?? panel.width * 0.88) / 2;
       const shoulderDropMm = panel.height * 0.085;
@@ -525,7 +605,7 @@ export function buildScenePanelMeshes(
         // Back panel is turned 180° around Y (right-side-out facing -Z), so 2D left (-X) maps
         // to world +X (meeting front's 2D right side_right & shoulder_right cleanly!).
         const worldSignX = isBack ? -signX : signX;
-        const yRaw = yWaist + v * torsoSpanY;
+        const yRaw = bodiceTopY - (1 - v) * effectiveSpanY;
 
         // Base cylindrical wrap from waist through bust/underarm
         const normX =

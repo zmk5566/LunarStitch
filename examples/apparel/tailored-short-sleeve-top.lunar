@@ -1,0 +1,193 @@
+lunarstitch 0.2;
+
+// Dedicated Phase 4 Showcase: Set-in Sleeves & Sleeve-Cap Ease
+// Demonstrates tapered anatomical mannequin arms (`arms = true`), bell-curve set-in
+// sleeve slopers with real ~8-12% sleeve-cap ease gathered into curved bodice armholes,
+// underarm self-seams, and strict 2D<->3D turned-hem edge finishes.
+project "Tailored Short-Sleeve Top" {
+  units mm;
+
+  param bust_ease = 56mm;
+  param waist_ease = 44mm;
+  param bust_circ = 900mm;
+  param waist_circ = 700mm;
+  param torso_len = 425mm;
+  param bust_arc_ease = 44mm;
+  param sleeve_bicep = 336mm;
+  param sleeve_cuff = 304mm;
+  param sleeve_length = 260mm;
+  param sleeve_cap_height = 120mm;
+  param sa = 12mm;
+  param panel_gap = 60mm;
+
+  mannequin dress_form {
+    preset = female-m;
+    arms = true;
+    bust = bust_circ;
+    waist = waist_circ;
+    hip = 960mm;
+    shoulder_width = 400mm;
+    torso_length = torso_len;
+  }
+
+  material chambray_poplin {
+    profile = "fabric.cotton-poplin@1";
+    thickness = 0.42mm;
+    areal_density = 0.16kg/m2;
+    base_color = "#5D7A8C";
+    roughness = 80%;
+  }
+
+  thread top_thread {
+    diameter = 0.24mm;
+    tail_each = 75mm;
+  }
+
+  part bodice_shell {
+    label = "Bodice Body";
+    role = garment-shell;
+  }
+
+  part sleeve_pair {
+    label = "Set-In Short Sleeves";
+    role = garment-sleeve;
+  }
+
+  panel front_bodice {
+    shape = bodice_front;
+    part = bodice_shell;
+    material = chambray_poplin;
+    width = (bust_circ + bust_ease) / 2;
+    waist_width = (waist_circ + waist_ease) / 2 + 48mm;
+    height = torso_len + bust_arc_ease;
+    shoulder_width = 394mm;
+    neck_width = 152mm;
+    neck_drop = 84mm;
+    armhole_depth = 218mm;
+    seam_allowance = sa;
+    edge_finish = turned_hem;
+    origin_x = 0mm;
+    origin_y = 0mm;
+    mannequin = dress_form;
+    body_zone = front_torso;
+    body_offset = 14mm;
+    wrap_angle = 154deg;
+  }
+
+  panel back_bodice {
+    shape = bodice_back;
+    part = bodice_shell;
+    material = chambray_poplin;
+    width = (bust_circ + bust_ease) / 2 - 10mm;
+    waist_width = (waist_circ + waist_ease) / 2 + 44mm - 8mm;
+    height = torso_len + bust_arc_ease;
+    shoulder_width = 394mm;
+    neck_width = 152mm;
+    neck_drop = 26mm;
+    armhole_depth = 218mm;
+    seam_allowance = sa;
+    edge_finish = turned_hem;
+    origin_x = (bust_circ + bust_ease) / 2 + panel_gap;
+    origin_y = 0mm;
+    mannequin = dress_form;
+    body_zone = back_torso;
+    body_offset = 14mm;
+    wrap_angle = 154deg;
+  }
+
+  panel sleeve_left {
+    shape = sleeve_panel;
+    part = sleeve_pair;
+    material = chambray_poplin;
+    width = sleeve_bicep;
+    cuff_width = sleeve_cuff;
+    height = sleeve_length;
+    cap_height = sleeve_cap_height;
+    seam_allowance = sa;
+    edge_finish = turned_hem;
+    origin_x = 0mm;
+    origin_y = torso_len + bust_arc_ease + 80mm;
+    mannequin = dress_form;
+    body_zone = left_sleeve;
+    body_side = left;
+    body_offset = 11mm;
+  }
+
+  panel sleeve_right {
+    shape = sleeve_panel;
+    part = sleeve_pair;
+    material = chambray_poplin;
+    width = sleeve_bicep;
+    cuff_width = sleeve_cuff;
+    height = sleeve_length;
+    cap_height = sleeve_cap_height;
+    seam_allowance = sa;
+    edge_finish = turned_hem;
+    origin_x = sleeve_bicep + panel_gap;
+    origin_y = torso_len + bust_arc_ease + 80mm;
+    mannequin = dress_form;
+    body_zone = right_sleeve;
+    body_side = right;
+    body_offset = 11mm;
+  }
+
+  // Waist shaping darts
+  dart front_dart_l { panel = front_bodice; base_x = 148mm; base_y = 0mm; width = 22mm; length = 135mm; angle = 90deg; }
+  dart front_dart_r { panel = front_bodice; base_x = 330mm; base_y = 0mm; width = 22mm; length = 135mm; angle = 90deg; }
+  dart back_dart_l  { panel = back_bodice;  base_x = 145mm; base_y = 0mm; width = 20mm; length = 145mm; angle = 90deg; }
+  dart back_dart_r  { panel = back_bodice;  base_x = 323mm; base_y = 0mm; width = 20mm; length = 145mm; angle = 90deg; }
+
+  // Sleeve crown & armhole balance notches
+  notch front_arm_r_notch { panel = front_bodice; edge = armhole_right; fraction = 0.35; kind = single; }
+  notch back_arm_l_notch  { panel = back_bodice;  edge = armhole_left;  fraction = 0.65; kind = double; }
+  notch sleeve_l_crown    { panel = sleeve_left;  edge = sleeve_cap;    fraction = 0.50; kind = single; }
+  notch sleeve_r_crown    { panel = sleeve_right; edge = sleeve_cap;    fraction = 0.50; kind = single; }
+
+  // Grainlines
+  grainline cf_grain  { panel = front_bodice; length = 210mm; angle = 90deg; }
+  grainline cb_grain  { panel = back_bodice;  length = 210mm; angle = 90deg; }
+  grainline sl_grain  { panel = sleeve_left;  length = 150mm; angle = 90deg; }
+  grainline sr_grain  { panel = sleeve_right; length = 150mm; angle = 90deg; }
+
+  // Bodice side & shoulder seam paths
+  path f_side_r     { kind = panel_edge; panel = front_bodice; edge = side_right; }
+  path b_side_l     { kind = panel_edge; panel = back_bodice;  edge = side_left; }
+  path f_side_l     { kind = panel_edge; panel = front_bodice; edge = side_left; }
+  path b_side_r     { kind = panel_edge; panel = back_bodice;  edge = side_right; }
+  path f_shoulder_r { kind = panel_edge; panel = front_bodice; edge = shoulder_right; }
+  path b_shoulder_l { kind = panel_edge; panel = back_bodice;  edge = shoulder_left; }
+  path f_shoulder_l { kind = panel_edge; panel = front_bodice; edge = shoulder_left; }
+  path b_shoulder_r { kind = panel_edge; panel = back_bodice;  edge = shoulder_right; }
+
+  // Armhole & set-in sleeve cap paths
+  path f_armhole_r  { kind = panel_edge; panel = front_bodice; edge = armhole_right; }
+  path b_armhole_l  { kind = panel_edge; panel = back_bodice;  edge = armhole_left; }
+  path f_armhole_l  { kind = panel_edge; panel = front_bodice; edge = armhole_left; }
+  path b_armhole_r  { kind = panel_edge; panel = back_bodice;  edge = armhole_right; }
+
+  path sl_cap_front { kind = panel_edge; panel = sleeve_left;  edge = cap_right; }
+  path sl_cap_back  { kind = panel_edge; panel = sleeve_left;  edge = cap_left; }
+  path sl_under_r   { kind = panel_edge; panel = sleeve_left;  edge = underarm_right; }
+  path sl_under_l   { kind = panel_edge; panel = sleeve_left;  edge = underarm_left; }
+
+  path sr_cap_front { kind = panel_edge; panel = sleeve_right; edge = cap_left; }
+  path sr_cap_back  { kind = panel_edge; panel = sleeve_right; edge = cap_right; }
+  path sr_under_r   { kind = panel_edge; panel = sleeve_right; edge = underarm_right; }
+  path sr_under_l   { kind = panel_edge; panel = sleeve_right; edge = underarm_left; }
+
+  // Structural seams
+  seam side_right     { type = lockstitch; path_a = f_side_r;     path_b = b_side_l;     thread = top_thread; seam_allowance = sa; }
+  seam side_left      { type = lockstitch; path_a = f_side_l;     path_b = b_side_r;     thread = top_thread; seam_allowance = sa; }
+  seam shoulder_right { type = lockstitch; path_a = f_shoulder_r; path_b = b_shoulder_l; thread = top_thread; seam_allowance = sa; }
+  seam shoulder_left  { type = lockstitch; path_a = f_shoulder_l; path_b = b_shoulder_r; thread = top_thread; seam_allowance = sa; }
+
+  // Closed sleeve underarm tubes
+  seam left_sleeve_underarm  { type = lockstitch; path_a = sl_under_r; path_b = sl_under_l; thread = top_thread; seam_allowance = sa; }
+  seam right_sleeve_underarm { type = lockstitch; path_a = sr_under_r; path_b = sr_under_l; thread = top_thread; seam_allowance = sa; }
+
+  // Set-in eased sleeve-cap-to-armhole seams (gathering ~8-12% sleeve-cap ease over deltoid dome)
+  seam left_armhole_front  { type = lockstitch; path_a = sl_cap_front; path_b = f_armhole_r; thread = top_thread; seam_allowance = sa; ease_tolerance = 0.2; }
+  seam left_armhole_back   { type = lockstitch; path_a = sl_cap_back;  path_b = b_armhole_l; thread = top_thread; seam_allowance = sa; ease_tolerance = 0.2; }
+  seam right_armhole_front { type = lockstitch; path_a = sr_cap_front; path_b = f_armhole_l; thread = top_thread; seam_allowance = sa; ease_tolerance = 0.2; }
+  seam right_armhole_back  { type = lockstitch; path_a = sr_cap_back;  path_b = b_armhole_r; thread = top_thread; seam_allowance = sa; ease_tolerance = 0.2; }
+}

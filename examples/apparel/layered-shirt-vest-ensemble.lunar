@@ -1,0 +1,203 @@
+lunarstitch 0.2;
+
+// Dedicated Phase 4 Showcase: Multi-Layer Garment Stacking
+// Demonstrates sequential layer-ordered cloth solving (`layer_order = 0` base shirt
+// settled first, then `layer_order = 1` cropped tailored wool-twill over-vest draped cleanly
+// on top via layer-oriented Vertex-Triangle inter-garment contact barriers).
+project "Layered Shirt & Vest Ensemble" {
+  units mm;
+
+  param bust_circ = 900mm;
+  param waist_circ = 700mm;
+  param torso_len = 425mm;
+  param sa = 12mm;
+  param panel_gap = 55mm;
+
+  mannequin dress_form {
+    preset = female-m;
+    bust = bust_circ;
+    waist = waist_circ;
+    hip = 960mm;
+    shoulder_width = 400mm;
+    torso_length = torso_len;
+  }
+
+  material ivory_poplin {
+    profile = "fabric.cotton-poplin@1";
+    thickness = 0.40mm;
+    areal_density = 0.15kg/m2;
+    base_color = "#EFE9DE";
+    roughness = 82%;
+  }
+
+  material forest_twill {
+    profile = "fabric.linen-medium@1";
+    thickness = 0.82mm;
+    areal_density = 0.28kg/m2;
+    bend = 0.34;
+    base_color = "#354B43";
+    roughness = 78%;
+  }
+
+  thread ivory_thread {
+    diameter = 0.22mm;
+    tail_each = 70mm;
+  }
+
+  thread forest_thread {
+    diameter = 0.28mm;
+    tail_each = 75mm;
+  }
+
+  part base_shirt {
+    label = "Layer 0 · Ivory Poplin Base Shirt";
+    role = garment-base;
+  }
+
+  part outer_vest {
+    label = "Layer 1 · Cropped Forest-Twill Over-Vest";
+    role = garment-outer;
+  }
+
+  // =========================================================================
+  // LAYER 0 — Inner Base Shirt (closer to body, higher collar, longer tunic hem)
+  // =========================================================================
+  panel shirt_front {
+    shape = bodice_front;
+    part = base_shirt;
+    layer = base_layer;
+    material = ivory_poplin;
+    width = (bust_circ + 44mm) / 2;
+    waist_width = (waist_circ + 40mm) / 2 + 44mm;
+    height = torso_len + 96mm;
+    shoulder_width = 392mm;
+    neck_width = 142mm;
+    neck_drop = 64mm;
+    armhole_depth = 205mm;
+    seam_allowance = sa;
+    edge_finish = turned_hem;
+    origin_x = 0mm;
+    origin_y = 0mm;
+    mannequin = dress_form;
+    body_zone = front_torso;
+    body_offset = 12mm;
+    layer_order = 0;
+  }
+
+  panel shirt_back {
+    shape = bodice_back;
+    part = base_shirt;
+    layer = base_layer;
+    material = ivory_poplin;
+    width = (bust_circ + 44mm) / 2 - 10mm;
+    waist_width = (waist_circ + 40mm) / 2 + 36mm;
+    height = torso_len + 96mm;
+    shoulder_width = 392mm;
+    neck_width = 142mm;
+    neck_drop = 22mm;
+    armhole_depth = 205mm;
+    seam_allowance = sa;
+    edge_finish = turned_hem;
+    origin_x = (bust_circ + 44mm) / 2 + panel_gap;
+    origin_y = 0mm;
+    mannequin = dress_form;
+    body_zone = back_torso;
+    body_offset = 12mm;
+    layer_order = 0;
+  }
+
+  // =========================================================================
+  // LAYER 1 — Outer Cropped Tailored Over-Vest (more ease, deeper scoop neck,
+  //           wider armholes, cropped hem revealing ivory shirt below & above!)
+  // =========================================================================
+  panel vest_front {
+    shape = bodice_front;
+    part = outer_vest;
+    layer = outer_layer;
+    material = forest_twill;
+    width = (bust_circ + 92mm) / 2;
+    waist_width = (waist_circ + 82mm) / 2 + 46mm;
+    height = torso_len + 18mm;
+    shoulder_width = 396mm;
+    neck_width = 186mm;
+    neck_drop = 128mm;
+    armhole_depth = 228mm;
+    seam_allowance = sa;
+    edge_finish = bias_bound;
+    origin_x = 0mm;
+    origin_y = torso_len + 165mm;
+    mannequin = dress_form;
+    body_zone = front_torso;
+    body_offset = 26mm;
+    layer_order = 1;
+  }
+
+  panel vest_back {
+    shape = bodice_back;
+    part = outer_vest;
+    layer = outer_layer;
+    material = forest_twill;
+    width = (bust_circ + 92mm) / 2 - 12mm;
+    waist_width = (waist_circ + 82mm) / 2 + 38mm;
+    height = torso_len + 18mm;
+    shoulder_width = 396mm;
+    neck_width = 184mm;
+    neck_drop = 46mm;
+    armhole_depth = 228mm;
+    seam_allowance = sa;
+    edge_finish = bias_bound;
+    origin_x = (bust_circ + 92mm) / 2 + panel_gap;
+    origin_y = torso_len + 165mm;
+    mannequin = dress_form;
+    body_zone = back_torso;
+    body_offset = 26mm;
+    layer_order = 1;
+  }
+
+  // Shaping darts on both layers
+  dart shirt_f_dart_l { panel = shirt_front; base_x = 148mm; base_y = 0mm; width = 20mm; length = 145mm; angle = 90deg; }
+  dart shirt_f_dart_r { panel = shirt_front; base_x = 324mm; base_y = 0mm; width = 20mm; length = 145mm; angle = 90deg; }
+  dart shirt_b_dart_l { panel = shirt_back;  base_x = 144mm; base_y = 0mm; width = 18mm; length = 150mm; angle = 90deg; }
+  dart shirt_b_dart_r { panel = shirt_back;  base_x = 318mm; base_y = 0mm; width = 18mm; length = 150mm; angle = 90deg; }
+
+  dart vest_f_dart_l  { panel = vest_front;  base_x = 158mm; base_y = 0mm; width = 22mm; length = 128mm; angle = 90deg; }
+  dart vest_f_dart_r  { panel = vest_front;  base_x = 338mm; base_y = 0mm; width = 22mm; length = 128mm; angle = 90deg; }
+  dart vest_b_dart_l  { panel = vest_back;   base_x = 152mm; base_y = 0mm; width = 18mm; length = 132mm; angle = 90deg; }
+  dart vest_b_dart_r  { panel = vest_back;   base_x = 332mm; base_y = 0mm; width = 18mm; length = 132mm; angle = 90deg; }
+
+  // Grainlines
+  grainline g_sf { panel = shirt_front; length = 220mm; angle = 90deg; }
+  grainline g_sb { panel = shirt_back;  length = 220mm; angle = 90deg; }
+  grainline g_vf { panel = vest_front;  length = 175mm; angle = 90deg; }
+  grainline g_vb { panel = vest_back;   length = 175mm; angle = 90deg; }
+
+  // Layer 0 (Shirt) seam paths & seams
+  path sf_side_r { kind = panel_edge; panel = shirt_front; edge = side_right; }
+  path sb_side_l { kind = panel_edge; panel = shirt_back;  edge = side_left; }
+  path sf_side_l { kind = panel_edge; panel = shirt_front; edge = side_left; }
+  path sb_side_r { kind = panel_edge; panel = shirt_back;  edge = side_right; }
+  path sf_sh_r   { kind = panel_edge; panel = shirt_front; edge = shoulder_right; }
+  path sb_sh_l   { kind = panel_edge; panel = shirt_back;  edge = shoulder_left; }
+  path sf_sh_l   { kind = panel_edge; panel = shirt_front; edge = shoulder_left; }
+  path sb_sh_r   { kind = panel_edge; panel = shirt_back;  edge = shoulder_right; }
+
+  seam shirt_side_r { type = lockstitch; path_a = sf_side_r; path_b = sb_side_l; thread = ivory_thread; seam_allowance = sa; }
+  seam shirt_side_l { type = lockstitch; path_a = sf_side_l; path_b = sb_side_r; thread = ivory_thread; seam_allowance = sa; }
+  seam shirt_sh_r   { type = lockstitch; path_a = sf_sh_r;   path_b = sb_sh_l;   thread = ivory_thread; seam_allowance = sa; }
+  seam shirt_sh_l   { type = lockstitch; path_a = sf_sh_l;   path_b = sb_sh_r;   thread = ivory_thread; seam_allowance = sa; }
+
+  // Layer 1 (Over-Vest) seam paths & seams
+  path vf_side_r { kind = panel_edge; panel = vest_front; edge = side_right; }
+  path vb_side_l { kind = panel_edge; panel = vest_back;  edge = side_left; }
+  path vf_side_l { kind = panel_edge; panel = vest_front; edge = side_left; }
+  path vb_side_r { kind = panel_edge; panel = vest_back;  edge = side_right; }
+  path vf_sh_r   { kind = panel_edge; panel = vest_front; edge = shoulder_right; }
+  path vb_sh_l   { kind = panel_edge; panel = vest_back;  edge = shoulder_left; }
+  path vf_sh_l   { kind = panel_edge; panel = vest_front; edge = shoulder_left; }
+  path vb_sh_r   { kind = panel_edge; panel = vest_back;  edge = shoulder_right; }
+
+  seam vest_side_r { type = french; path_a = vf_side_r; path_b = vb_side_l; thread = forest_thread; seam_allowance = sa; }
+  seam vest_side_l { type = french; path_a = vf_side_l; path_b = vb_side_r; thread = forest_thread; seam_allowance = sa; }
+  seam vest_sh_r   { type = french; path_a = vf_sh_r;   path_b = vb_sh_l;   thread = forest_thread; seam_allowance = sa; }
+  seam vest_sh_l   { type = french; path_a = vf_sh_l;   path_b = vb_sh_r;   thread = forest_thread; seam_allowance = sa; }
+}

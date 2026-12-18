@@ -322,6 +322,10 @@ export function exportTiledPdf(
         }
         if (layer.layerId === 'EDGE_FINISH') {
           ops.push('0.75 0.07 0.24 RG 0.48 w [2.2 1.4] 0 d');
+        } else if (layer.layerId === 'FOLD') {
+          ops.push('0.49 0.23 0.93 RG 0.5 w [5 2 1.5 2] 0 d');
+        } else if (layer.layerId === 'ZIPPER') {
+          ops.push('0.71 0.33 0.04 RG 0.45 w [] 0 d');
         } else if (layer.layerId === 'PUNCH') {
           ops.push('0.58 0.11 0.11 RG 0.35 w [] 0 d');
         } else if (layer.layerId === 'GRAINLINE') {

@@ -336,6 +336,8 @@ export function buildSleevePanel(
     namedEdges: {
       cuff,
       underarm_right: underarmRight,
+      cap_right: capRight,
+      cap_left: capLeft,
       sleeve_cap: sleeveCap,
       underarm_left: underarmLeft,
     },

@@ -220,6 +220,9 @@ export function buildSolverIrAndSeamAudit(params: {
       vertexCount: vCount,
       triangleOffset,
       triangleCount: tCount,
+      ...(panel?.bodyPlacement?.layerOrder
+        ? { layerOrder: panel.bodyPlacement.layerOrder }
+        : {}),
       mechanics: {
         thicknessM: mat?.mechanics.thicknessM ?? 0.001,
         arealDensityKgM2: Number((baseDensity + (reinf?.arealDensityKgM2 ?? 0)).toFixed(4)),

@@ -27,6 +27,8 @@ const LAYER_IDS = [
   'SEW_LINE',
   'STITCH_MARK',
   'EDGE_FINISH',
+  'FOLD',
+  'ZIPPER',
   'PUNCH',
   'DART',
   'NOTCH',
@@ -38,6 +40,8 @@ const LAYER_SWATCH: Record<string, string> = {
   SEW_LINE: '#0ea5e9',
   STITCH_MARK: '#3b82f6',
   EDGE_FINISH: '#f43f5e',
+  FOLD: '#a855f7',
+  ZIPPER: '#d97706',
   PUNCH: '#dc2626',
   DART: '#d946ef',
   NOTCH: '#f97316',
@@ -151,7 +155,7 @@ export function PatternView2D({
   const styledSvg = useMemo(() => {
     if (!svgText) return '';
     const rules: string[] = [
-      `g#SEW_LINE, g#STITCH_MARK, g#EDGE_FINISH, g#DART, g#NOTCH, g#GRAINLINE, g#PUNCH, g#HARDWARE { pointer-events: none; }`,
+      `g#SEW_LINE, g#STITCH_MARK, g#EDGE_FINISH, g#FOLD, g#ZIPPER, g#DART, g#NOTCH, g#GRAINLINE, g#PUNCH, g#HARDWARE { pointer-events: none; }`,
       `g#CUT path[data-selected="true"] { stroke: #d97706 !important; stroke-width: 2.2 !important; fill: rgba(217, 119, 6, 0.16) !important; }`,
       `g#CUT path[data-hovered="true"] { stroke: #0284c7 !important; stroke-width: 2.2 !important; fill: rgba(56, 189, 248, 0.16) !important; }`,
     ];

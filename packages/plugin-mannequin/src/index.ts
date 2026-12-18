@@ -250,11 +250,16 @@ export class MannequinService extends Service {
                   : {}),
               };
             }
+            const arms =
+              props.arms !== undefined
+                ? props.arms === true || String(props.arms).toLowerCase() === 'true'
+                : false;
             bodies[block.name] = generateParametricMannequin({
               name: block.name,
               preset,
               overrides,
               externalAsset,
+              arms,
             });
           }
           state.extensions.mannequin = {

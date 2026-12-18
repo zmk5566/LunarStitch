@@ -665,7 +665,7 @@ export function buildSeamGraphFoldedMeshes(
   }
 
   // Bag envelope summary used later by flaps & straps
-  let bagTopY = 0.2;
+  let bagTopY = 0;
   let bagFrontTopZ = 0.04;
   let bagBackTopZ = -0.04;
 
@@ -738,7 +738,7 @@ export function buildSeamGraphFoldedMeshes(
     frames.set(basePanel.name, baseFrame);
     mappers.set(basePanel.name, baseFrame.mapper);
 
-    // 2. Derive front/back inward tilt angle directly from left/right trapezoid topWidth vs bottom width
+    // 2. Derive front/back inward tilt angle directly from left/right trapezoid topWidth or accordion pleat span
     let frontBackTiltRad = 0;
     let wallHeightM = 0.2;
     let topHalfD = baseHalfD;
@@ -749,6 +749,13 @@ export function buildSeamGraphFoldedMeshes(
           const deltaD = (entry.panel.width - entry.panel.topWidth) * 0.5 * 0.001;
           frontBackTiltRad = Math.atan2(deltaD, Math.max(0.05, wallHeightM));
           topHalfD = entry.panel.topWidth * 0.0005;
+        } else if (entry.panel.gussetFold?.kind === 'accordion') {
+          const halfW = entry.panel.width * 0.0005;
+          const pleatM = Math.min(entry.panel.gussetFold.pleatDepthMm * 0.001, halfW * 0.48);
+          const projHalfZ = Math.sqrt(Math.max(1e-6, halfW * halfW - pleatM * pleatM));
+          const deltaD = Math.max(0, halfW - projHalfZ);
+          frontBackTiltRad = Math.atan2(deltaD, Math.max(0.05, wallHeightM));
+          topHalfD = projHalfZ;
         }
       }
     }
@@ -796,11 +803,40 @@ export function buildSeamGraphFoldedMeshes(
         );
       }
       frames.set(p.name, frame);
-      mappers.set(p.name, frame.mapper);
+      if ((entry.side === 'left' || entry.side === 'right') && p.gussetFold?.kind === 'accordion') {
+        // Isometric inward V-pleated accordion side gusset: stitched flat along base (ly=0),
+        // folding smoothly inward along the center valley crease (u=0.5) as ly rises!
+        const outwardX = entry.side === 'left' ? -1 : 1;
+        const xWall = outwardX * (baseHalfW + wallGapM);
+        const yBase = 0.002 + wallGapM;
+        const halfW = p.width * 0.0005;
+        const maxPleatM = Math.min(p.gussetFold.pleatDepthMm * 0.001, halfW * 0.48);
+        const uDirZ = sideUAxis[2]; // -1 or +1
+        const pHeightMm = Math.max(1, p.height);
+        const pWidthMm = Math.max(1, p.width);
+        mappers.set(p.name, (lxMm, lyMm) => {
+          const u = Math.max(0, Math.min(1, lxMm / pWidthMm));
+          const v = Math.max(0, Math.min(1, lyMm / pHeightMm));
+          // Smooth ramp from 0 at base seam to full inward V-pleat depth on upper gusset
+          const ramp = v < 0.42 ? (v / 0.42) * (v / 0.42) * (3 - 2 * (v / 0.42)) : 1;
+          const pleatD = maxPleatM * ramp;
+          // Exact isometric half-span projection in Z so V-fold preserves true 2D leather arc length
+          const projHalfZ = Math.sqrt(Math.max(1e-6, halfW * halfW - pleatD * pleatD));
+          const s = (u - 0.5) * 2; // [-1 .. +1]
+          const z = uDirZ * (s * projHalfZ);
+          const vShape = 1 - Math.abs(s); // 0 at front/back stitched edges, 1 at center valley fold
+          const x = xWall - outwardX * (vShape * pleatD);
+          const y = yBase + lyMm * 0.001;
+          return [x, y, z];
+        });
+      } else {
+        mappers.set(p.name, frame.mapper);
+      }
     }
 
     if (wallEntries.every((w) => w.side !== 'front')) bagFrontTopZ = topHalfD;
     if (wallEntries.every((w) => w.side !== 'back')) bagBackTopZ = -topHalfD;
+    if (bagTopY <= 0.01) bagTopY = 0.2;
   } else {
     // -------------------------------------------------------------------------
     // Topology 3: U-Gusset Satchel (2 face panels joined via inset_open_perimeter to a long gusset strip)
@@ -939,8 +975,13 @@ export function buildSeamGraphFoldedMeshes(
           // Offset exterior lap-sewn strap anchor slightly outside its host wall normal so the
           // strap ribbon's transverse width never clips an interior shaping form at Stage A!
           const hostFrame = frames.get(n.other);
+          const hostDRing = Object.values(ir.hardware ?? {}).find(
+            (h) => h.panel === n.other && h.kind === 'd_ring',
+          );
           if (hostFrame) {
-            pt3 = add3(pt3, scale3(hostFrame.normal, 0.006));
+            // If anchored via an exterior D-ring hardware loop, lift cleanly to the brass D-ring arch!
+            pt3 = add3(pt3, scale3(hostFrame.normal, hostDRing ? 0.011 : 0.006));
+            if (hostDRing) pt3 = add3(pt3, [0, 0.006, 0]);
           }
           const midMine = localPathMidpoint(n.myPath, panel);
           const uMine = (alongX ? midMine.x : midMine.y) / strapSpan;
@@ -990,6 +1031,45 @@ export function buildSeamGraphFoldedMeshes(
         frames.set(panel.name, nf);
         mappers.set(panel.name, nf.mapper);
         layerDepth.set(panel.name, (layerDepth.get(overlayHost) ?? 0) + 1);
+        progressed = true;
+        continue;
+      }
+
+      // Rule C2: Horizontal Top Zipper Gusset Strip (corner/turned seam at top of front/back wall + zipper seam)
+      const hasZipperSeam = incident.some((l) => l.seam.type === 'zipper');
+      const topStripAnchor = hasZipperSeam
+        ? placedNeighbors.find((n) => {
+            const hostFrame = frames.get(n.other);
+            const hostPanel = ir.panels[n.other];
+            if (!hostFrame || !hostPanel) return false;
+            const hostMid = localPathMidpoint(n.otherPath, hostPanel);
+            return (
+              Math.abs(hostFrame.normal[2]) > 0.7 &&
+              hostMid.y > hostPanel.height * 0.75 &&
+              n.link.seam.type !== 'zipper'
+            );
+          })
+        : undefined;
+      if (topStripAnchor) {
+        const hostFrame = frames.get(topStripAnchor.other)!;
+        const hostPanel = ir.panels[topStripAnchor.other];
+        const myMid = localPathMidpoint(topStripAnchor.myPath, panel);
+        const attachAtBottom = myMid.y < panel.height * 0.5;
+        const hostIsFront = hostFrame.normal[2] > 0;
+        const startZ = hostIsFront ? bagFrontTopZ : bagBackTopZ;
+        const inwardZ = hostIsFront ? -1 : 1;
+        const topY = bagTopY + 0.002;
+        const stripOriginZ = attachAtBottom ? startZ : startZ + inwardZ * panel.height * 0.001;
+        const vAxisZ = attachAtBottom ? inwardZ : -inwardZ;
+        const nf = makePlanarFrame(
+          [-panel.width * 0.0005, topY, stripOriginZ],
+          [1, 0, 0],
+          [0, 0, vAxisZ],
+          [0, 1, 0],
+        );
+        frames.set(panel.name, nf);
+        mappers.set(panel.name, nf.mapper);
+        layerDepth.set(panel.name, 1);
         progressed = true;
         continue;
       }

@@ -1,5 +1,10 @@
 import { pointInPolygonOrBoundary, type PanelMesh3D, type Point2D, type Point3D } from '@lunarstitch/core';
-import { sampleMannequinRingPoint, type CompiledMannequin, type MannequinColliderSlice } from './parametric.ts';
+import {
+  evaluateTaperedCapsuleDistance,
+  sampleMannequinRingPoint,
+  type CompiledMannequin,
+  type MannequinColliderSlice,
+} from './parametric.ts';
 
 export interface PanelCollisionReport {
   panelName: string;
@@ -56,78 +61,85 @@ function interpolateColliderSlice(slices: MannequinColliderSlice[], y: number): 
  * the mannequin solid volume. Negative = inside (penetrating) the mannequin.
  */
 export function signedClearanceToMannequinM(mannequin: CompiledMannequin, pt: Point3D): number {
-  const { slices, bounds } = mannequin.colliderProxy;
-  const minY = bounds.min.y;
-  const maxY = bounds.max.y;
+  const { slices, arms } = mannequin.colliderProxy;
+  const minY = slices[0].y;
+  const maxY = slices[slices.length - 1].y;
 
+  let torsoDist: number;
   // Outside vertical span of the mannequin torso
   if (pt.y < minY) {
     const slice = slices[0];
     const theta = Math.atan2(pt.x, pt.z - slice.zOffset);
     const surf = sampleMannequinRingPoint(slice, theta);
     const radialDist = Math.hypot(pt.x, pt.z - slice.zOffset) - Math.hypot(surf.x, surf.z - slice.zOffset);
-    return Math.hypot(Math.max(0, radialDist), minY - pt.y);
-  }
-  if (pt.y > maxY) {
+    torsoDist = Math.hypot(Math.max(0, radialDist), minY - pt.y);
+  } else if (pt.y > maxY) {
     const slice = slices[slices.length - 1];
     const theta = Math.atan2(pt.x, pt.z - slice.zOffset);
     const surf = sampleMannequinRingPoint(slice, theta);
     const radialDist = Math.hypot(pt.x, pt.z - slice.zOffset) - Math.hypot(surf.x, surf.z - slice.zOffset);
-    return Math.hypot(Math.max(0, radialDist), pt.y - maxY);
+    torsoDist = Math.hypot(Math.max(0, radialDist), pt.y - maxY);
+  } else {
+    // Inside mannequin vertical span: compute exact shortest signed distance against the torso triangle mesh
+    const mesh = mannequin.mesh;
+    const pos = mesh.positions;
+    const nrm = mesh.normals;
+    const idx = mesh.indices;
+    const torsoIdxLen = mesh.torsoIndexCount ?? idx.length;
+
+    let bestDistSq = Number.POSITIVE_INFINITY;
+    let bestSign = 1;
+    const band = 0.045; // 4.5 cm vertical search band around pt.y
+
+    for (let t = 0; t < torsoIdxLen; t += 3) {
+      const i0 = idx[t] * 3;
+      const i1 = idx[t + 1] * 3;
+      const i2 = idx[t + 2] * 3;
+      const y0 = pos[i0 + 1];
+      const y1 = pos[i1 + 1];
+      const y2 = pos[i2 + 1];
+      if (Math.max(y0, y1, y2) < pt.y - band || Math.min(y0, y1, y2) > pt.y + band) continue;
+
+      const closest = closestPointOnTriangle(
+        pt,
+        { x: pos[i0], y: y0, z: pos[i0 + 2] },
+        { x: pos[i1], y: y1, z: pos[i1 + 2] },
+        { x: pos[i2], y: y2, z: pos[i2 + 2] },
+      );
+      const dx = pt.x - closest.x;
+      const dy = pt.y - closest.y;
+      const dz = pt.z - closest.z;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        const nx = nrm[i0] + nrm[i1] + nrm[i2];
+        const ny = nrm[i0 + 1] + nrm[i1 + 1] + nrm[i2 + 1];
+        const nz = nrm[i0 + 2] + nrm[i1 + 2] + nrm[i2 + 2];
+        const dot = dx * nx + dy * ny + dz * nz;
+        bestSign = dot >= 0 ? 1 : -1;
+      }
+    }
+
+    // Exact 2D cross-section polygon containment check at height pt.y
+    const slice = interpolateColliderSlice(slices, pt.y);
+    const ringPoly: Point2D[] = [];
+    for (let i = 0; i < 48; i += 1) {
+      const p = sampleMannequinRingPoint(slice, (i / 48) * Math.PI * 2);
+      ringPoly.push({ x: p.x, y: p.z });
+    }
+    const inside = pointInPolygonOrBoundary({ x: pt.x, y: pt.z }, ringPoly, 1e-5);
+    bestSign = inside ? -1 : 1;
+    torsoDist = bestSign * Math.sqrt(bestDistSq);
   }
 
-  // Inside mannequin vertical span: compute exact shortest signed distance against the real mannequin triangle mesh
-  // filtered to a tight vertical band around pt.y for fast exact evaluation.
-  const mesh = mannequin.mesh;
-  const pos = mesh.positions;
-  const nrm = mesh.normals;
-  const idx = mesh.indices;
-
-  let bestDistSq = Number.POSITIVE_INFINITY;
-  let bestSign = 1;
-  const band = 0.045; // 4.5 cm vertical search band around pt.y
-
-  for (let t = 0; t < idx.length; t += 3) {
-    const i0 = idx[t] * 3;
-    const i1 = idx[t + 1] * 3;
-    const i2 = idx[t + 2] * 3;
-    const y0 = pos[i0 + 1];
-    const y1 = pos[i1 + 1];
-    const y2 = pos[i2 + 1];
-    if (Math.max(y0, y1, y2) < pt.y - band || Math.min(y0, y1, y2) > pt.y + band) continue;
-
-    const closest = closestPointOnTriangle(
-      pt,
-      { x: pos[i0], y: y0, z: pos[i0 + 2] },
-      { x: pos[i1], y: y1, z: pos[i1 + 2] },
-      { x: pos[i2], y: y2, z: pos[i2 + 2] },
-    );
-    const dx = pt.x - closest.x;
-    const dy = pt.y - closest.y;
-    const dz = pt.z - closest.z;
-    const dSq = dx * dx + dy * dy + dz * dz;
-    if (dSq < bestDistSq) {
-      bestDistSq = dSq;
-      // Average vertex normal at closest triangle gives reliable outward sign
-      const nx = nrm[i0] + nrm[i1] + nrm[i2];
-      const ny = nrm[i0 + 1] + nrm[i1 + 1] + nrm[i2 + 1];
-      const nz = nrm[i0 + 2] + nrm[i1 + 2] + nrm[i2 + 2];
-      const dot = dx * nx + dy * ny + dz * nz;
-      bestSign = dot >= 0 ? 1 : -1;
+  let best = torsoDist;
+  if (arms && arms.length > 0) {
+    for (const arm of arms) {
+      const armRes = evaluateTaperedCapsuleDistance(arm, pt.x, pt.y, pt.z);
+      if (armRes.distanceM < best) best = armRes.distanceM;
     }
   }
-
-  // Exact 2D cross-section polygon containment check at height pt.y (immune to ellipse polar vs parametric angle distortion)
-  const slice = interpolateColliderSlice(slices, pt.y);
-  const ringPoly: Point2D[] = [];
-  for (let i = 0; i < 48; i += 1) {
-    const p = sampleMannequinRingPoint(slice, (i / 48) * Math.PI * 2);
-    ringPoly.push({ x: p.x, y: p.z });
-  }
-  const inside = pointInPolygonOrBoundary({ x: pt.x, y: pt.z }, ringPoly, 1e-5);
-  bestSign = inside ? -1 : 1;
-
-  return bestSign * Math.sqrt(bestDistSq);
+  return best;
 }
 
 /**
@@ -147,6 +159,8 @@ export function enforceMannequinClearance(
 
   const meshPos = mannequin.mesh.positions;
   const meshIdx = mannequin.mesh.indices;
+  const torsoIdxLen = mannequin.mesh.torsoIndexCount ?? meshIdx.length;
+  const arms = mannequin.colliderProxy.arms;
 
   for (let i = 0; i < vCount; i += 1) {
     const pt: Point3D = {
@@ -154,14 +168,29 @@ export function enforceMannequinClearance(
       y: outPositions[i * 3 + 1],
       z: outPositions[i * 3 + 2],
     };
+    // First project cleanly out of any penetrating/too-close arm capsule along exact analytical normal
+    if (arms && arms.length > 0) {
+      for (const arm of arms) {
+        const res = evaluateTaperedCapsuleDistance(arm, pt.x, pt.y, pt.z);
+        if (res.distanceM < minClearanceM) {
+          const push = minClearanceM - res.distanceM;
+          pt.x += res.nx * push;
+          pt.y += res.ny * push;
+          pt.z += res.nz * push;
+          outPositions[i * 3] = pt.x;
+          outPositions[i * 3 + 1] = pt.y;
+          outPositions[i * 3 + 2] = pt.z;
+        }
+      }
+    }
     const clearance = signedClearanceToMannequinM(mannequin, pt);
     if (clearance >= minClearanceM) continue;
 
-    // Find exact closest point on mannequin mesh in local vertical band
+    // Find exact closest point on torso mesh in local vertical band
     let bestDistSq = Number.POSITIVE_INFINITY;
     let closestPt: Point3D = { x: 0, y: pt.y, z: 0 };
     const band = 0.05;
-    for (let t = 0; t < meshIdx.length; t += 3) {
+    for (let t = 0; t < torsoIdxLen; t += 3) {
       const i0 = meshIdx[t] * 3;
       const i1 = meshIdx[t + 1] * 3;
       const i2 = meshIdx[t + 2] * 3;
@@ -261,15 +290,34 @@ export function enforceMannequinClearance(
         y: outPositions[vIdx * 3 + 1],
         z: outPositions[vIdx * 3 + 2],
       };
-      const clampedY = Math.max(bounds.min.y, Math.min(bounds.max.y, pt.y));
-      const slice = interpolateColliderSlice(slices, clampedY);
-      let nx = pt.x;
-      let ny = pt.y >= bounds.max.y - 0.16 ? 0.45 : 0;
-      let nz = pt.z - slice.zOffset;
-      const len = Math.hypot(nx, ny, nz) || 1;
-      nx /= len;
-      ny /= len;
-      nz /= len;
+      let nx = 0;
+      let ny = 0;
+      let nz = 0;
+      let usedArmNormal = false;
+      if (arms && arms.length > 0) {
+        let bestArmD = 0.015;
+        for (const arm of arms) {
+          const res = evaluateTaperedCapsuleDistance(arm, pt.x, pt.y, pt.z);
+          if (res.distanceM < bestArmD) {
+            bestArmD = res.distanceM;
+            nx = res.nx;
+            ny = res.ny;
+            nz = res.nz;
+            usedArmNormal = true;
+          }
+        }
+      }
+      if (!usedArmNormal) {
+        const clampedY = Math.max(bounds.min.y, Math.min(bounds.max.y, pt.y));
+        const slice = interpolateColliderSlice(slices, clampedY);
+        nx = pt.x;
+        ny = pt.y >= bounds.max.y - 0.16 ? 0.45 : 0;
+        nz = pt.z - slice.zOffset;
+        const len = Math.hypot(nx, ny, nz) || 1;
+        nx /= len;
+        ny /= len;
+        nz /= len;
+      }
       const liftM = 0.003;
       outPositions[vIdx * 3] += nx * liftM;
       outPositions[vIdx * 3 + 1] += ny * liftM;

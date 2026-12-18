@@ -1,6 +1,7 @@
 import type { CompiledSupportForm, SupportFormCollider } from '@lunarstitch/core';
 import {
   evaluateSupportFormSdf,
+  evaluateTaperedCapsuleDistance,
   sampleMannequinRingPoint,
   type CompiledMannequin,
   type MannequinColliderSlice,
@@ -56,8 +57,9 @@ function interpolateSlice(slices: MannequinColliderSlice[], y: number): Mannequi
  */
 export function buildFastMannequinCollider(mannequin: CompiledMannequin): FastCollider {
   const slices = mannequin.colliderProxy.slices;
-  const minY = mannequin.colliderProxy.bounds.min.y;
-  const maxY = mannequin.colliderProxy.bounds.max.y;
+  const arms = mannequin.colliderProxy.arms ?? [];
+  const minY = slices.length > 0 ? slices[0].y : mannequin.colliderProxy.bounds.min.y;
+  const maxY = slices.length > 0 ? slices[slices.length - 1].y : mannequin.colliderProxy.bounds.max.y;
   const nY = 96;
   const nA = 128;
   const nRaw = 256;
@@ -326,10 +328,46 @@ export function buildFastMannequinCollider(mannequin: CompiledMannequin): FastCo
         bestNz = bnz;
       }
       const nLen = Math.hypot(bestNx, bestNy, bestNz) || 1;
-      out.distanceM = inside ? -dist : dist;
-      out.nx = bestNx / nLen;
-      out.ny = bestNy / nLen;
-      out.nz = bestNz / nLen;
+      let finalDist = inside ? -dist : dist;
+      let finalNx = bestNx / nLen;
+      let finalNy = bestNy / nLen;
+      let finalNz = bestNz / nLen;
+
+      // Exact union with optional tapered anatomical arm capsules (Boltzmann armpit crease smoothing)
+      if (arms.length > 0) {
+        for (let ai = 0; ai < arms.length; ai += 1) {
+          const armRes = evaluateTaperedCapsuleDistance(arms[ai], x, y, z);
+          const diff = armRes.distanceM - finalDist;
+          if (diff < 0.008) {
+            if (armRes.distanceM < finalDist) {
+              // Blend smoothly inside concave armpit fillet (within 8mm of both torso & arm)
+              const wTorso = Math.exp(-Math.max(0, -diff) / 0.0028);
+              const bx = armRes.nx + wTorso * finalNx;
+              const by = armRes.ny + wTorso * finalNy;
+              const bz = armRes.nz + wTorso * finalNz;
+              const bLen = Math.hypot(bx, by, bz) || 1;
+              finalDist = armRes.distanceM;
+              finalNx = bx / bLen;
+              finalNy = by / bLen;
+              finalNz = bz / bLen;
+            } else {
+              const wArm = Math.exp(-diff / 0.0028);
+              const bx = finalNx + wArm * armRes.nx;
+              const by = finalNy + wArm * armRes.ny;
+              const bz = finalNz + wArm * armRes.nz;
+              const bLen = Math.hypot(bx, by, bz) || 1;
+              finalNx = bx / bLen;
+              finalNy = by / bLen;
+              finalNz = bz / bLen;
+            }
+          }
+        }
+      }
+
+      out.distanceM = finalDist;
+      out.nx = finalNx;
+      out.ny = finalNy;
+      out.nz = finalNz;
       return true;
     },
   };
@@ -816,6 +854,11 @@ export class TriangleSpatialHash {
     vertexCount: number;
     samePanelNbrOff: Int32Array;
     samePanelNbrIdx: Int32Array;
+    /** Optional per-vertex & per-triangle garment stacking layer index (0 = inner, 1+ = outer). */
+    layerOrderOfVertex?: Int32Array;
+    triLayerOrder?: Int32Array;
+    bodyCenterZ?: number;
+    bodyShoulderY?: number;
     out: VertexTriangleContact[];
   }): number {
     const {
@@ -838,11 +881,16 @@ export class TriangleSpatialHash {
       vertexCount,
       samePanelNbrOff,
       samePanelNbrIdx,
+      layerOrderOfVertex,
+      triLayerOrder,
+      bodyCenterZ = 0,
+      bodyShoulderY = 1.43,
       out,
     } = params;
 
-    const captureExtraM = 0.004; // 4mm broad capture band beyond thickness margin
-    const maxPadM = 0.009;
+    const isMultiLayer = Boolean(layerOrderOfVertex && triLayerOrder);
+    const captureExtraM = isMultiLayer ? 0.0045 : 0.004;
+    const maxPadM = isMultiLayer ? 0.011 : 0.009;
     this.build(pos, triV0, triV1, triV2, triCount, maxPadM);
 
     const inv = this.invCell;
@@ -918,12 +966,12 @@ export class TriangleSpatialHash {
       let best0Dist = Number.POSITIVE_INFINITY;
       let best0Sep = 0;
       let best0Tri = -1;
-      let b0w0 = 0, b0w1 = 0, b0w2 = 0, b0nx = 0, b0ny = 1, b0nz = 0, b0minD = 0;
+      let b0w0 = 0, b0w1 = 0, b0w2 = 0, b0nx = 0, b0ny = 1, b0nz = 0, b0minD = 0, b0Scale = 1;
 
       let best1Dist = Number.POSITIVE_INFINITY;
       let best1Sep = 0;
       let best1Tri = -1;
-      let b1w0 = 0, b1w1 = 0, b1w2 = 0, b1nx = 0, b1ny = 1, b1nz = 0, b1minD = 0;
+      let b1w0 = 0, b1w1 = 0, b1w2 = 0, b1nx = 0, b1ny = 1, b1nz = 0, b1minD = 0, b1Scale = 1;
 
       for (let k = 0; k < list.length; k += 1) {
         const t = list[k];
@@ -939,6 +987,9 @@ export class TriangleSpatialHash {
         if (pV === pT) continue; // Focus V-T barriers on inter-panel layer separation (zero same-panel fold artifacts!)
 
         let minDist: number;
+        const layerV = layerOrderOfVertex ? layerOrderOfVertex[v] : 0;
+        const layerT = triLayerOrder ? triLayerOrder[t] : 0;
+        const crossGarmentLayer = layerV !== layerT;
         const pairKey = pV < pT ? pV * 1024 + pT : pT * 1024 + pV;
         const seamJoined = seamConnectedPanels.has(pairKey);
         if (seamJoined) {
@@ -946,6 +997,9 @@ export class TriangleSpatialHash {
           // below lap targetGapM = 0.55*(tA+tB) so stacked layers prevent crossing without tug-of-war!
           if (seamV || triHasSeamVert[t] === 1) continue;
           minDist = (tV + triThickness[t]) * 0.42;
+        } else if (crossGarmentLayer) {
+          // Stacked multi-layer garments (e.g. outer vest over inner shirt): smooth 3.4mm cloth-on-cloth loft
+          minDist = (tV + triThickness[t]) * 0.5 + 0.0034;
         } else {
           // Non-connected panels (e.g., flap vs front, strap vs body, inner pocket vs exterior wall):
           // include extra margin to keep Viewport3D's -t/2 suede back-shell cleanly separated too!
@@ -1005,8 +1059,27 @@ export class TriangleSpatialHash {
         let nx: number;
         let ny: number;
         let nz: number;
+        let kScale = 1;
         const onInterior = cp.w0 > 0.02 && cp.w1 > 0.02 && cp.w2 > 0.02;
-        if (onInterior && Math.abs(prevDot) > 1e-5) {
+        if (crossGarmentLayer) {
+          // C1-smooth barycentric edge feathering eliminates discontinuous 0 <-> 100% contact
+          // chatter when staggered garment hems/armholes slide across each other's boundary edges!
+          const minW = Math.min(cp.w0, cp.w1, cp.w2);
+          if (minW <= 1e-4) continue;
+          const feather = Math.min(1, minW / 0.16);
+          kScale = 0.28 * feather * feather;
+          const ox = cp.qx;
+          const shT = Math.max(0, Math.min(1, (cp.qy - (bodyShoulderY - 0.1)) / 0.1));
+          const oy = 0.6 * shT;
+          const oz = cp.qz - bodyCenterZ;
+          const wantSign = layerV > layerT ? 1 : -1;
+          const outDot = tnx * ox + tny * oy + tnz * oz;
+          const orient =
+            Math.abs(outDot) > 0.02 ? (outDot >= 0 ? 1 : -1) * wantSign : prevDot >= 0 ? 1 : -1;
+          nx = orient * tnx;
+          ny = orient * tny;
+          nz = orient * tnz;
+        } else if (onInterior && Math.abs(prevDot) > 1e-5) {
           // Projecting cleanly onto the triangle interior: orient exact face normal using prevPos side memory
           const sign = prevDot >= 0 ? 1 : -1;
           nx = sign * tnx;
@@ -1037,14 +1110,14 @@ export class TriangleSpatialHash {
             best1Tri = best0Tri;
             b1w0 = b0w0; b1w1 = b0w1; b1w2 = b0w2;
             b1nx = b0nx; b1ny = b0ny; b1nz = b0nz;
-            b1minD = b0minD;
+            b1minD = b0minD; b1Scale = b0Scale;
           }
           best0Dist = dist;
           best0Sep = sepCur;
           best0Tri = t;
           b0w0 = cp.w0; b0w1 = cp.w1; b0w2 = cp.w2;
           b0nx = nx; b0ny = ny; b0nz = nz;
-          b0minD = minDist;
+          b0minD = minDist; b0Scale = kScale;
         } else if (
           dist < best1Dist &&
           (best0Tri < 0 ||
@@ -1056,7 +1129,7 @@ export class TriangleSpatialHash {
           best1Tri = t;
           b1w0 = cp.w0; b1w1 = cp.w1; b1w2 = cp.w2;
           b1nx = nx; b1ny = ny; b1nz = nz;
-          b1minD = minDist;
+          b1minD = minDist; b1Scale = kScale;
         }
       }
 
@@ -1064,14 +1137,16 @@ export class TriangleSpatialHash {
         const a = triV0[best0Tri];
         const b = triV1[best0Tri];
         const c = triV2[best0Tri];
-        const kVt = Math.min(2200, 0.35 * 0.5 * (contactStiffOfVertex[v] + contactStiffOfVertex[a]));
+        const kVt =
+          b0Scale * Math.min(2200, 0.35 * 0.5 * (contactStiffOfVertex[v] + contactStiffOfVertex[a]));
         writeContact(v, a, b, c, b0w0, b0w1, b0w2, b0nx, b0ny, b0nz, b0minD, kVt, best0Sep);
       }
       if (best1Tri >= 0) {
         const a = triV0[best1Tri];
         const b = triV1[best1Tri];
         const c = triV2[best1Tri];
-        const kVt = Math.min(2200, 0.35 * 0.5 * (contactStiffOfVertex[v] + contactStiffOfVertex[a]));
+        const kVt =
+          b1Scale * Math.min(2200, 0.35 * 0.5 * (contactStiffOfVertex[v] + contactStiffOfVertex[a]));
         writeContact(v, a, b, c, b1w0, b1w1, b1w2, b1nx, b1ny, b1nz, b1minD, kVt, best1Sep);
       }
     }

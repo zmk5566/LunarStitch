@@ -448,6 +448,10 @@ export class UnifiedAvbdThinShellSolver {
   private readonly mass: Float64Array;
   private readonly invMass: Float64Array;
   private readonly panelIdOfVertex: Int32Array;
+  private readonly layerOrderOfVertex: Int32Array;
+  private maxLayerOrder = 0;
+  private bodyCenterZ = 0;
+  private bodyShoulderY = 1.43;
   private readonly thicknessOfVertex: Float32Array;
   private readonly frictionOfVertex: Float32Array;
   private readonly dampingOfVertex: Float32Array;
@@ -521,6 +525,7 @@ export class UnifiedAvbdThinShellSolver {
   private triV1!: Int32Array;
   private triV2!: Int32Array;
   private triPanel!: Int32Array;
+  private triLayerOrder!: Int32Array;
   private triThickness!: Float32Array;
   private triContactK!: Float64Array;
   private triHasSeamVert!: Uint8Array;
@@ -629,6 +634,7 @@ export class UnifiedAvbdThinShellSolver {
     this.mass = new Float64Array(this.vertexCount);
     this.invMass = new Float64Array(this.vertexCount);
     this.panelIdOfVertex = new Int32Array(this.vertexCount);
+    this.layerOrderOfVertex = new Int32Array(this.vertexCount);
     this.thicknessOfVertex = new Float32Array(this.vertexCount);
     this.frictionOfVertex = new Float32Array(this.vertexCount);
     this.dampingOfVertex = new Float32Array(this.vertexCount);
@@ -653,6 +659,14 @@ export class UnifiedAvbdThinShellSolver {
     for (const m of mannequins) {
       this.colliders.push(buildFastMannequinCollider(m));
       this.colliderDynamicBodyIdx.push(-1);
+    }
+    if (mannequins.length > 0) {
+      const m0 = mannequins[0];
+      const sh = m0.landmarks.shoulder_l?.position;
+      if (sh) {
+        this.bodyShoulderY = sh.y;
+        this.bodyCenterZ = sh.z;
+      }
     }
     for (let fIdx = 0; fIdx < supportForms.length; fIdx += 1) {
       const f = supportForms[fIdx];
@@ -899,9 +913,14 @@ export class UnifiedAvbdThinShellSolver {
       // Moderate stiffness (~2.5x membrane E) equilibrates at ~0.05-0.15mm depth with exact physical normal force & zero chatter
       const contactK = Math.max(1800, Math.min(35000, 2.5 * panelMembraneE[pIdx]));
 
+      const pLayerOrder = p.layerOrder ?? 0;
+      if (pLayerOrder > this.maxLayerOrder) this.maxLayerOrder = pLayerOrder;
       for (let v = vStart; v < vEnd; v += 1) {
         const d = this.dofOfVertex[v];
         this.panelIdOfVertex[d] = pIdx;
+        if (pLayerOrder > this.layerOrderOfVertex[d]) {
+          this.layerOrderOfVertex[d] = pLayerOrder;
+        }
         this.thicknessOfVertex[d] = Math.max(this.thicknessOfVertex[d], mech.thicknessM);
         this.frictionOfVertex[d] =
           this.frictionOfVertex[d] > 0
@@ -1180,11 +1199,16 @@ export class UnifiedAvbdThinShellSolver {
       this.seamConnectedPanels.add(idxA < idxB ? idxA * 1024 + idxB : idxB * 1024 + idxA);
 
       const isLap = sz.construction === 'lap';
-      const targetGapM = isLap ? (pA.mechanics.thicknessM + pB.mechanics.thicknessM) * 0.55 : 0;
+      const isZipper = sz.seamType === 'zipper';
+      const targetGapM = isZipper
+        ? 0.005
+        : isLap
+          ? (pA.mechanics.thicknessM + pB.mechanics.thicknessM) * 0.55
+          : 0;
       const avgE = 0.5 * (panelMembraneE[idxA] + panelMembraneE[idxB]);
       const seamBaseMu = Math.max(
         2200,
-        Math.min(36000, (sz.construction === 'free' ? 2.0 : 3.8) * avgE),
+        Math.min(36000, (isZipper ? 4.4 : sz.construction === 'free' ? 2.0 : 3.8) * avgE),
       );
 
       for (const pair of sz.pairs) {
@@ -1665,6 +1689,7 @@ export class UnifiedAvbdThinShellSolver {
     const tv1: number[] = [];
     const tv2: number[] = [];
     const tPanel: number[] = [];
+    const tLayer: number[] = [];
     const tThick: number[] = [];
     const tK: number[] = [];
     const tSeam: number[] = [];
@@ -1685,6 +1710,7 @@ export class UnifiedAvbdThinShellSolver {
         tv1.push(i1);
         tv2.push(i2);
         tPanel.push(pIdx);
+        tLayer.push(p.layerOrder ?? 0);
         tThick.push(p.mechanics.thicknessM);
         tK.push(
           Math.max(
@@ -1719,6 +1745,7 @@ export class UnifiedAvbdThinShellSolver {
     this.triV1 = Int32Array.from(tv1);
     this.triV2 = Int32Array.from(tv2);
     this.triPanel = Int32Array.from(tPanel);
+    this.triLayerOrder = Int32Array.from(tLayer);
     this.triThickness = Float32Array.from(tThick);
     this.triContactK = Float64Array.from(tK);
     this.triHasSeamVert = Uint8Array.from(tSeam);
@@ -2436,6 +2463,14 @@ export class UnifiedAvbdThinShellSolver {
         vertexCount: nVerts,
         samePanelNbrOff: this.samePanelNbrOff,
         samePanelNbrIdx: this.samePanelNbrIdx,
+        ...(this.maxLayerOrder > 0
+          ? {
+              layerOrderOfVertex: this.layerOrderOfVertex,
+              triLayerOrder: this.triLayerOrder,
+              bodyCenterZ: this.bodyCenterZ,
+              bodyShoulderY: this.bodyShoulderY,
+            }
+          : {}),
         out: this.vtContacts,
       });
 
@@ -2479,6 +2514,12 @@ export class UnifiedAvbdThinShellSolver {
       pos[v3 + 1] = pinned[1];
       pos[v3 + 2] = pinned[2];
       return false;
+    }
+    if (this.maxLayerOrder > 0) {
+      const lOrder = this.layerOrderOfVertex[vi];
+      if (lOrder > 0 && this.simTimeSeconds < lOrder * 0.24) {
+        return false;
+      }
     }
 
     const px = pos[v3];
@@ -3046,10 +3087,22 @@ export class UnifiedAvbdThinShellSolver {
       const phi = vc.minDist - sep;
       if (phi > 0) {
         inContact = true;
-        // Signed weight: -1 on vertex `v` (pushes along +n), +w_r on triangle corners (pushes along -n)
+        // Signed weight: -1 on vertex `v` (pushes along +n), +w_r on triangle corners (pushes along -n).
+        // For sequential multi-layer garment stacking, the outer garment lifts cleanly over
+        // the settled inner garment (`outer = 1.0`, `inner = 0.0`), eliminating mannequin-sandwich
+        // chatter while keeping BOTH vertex-to-inner and inner-to-outer checks active on outer DOFs!
+        const crossLayer =
+          this.maxLayerOrder > 0 &&
+          this.layerOrderOfVertex[vc.v] !== this.layerOrderOfVertex[vc.a];
+        const isInnerSide =
+          crossLayer &&
+          (role === 0
+            ? this.layerOrderOfVertex[vc.v] < this.layerOrderOfVertex[vc.a]
+            : this.layerOrderOfVertex[vc.a] < this.layerOrderOfVertex[vc.v]);
+        if (isInnerSide) continue;
         const sW = role === 0 ? -1 : role === 1 ? vc.w0 : role === 2 ? vc.w1 : vc.w2;
         const kEff = vc.kVt * vtRamp;
-        const damp = betaVt * invH;
+        const damp = (crossLayer ? betaVt * 2.2 : betaVt) * invH;
         // Unilateral damped normal repulsion with trust-region cap on deep overlap (smooth untangling)
         const phiClamped = phi > 0.008 ? 0.008 : phi;
         const fnRaw = kEff * (phiClamped + damp * (vc.sepPrev - sep));
@@ -3829,13 +3882,17 @@ export class UnifiedAvbdThinShellSolver {
         prevPos[i3 + 2] = pos[i3 + 2];
 
         const pinned = this.pinnedVertices.get(i);
-        if (pinned) {
-          pos[i3] = pinned[0];
-          pos[i3 + 1] = pinned[1];
-          pos[i3 + 2] = pinned[2];
-          yTarget[i3] = pinned[0];
-          yTarget[i3 + 1] = pinned[1];
-          yTarget[i3 + 2] = pinned[2];
+        const lOrder = this.maxLayerOrder > 0 ? this.layerOrderOfVertex[i] : 0;
+        const layerStartSec = lOrder * 0.24;
+        if (pinned || (lOrder > 0 && this.simTimeSeconds < layerStartSec)) {
+          if (pinned) {
+            pos[i3] = pinned[0];
+            pos[i3 + 1] = pinned[1];
+            pos[i3 + 2] = pinned[2];
+          }
+          yTarget[i3] = pos[i3];
+          yTarget[i3 + 1] = pos[i3 + 1];
+          yTarget[i3 + 2] = pos[i3 + 2];
           vel[i3] = 0;
           vel[i3 + 1] = 0;
           vel[i3 + 2] = 0;
@@ -3845,14 +3902,18 @@ export class UnifiedAvbdThinShellSolver {
         const vx = vel[i3] * velCarry;
         const vy = vel[i3 + 1] * velCarry;
         const vz = vel[i3 + 2] * velCarry;
+        const localGy =
+          lOrder > 0
+            ? gY * (0.08 + 0.92 * smoothstep((this.simTimeSeconds - layerStartSec) / 0.22))
+            : effGy;
 
         yTarget[i3] = pos[i3] + vx * h;
-        yTarget[i3 + 1] = pos[i3 + 1] + vy * h + effGy * h * h;
+        yTarget[i3 + 1] = pos[i3 + 1] + vy * h + localGy * h * h;
         yTarget[i3 + 2] = pos[i3 + 2] + vz * h;
 
         // Warm-start x with half inertial prediction (VBD Section 3.3 conservative warm-start)
         pos[i3] += vx * h * 0.5;
-        pos[i3 + 1] += (vy * h + effGy * h * h) * 0.5;
+        pos[i3 + 1] += (vy * h + localGy * h * h) * 0.5;
         pos[i3 + 2] += vz * h * 0.5;
       }
 
@@ -3948,7 +4009,8 @@ export class UnifiedAvbdThinShellSolver {
       ? 1
       : smoothstep(this.simTimeSeconds / Math.max(0.05, this.stitchRampSeconds));
     const pe = this.computePotentialEnergyJ();
-    const loadSettled = stitchProgress >= 0.999 && this.simTimeSeconds >= 0.25;
+    const loadSettled =
+      stitchProgress >= 0.999 && this.simTimeSeconds >= 0.25 + this.maxLayerOrder * 0.32;
 
     if (loadSettled && maxV < 0.025 && ke < 8e-5) {
       this.stableFrameStreak += 1;

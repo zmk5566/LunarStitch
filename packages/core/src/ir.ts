@@ -116,6 +116,8 @@ export interface PanelBodyPlacement {
   offsetMm: number;
   wrapAngleDeg?: number;
   side?: 'center' | 'left' | 'right';
+  /** Multi-layer garment stacking index (0 = base/inner layer, 1 = outer vest/jacket, 2 = overcoat). */
+  layerOrder?: number;
 }
 
 export type PanelReinforcementKind = 'none' | 'bontex' | 'salpa' | 'texon' | 'eva';
@@ -176,6 +178,11 @@ export interface CompiledPanel {
   reinforcement?: CompiledPanelReinforcement;
   /** Optional authored open-edge finishing craft (rolled hem, turned hem, bias binding, overlock). */
   edgeFinish?: CompiledEdgeFinish;
+  /** Optional authored structured leather gusset fold craft (e.g. inward V-pleat accordion gusset). */
+  gussetFold?: {
+    kind: 'accordion';
+    pleatDepthMm: number;
+  };
   metadata?: Record<string, unknown>;
 }
 
@@ -231,7 +238,8 @@ export type HardwareKind =
   | 'stud'
   | 'snap'
   | 'grommet'
-  | 'bartack';
+  | 'bartack'
+  | 'd_ring';
 
 export interface CompiledHardware {
   name: string;
@@ -746,6 +754,8 @@ export interface SolverPanelSpec {
   vertexCount: number;
   triangleOffset: number;
   triangleCount: number;
+  /** Stacking layer index for multi-layer garments (0 = inner base layer, 1+ = outer layers). */
+  layerOrder?: number;
   mechanics: {
     thicknessM: number;
     arealDensityKgM2: number;
