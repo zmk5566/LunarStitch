@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
@@ -129,6 +129,11 @@ interface Viewport3DProps {
   onBeginGrab: (panelName: string, localVertexIdx: number, target: [number, number, number]) => void;
   onMoveGrab: (target: [number, number, number]) => void;
   onEndGrab: () => void;
+  techMode?: boolean;
+  captureSnapshotRef?: MutableRefObject<(() => string | null) | null>;
+  isMaximized?: boolean;
+  onToggleMaximize?: () => void;
+  onCollapsePane?: () => void;
 }
 
 const STRAIN_STOPS = {
@@ -327,6 +332,11 @@ export function Viewport3D({
   onBeginGrab,
   onMoveGrab,
   onEndGrab,
+  techMode = false,
+  captureSnapshotRef,
+  isMaximized = false,
+  onToggleMaximize,
+  onCollapsePane,
 }: Viewport3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stlInputRef = useRef<HTMLInputElement | null>(null);
@@ -350,6 +360,12 @@ export function Viewport3D({
   useEffect(() => {
     setArmDisplayMode(defaultArmMode);
   }, [projectKey, defaultArmMode]);
+
+  useEffect(() => {
+    if (!techMode && displayMode === 'mesh') {
+      setDisplayMode('material');
+    }
+  }, [techMode, displayMode]);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const textureLibRef = useRef<StudioSurfaceTextureLibrary | null>(null);
@@ -707,6 +723,18 @@ export function Viewport3D({
     };
     animate();
 
+    if (captureSnapshotRef) {
+      captureSnapshotRef.current = () => {
+        try {
+          controls.update();
+          renderer.render(scene, camera);
+          return renderer.domElement.toDataURL('image/png');
+        } catch {
+          return null;
+        }
+      };
+    }
+
     const resizeObserver = new ResizeObserver(() => {
       const w = Math.max(1, container.clientWidth);
       const h = Math.max(1, container.clientHeight);
@@ -717,6 +745,9 @@ export function Viewport3D({
     resizeObserver.observe(container);
 
     return () => {
+      if (captureSnapshotRef) {
+        captureSnapshotRef.current = null;
+      }
       cancelAnimationFrame(frameId);
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
@@ -927,7 +958,7 @@ export function Viewport3D({
         group.add(new THREE.Line(lineGeo, lineMat));
       }
 
-      if (showLandmarks) {
+      if (techMode && showLandmarks) {
         const lmGeo = new THREE.SphereGeometry(0.007, 10, 10);
         const lmMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
         for (const lm of Object.values(mannequin.landmarks)) {
@@ -1521,6 +1552,7 @@ export function Viewport3D({
     materialKey,
     showLandmarks,
     showStitches,
+    techMode,
     displayMode,
     applyCameraPreset,
   ]);
@@ -1862,20 +1894,22 @@ export function Viewport3D({
               className={displayMode === 'material' ? 'active' : ''}
               onClick={() => setDisplayMode('material')}
             >
-              Material
+              {techMode ? 'Material' : 'Drape'}
             </button>
             <button
               className={displayMode === 'strain' ? 'active' : ''}
               onClick={() => setDisplayMode('strain')}
             >
-              Strain
+              {techMode ? 'Strain' : 'Fit Map'}
             </button>
-            <button
-              className={displayMode === 'mesh' ? 'active' : ''}
-              onClick={() => setDisplayMode('mesh')}
-            >
-              Mesh
-            </button>
+            {techMode && (
+              <button
+                className={displayMode === 'mesh' ? 'active' : ''}
+                onClick={() => setDisplayMode('mesh')}
+              >
+                Mesh
+              </button>
+            )}
           </div>
 
           {!mannequin && (
@@ -1898,7 +1932,7 @@ export function Viewport3D({
           )}
         </div>
 
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
           {displayMode === 'material' && (
             <button
               className={showStitches ? 'primary' : ''}
@@ -1908,7 +1942,7 @@ export function Viewport3D({
               {showStitches ? 'Stitches' : 'Stitches: Off'}
             </button>
           )}
-          {mannequin && (
+          {techMode && mannequin && (
             <button onClick={() => setShowLandmarks((v) => !v)}>
               {showLandmarks ? 'Landmarks' : 'Landmarks: Off'}
             </button>
@@ -1938,13 +1972,13 @@ export function Viewport3D({
                       : 'dynamic';
                 onChangeSupportFormMode(next);
               }}
-              title="Cycle inner payload mode: Dynamic (6-DOF gravity-coupled) → Static (fixed shaping last) → Out (empty bag)"
+              title="Cycle inner payload mode: Dynamic (gravity-coupled) → Static (shaping last) → Empty"
             >
-              Payload:{' '}
+              {techMode ? 'Payload' : 'Stuffing'}:{' '}
               {supportFormMode === 'dynamic'
                 ? 'Dynamic'
                 : supportFormMode === 'static'
-                  ? 'Static'
+                  ? 'Fixed'
                   : 'Empty'}
             </button>
           )}
@@ -1960,23 +1994,23 @@ export function Viewport3D({
                 title={
                   anyButton
                     ? closuresEngagedCount > 0
-                      ? 'Shirt buttons fastened through overlapping left placket — click to unbutton (or drag placket open with Grab in Interactive mode)'
-                      : 'Shirt buttons unbuttoned — click to button up overlapping placket'
+                      ? 'Shirt buttons fastened — click to unbutton (or pull placket open in Live mode)'
+                      : 'Shirt buttons unbuttoned — click to button up'
                     : anyMagnetic
                       ? closuresEngagedCount > 0
-                        ? 'Magnetic snaps closed — click to open (or drag flap outward with Grab in Interactive mode!)'
-                        : 'Magnetic snaps open — click to close (or drag flap near front studs to auto-snap!)'
+                        ? 'Magnetic snaps closed — click to open'
+                        : 'Magnetic snaps open — click to close'
                       : closuresEngagedCount > 0
                         ? 'Mechanical tuck-locks latched — click to unlock'
                         : 'Mechanical tuck-locks unlocked — click to latch'
                 }
               >
-                {label}: {closuresEngagedCount > 0 ? 'Closed' : 'Open'} ({closuresEngagedCount}/
-                {closuresTotalCount})
+                {label}: {closuresEngagedCount > 0 ? 'Closed' : 'Open'}
+                {techMode ? ` (${closuresEngagedCount}/${closuresTotalCount})` : ''}
               </button>
             );
           })()}
-          {!mannequin && (
+          {techMode && !mannequin && (
             <>
               <input
                 ref={stlInputRef}
@@ -1997,7 +2031,7 @@ export function Viewport3D({
               </button>
             </>
           )}
-          {seamAudit && seamAudit.totalSeams > 0 && arrangementMode !== 'flat-sheet' && (
+          {techMode && seamAudit && seamAudit.totalSeams > 0 && arrangementMode !== 'flat-sheet' && (
             <span
               className="pane-chip"
               title={`Stage A pre-stitch residual across ${seamAudit.totalSeams} seams (max ${seamAudit.globalMaxGapMm.toFixed(1)}mm)`}
@@ -2005,7 +2039,7 @@ export function Viewport3D({
               Seams: {seamAudit.globalMeanGapMm.toFixed(1)}mm
             </span>
           )}
-          {collisionAudit && (
+          {techMode && collisionAudit && (
             <span
               className={`pane-chip ${collisionAudit.collisionFree ? 'status-pill ok' : 'status-pill err'}`}
               title={`Penetrating vertices: ${collisionAudit.totalPenetratingVertices}, intersecting triangles: ${collisionAudit.totalIntersectingTriangles}`}
@@ -2014,6 +2048,32 @@ export function Viewport3D({
                 ? `Collision: 0 · +${collisionAudit.minClearanceMm.toFixed(1)}mm`
                 : `Collision: ${collisionAudit.totalIntersectingTriangles} tris · ${collisionAudit.minClearanceMm.toFixed(1)}mm`}
             </span>
+          )}
+          {(onToggleMaximize || onCollapsePane) && (
+            <div className="pane-win-controls" role="group" aria-label="3D pane window controls">
+              {onToggleMaximize && (
+                <button
+                  type="button"
+                  className="pane-win-btn"
+                  onClick={onToggleMaximize}
+                  title={isMaximized ? 'Restore split 3D + 2D view' : 'Expand 3D view'}
+                  aria-label={isMaximized ? 'Restore 3D + 2D split view' : 'Expand 3D view'}
+                >
+                  {isMaximized ? '⤡' : '⤢'}
+                </button>
+              )}
+              {onCollapsePane && !isMaximized && (
+                <button
+                  type="button"
+                  className="pane-win-btn"
+                  onClick={onCollapsePane}
+                  title="Collapse 3D view (show 2D pattern only)"
+                  aria-label="Collapse 3D view"
+                >
+                  –
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -2024,29 +2084,57 @@ export function Viewport3D({
             className="swatch-dot"
             style={{ background: linearRgbToHex(hoveredAppearance.baseColorFactor) }}
           />
-          <strong>{hoveredSurface.panelName}</strong>
+          <strong>
+            {techMode
+              ? hoveredSurface.panelName
+              : hoveredSurface.panelName
+                  .split('_')
+                  .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+                  .join(' ')}
+          </strong>
           <span className="hud-sep">·</span>
-          <span className="hud-mat">{hoveredAppearance.material}</span>
-          <span className="hud-sep">·</span>
-          <span className="hud-coord">
-            2D ({hoveredSurface.localXMm.toFixed(0)}, {hoveredSurface.localYMm.toFixed(0)}) mm
+          <span className="hud-mat">
+            {techMode
+              ? hoveredAppearance.material
+              : hoveredAppearance.material
+                  .split('_')
+                  .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+                  .join(' ')}
           </span>
-          <span className="hud-sep">·</span>
-          <span className="hud-strain">
-            <span
-              className="swatch-dot"
-              style={{
-                width: 8,
-                height: 8,
-                background: strainColorHex(hoveredSurface.stretchMax, hoveredSurface.stretchMin),
-              }}
-            />
-            σ₁ {hoveredSurface.stretchMax.toFixed(2)}×
-          </span>
+          {(techMode || displayMode === 'strain') && (
+            <>
+              {techMode && (
+                <>
+                  <span className="hud-sep">·</span>
+                  <span className="hud-coord">
+                    2D ({hoveredSurface.localXMm.toFixed(0)}, {hoveredSurface.localYMm.toFixed(0)}) mm
+                  </span>
+                </>
+              )}
+              <span className="hud-sep">·</span>
+              <span className="hud-strain">
+                <span
+                  className="swatch-dot"
+                  style={{
+                    width: 8,
+                    height: 8,
+                    background: strainColorHex(hoveredSurface.stretchMax, hoveredSurface.stretchMin),
+                  }}
+                />
+                {techMode
+                  ? `σ₁ ${hoveredSurface.stretchMax.toFixed(2)}×`
+                  : hoveredSurface.stretchMax > 1.25
+                    ? 'Tight'
+                    : hoveredSurface.stretchMax > 1.08
+                      ? 'Snug'
+                      : 'Balanced'}
+              </span>
+            </>
+          )}
         </div>
       )}
 
-      {displayMode === 'material' && (
+      {techMode && displayMode === 'material' && (
         <div className="viewport-bottom-left">
           <span className="pane-chip" title="Active 3D material surface status">
             {pbrSurfaceSummary}
@@ -2054,7 +2142,7 @@ export function Viewport3D({
         </div>
       )}
 
-      {displayMode === 'mesh' && (
+      {techMode && displayMode === 'mesh' && (
         <div className="mesher-hud">
           <div className="mesher-hud-head">
             <strong>{meshQuality ? 'CDT 2D Mesher' : 'Scanline Fallback'}</strong>
@@ -2098,24 +2186,24 @@ export function Viewport3D({
           <button onClick={() => applyCameraPreset('front')}>Front</button>
           <button onClick={() => applyCameraPreset('side')}>Side</button>
           <button onClick={() => applyCameraPreset('back')}>Back</button>
-          <button onClick={() => applyCameraPreset('top')}>Top</button>
+          {techMode && <button onClick={() => applyCameraPreset('top')}>Top</button>}
         </div>
 
-        <div className="physics-transport" role="group" aria-label="Physics simulation controls">
-          <div className="segmented-control" role="group" aria-label="Physics solver mode">
+        <div className="physics-transport" role="group" aria-label="Drape simulation controls">
+          <div className="segmented-control" role="group" aria-label="Simulation mode">
             <button
               className={solverMode === 'interactive' ? 'active' : ''}
               onClick={() => onChangeSolverMode('interactive')}
-              title="Interactive 60fps AVBD thin-shell drape with real-time Grab"
+              title="Real-time interactive drape with direct hand-pulling"
             >
-              Interactive
+              {techMode ? 'Interactive' : 'Live'}
             </button>
             <button
               className={solverMode === 'pro' ? 'active' : ''}
               onClick={() => onChangeSolverMode('pro')}
-              title="Deterministic Pro quasi-static AVBD equilibrium convergence"
+              title="High-precision natural equilibrium drape"
             >
-              Pro
+              {techMode ? 'Pro' : 'Settle'}
             </button>
           </div>
           <button
@@ -2123,19 +2211,25 @@ export function Viewport3D({
             onClick={onToggleSimRunning}
             title={
               solverMode === 'pro'
-                ? 'Run deterministic Pro AVBD quasi-static equilibrium solver'
-                : 'Start or pause Interactive AVBD thin-shell physics drape'
+                ? 'Settle garment or bag into full equilibrium'
+                : 'Start or pause live drape physics'
             }
           >
             {solverMode === 'pro'
               ? proSolving
-                ? '⏹ Stop Pro'
-                : '▶ Solve Pro'
+                ? techMode
+                  ? '⏹ Stop Pro'
+                  : '⏹ Stop'
+                : techMode
+                  ? '▶ Solve Pro'
+                  : '▶ Settle'
               : simRunning
                 ? '⏸ Pause'
                 : physicsActive
                   ? '▶ Resume'
-                  : '▶ Simulate'}
+                  : techMode
+                    ? '▶ Simulate'
+                    : '▶ Drape'}
           </button>
           {physicsActive && (
             <>
@@ -2143,54 +2237,75 @@ export function Viewport3D({
                 <button
                   className={grabMode ? 'grab-active' : ''}
                   onClick={onToggleGrabMode}
-                  title="Drag directly on the 3D cloth or leather to pull and drape interactively"
+                  title="Drag directly on the 3D cloth or leather to pull and adjust"
                 >
-                  {grabMode ? '✋ Grab: ON' : '✋ Grab'}
+                  {grabMode
+                    ? techMode
+                      ? '✋ Grab: ON'
+                      : '✋ Pull: ON'
+                    : techMode
+                      ? '✋ Grab'
+                      : '✋ Pull'}
                 </button>
               )}
-              <button onClick={onResetSim} title="Reset back to Stage A Pre-Wrap">
+              <button onClick={onResetSim} title="Reset drape">
                 ↺ Reset
               </button>
             </>
           )}
-          <span
-            className={`pane-chip ${physicsActive ? 'status-pill ok' : 'todo-badge'}`}
-            title={
-              physicsSnapshot
-                ? `${physicsSnapshot.mode === 'pro' ? 'Pro' : 'Interactive'} AVBD · Tick ${physicsSnapshot.tick} · maxV ${physicsSnapshot.maxVelocityMs.toFixed(3)}m/s · KE ${physicsSnapshot.kineticEnergyJ}J · Dart gap ${physicsSnapshot.dartGapSummary.meanGapMm.toFixed(2)}mm`
-                : 'Stage A static preview — click Simulate or Solve Pro to run AVBD thin-shell physics'
-            }
-          >
-            {physicsSnapshot
-              ? physicsSnapshot.externalBackend
-                ? `Pro Bridge (${physicsSnapshot.externalBackend}) · ${physicsSnapshot.tick}f`
-                : physicsSnapshot.mode === 'pro'
-                  ? physicsSnapshot.converged
-                    ? `Pro${physicsSnapshot.solverId.endsWith(':worker') ? ' · Worker' : ''} · Converged · ${physicsSnapshot.tick}f`
-                    : `Pro${physicsSnapshot.solverId.endsWith(':worker') ? ' · Worker' : ''} · ${physicsSnapshot.tick}f · ${(physicsSnapshot.maxVelocityMs * 1000).toFixed(0)}mm/s`
-                  : `AVBD · ${Math.round(physicsSnapshot.stitchProgress * 100)}% · ${physicsSnapshot.stepComputeMs.toFixed(1)}ms`
-              : 'Pre-Wrap'}
-          </span>
+          {techMode && (
+            <span
+              className={`pane-chip ${physicsActive ? 'status-pill ok' : 'todo-badge'}`}
+              title={
+                physicsSnapshot
+                  ? `${physicsSnapshot.mode === 'pro' ? 'Pro' : 'Interactive'} AVBD · Tick ${physicsSnapshot.tick} · maxV ${physicsSnapshot.maxVelocityMs.toFixed(3)}m/s · KE ${physicsSnapshot.kineticEnergyJ}J · Dart gap ${physicsSnapshot.dartGapSummary.meanGapMm.toFixed(2)}mm`
+                  : 'Stage A static preview — click Simulate or Solve Pro to run AVBD thin-shell physics'
+              }
+            >
+              {physicsSnapshot
+                ? physicsSnapshot.externalBackend
+                  ? `Pro Bridge (${physicsSnapshot.externalBackend}) · ${physicsSnapshot.tick}f`
+                  : physicsSnapshot.mode === 'pro'
+                    ? physicsSnapshot.converged
+                      ? `Pro${physicsSnapshot.solverId.endsWith(':worker') ? ' · Worker' : ''} · Converged · ${physicsSnapshot.tick}f`
+                      : `Pro${physicsSnapshot.solverId.endsWith(':worker') ? ' · Worker' : ''} · ${physicsSnapshot.tick}f · ${(physicsSnapshot.maxVelocityMs * 1000).toFixed(0)}mm/s`
+                    : `AVBD · ${Math.round(physicsSnapshot.stitchProgress * 100)}% · ${physicsSnapshot.stepComputeMs.toFixed(1)}ms`
+                : 'Pre-Wrap'}
+            </span>
+          )}
         </div>
       </div>
 
       {displayMode === 'strain' && strainAudit && (
         <div className="strain-legend">
           <div className="strain-legend-head">
-            <strong>Strain (σ₁/σ₂)</strong>
+            <strong>{techMode ? 'Strain (σ₁/σ₂)' : 'Fit Tension Map'}</strong>
             <span>
-              max {strainAudit.globalMaxStretch.toFixed(2)}× · mean{' '}
-              {strainAudit.globalMeanStretch.toFixed(2)}× · &gt;15%:{' '}
-              {Math.round(strainAudit.globalFractionOver15Pct * 100)}%
+              {techMode
+                ? `max ${strainAudit.globalMaxStretch.toFixed(2)}× · mean ${strainAudit.globalMeanStretch.toFixed(2)}× · >15%: ${Math.round(strainAudit.globalFractionOver15Pct * 100)}%`
+                : strainAudit.globalMaxStretch > 1.35
+                  ? 'Tight spots highlighted in warm red'
+                  : 'Even, relaxed drape across panels'}
             </span>
           </div>
           <div className="strain-bar" />
           <div className="strain-ticks">
-            <span>0.75×</span>
-            <span>1.00× iso</span>
-            <span>1.30×</span>
-            <span>1.70×</span>
-            <span>2.30×+</span>
+            {techMode ? (
+              <>
+                <span>0.75×</span>
+                <span>1.00× iso</span>
+                <span>1.30×</span>
+                <span>1.70×</span>
+                <span>2.30×+</span>
+              </>
+            ) : (
+              <>
+                <span>Loose</span>
+                <span>Balanced</span>
+                <span>Snug</span>
+                <span>Tight</span>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -2200,13 +2315,13 @@ export function Viewport3D({
           className="pro-solving-overlay"
           role="dialog"
           aria-modal="true"
-          aria-label="Solving Pro Physics Equilibrium"
+          aria-label="Settling Drape"
         >
           <div className="pro-solving-card">
             <div className="pro-solving-head">
               <span className="pro-solving-title">
                 <span className="pro-spinner" aria-hidden="true" />
-                <span>Solving Pro Equilibrium</span>
+                <span>{techMode ? 'Solving Pro Equilibrium' : 'Settling Natural Drape'}</span>
               </span>
               <span className="pro-solving-pct">{proProgress.percent}%</span>
             </div>
@@ -2225,20 +2340,32 @@ export function Viewport3D({
             </div>
 
             <div className="pro-solving-meta">
-              <span>{proProgress.phase}</span>
-              <span className="mono-val">
-                Frame {proProgress.frame} / {proProgress.maxFrames}
+              <span>
+                {techMode
+                  ? proProgress.phase
+                  : proProgress.percent < 45
+                    ? 'Closing seams & darts…'
+                    : 'Relaxing folds naturally…'}
               </span>
+              {techMode && (
+                <span className="mono-val">
+                  Frame {proProgress.frame} / {proProgress.maxFrames}
+                </span>
+              )}
             </div>
 
-            <div className="pro-solving-stats">
-              <span>maxV {(proProgress.maxVelocityMs * 1000).toFixed(0)} mm/s</span>
-              <span>Seams {proProgress.seamMeanMm.toFixed(1)} mm</span>
-              <span>KE {proProgress.kineticEnergyJ} J</span>
-            </div>
+            {techMode && (
+              <div className="pro-solving-stats">
+                <span>maxV {(proProgress.maxVelocityMs * 1000).toFixed(0)} mm/s</span>
+                <span>Seams {proProgress.seamMeanMm.toFixed(1)} mm</span>
+                <span>KE {proProgress.kineticEnergyJ} J</span>
+              </div>
+            )}
 
             <div className="pro-solving-actions">
-              <span className="pro-solving-hint">Interaction locked until equilibrium settles</span>
+              <span className="pro-solving-hint">
+                {techMode ? 'Interaction locked until equilibrium settles' : 'Settling…'}
+              </span>
               <button className="danger" onClick={onCancelProSolve}>
                 ⏹ Cancel
               </button>

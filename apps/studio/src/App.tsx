@@ -35,12 +35,40 @@ import {
   type VfsStat,
 } from '@lunarstitch/vfs';
 import { STUDIO_EXAMPLES } from './examples.ts';
+import { CoDesignerChat } from './CoDesignerChat.tsx';
+import {
+  detectStudioHostMode,
+  subscribeDshHostHandshake,
+  type StudioHostMode,
+} from './host-mode.ts';
 import { PatternView2D } from './PatternView2D.tsx';
 import { linearRgbToHex, patchLunarBlockProperty } from './source-patcher.ts';
 import type { LinkedSurfacePoint } from './surface-correspondence.ts';
 import { Viewport3D } from './Viewport3D.tsx';
+import {
+  clampNumber,
+  DEFAULT_WORKSPACE_LAYOUT,
+  LAYOUT_LIMITS,
+  loadWorkspaceLayout,
+  saveWorkspaceLayout,
+  startPaneResizeDrag,
+  type CenterViewMode,
+  type WorkspaceLayoutState,
+} from './workspace-layout.ts';
 
 type SidebarTab = 'vfs' | 'materials' | 'plugins' | 'overlay';
+
+export interface AppProps {
+  hostMode?: StudioHostMode;
+}
+
+function humanizeIdentifier(raw: string): string {
+  return raw
+    .split('_')
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+}
 
 const PLUGIN_CATALOG: Array<{
   id: keyof LunarPluginFlags;
@@ -79,7 +107,45 @@ const PLUGIN_CATALOG: Array<{
   },
 ];
 
-export function App() {
+export function App({ hostMode: explicitHostMode }: AppProps = {}) {
+  const [hostMode, setHostMode] = useState<StudioHostMode>(() =>
+    detectStudioHostMode({ explicit: explicitHostMode }),
+  );
+  const [layout, setLayout] = useState<WorkspaceLayoutState>(() => loadWorkspaceLayout());
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const centerStageRef = useRef<HTMLElement | null>(null);
+  const capture3DRef = useRef<(() => string | null) | null>(null);
+
+  const updateLayout = useCallback((patch: Partial<WorkspaceLayoutState>) => {
+    setLayout((prev) => {
+      const next = { ...prev, ...patch };
+      saveWorkspaceLayout(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (explicitHostMode) {
+      setHostMode(explicitHostMode);
+      return;
+    }
+    return subscribeDshHostHandshake(() => {
+      setHostMode('dsh-plugin');
+    });
+  }, [explicitHostMode]);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [exportMenuOpen]);
+
   const [exampleId, setExampleId] = useState(STUDIO_EXAMPLES[0].id);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('materials');
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -879,7 +945,7 @@ export function App() {
     }
   };
 
-  const handleDiagnoseFit = async () => {
+  const handleDiagnoseFit = async (): Promise<CyberneticFitDiagnosis | null> => {
     setProposalError(null);
     setCyberBusy('Diagnosing physical fit & landmarks…');
     try {
@@ -892,8 +958,10 @@ export function App() {
       if (latestSnap && !physicsSnapshot) setPhysicsSnapshot(latestSnap);
       setFitDiagnosis(diag);
       setVfsFiles(await runtime.vfs.walk('/'));
+      return diag;
     } catch (error) {
       setProposalError(error instanceof Error ? error.message : String(error));
+      return null;
     } finally {
       setCyberBusy(null);
     }
@@ -975,12 +1043,12 @@ export function App() {
     }
   };
 
-  const handleAutoOptimize = async () => {
+  const handleAutoOptimize = async (): Promise<GuardedProposal | null> => {
     setProposalError(null);
     setCyberBusy('Auto-Refining fit in isolated Pro AVBD sandbox…');
     try {
       await new Promise((r) => setTimeout(r, 15));
-      const { optimization } = await proposalManager.autoOptimize({
+      const { optimization, proposal } = await proposalManager.autoOptimize({
         targetFitScore: 86,
         maxRounds: 2,
         maxFramesPerEval: 68,
@@ -990,33 +1058,59 @@ export function App() {
       setFitDiagnosis(optimization.finalEvaluation.diagnosis);
       setProposals([...proposalManager.list()]);
       setVfsFiles(await runtime.vfs.walk('/'));
+      return proposal;
     } catch (error) {
       setProposalError(error instanceof Error ? error.message : String(error));
+      return null;
     } finally {
       setCyberBusy(null);
     }
   };
 
-  const handleTestSliderParam = async (paramName: string, nextValue: string, label: string) => {
+  const handleTestSliderParam = async (
+    paramName: string,
+    nextValue: string,
+    label: string,
+    evaluatePhysics = true,
+  ): Promise<GuardedProposal | null> => {
     setProposalError(null);
-    setCyberBusy(`Testing ${label} = ${nextValue} in sandbox…`);
+    const summaryText = label.includes('→') ? label : `Adjust ${label} → ${nextValue}`;
+    setCyberBusy(`Testing ${summaryText} in sandbox…`);
     try {
       await new Promise((r) => setTimeout(r, 15));
-      await proposalManager.proposeParamPatch({
+      const prop = await proposalManager.proposeParamPatch({
         paramName,
         value: nextValue,
-        summary: `Adjust ${label} → ${nextValue}`,
-        evaluatePhysics: true,
+        summary: summaryText,
+        evaluatePhysics,
         maxFrames: 85,
       });
       setProposals([...proposalManager.list()]);
       setVfsFiles(await runtime.vfs.walk('/'));
+      return prop;
     } catch (error) {
       setProposalError(error instanceof Error ? error.message : String(error));
+      return null;
     } finally {
       setCyberBusy(null);
     }
   };
+
+  const handleDirectPatchParam = useCallback(
+    async (paramName: string, nextValue: string) => {
+      await runtime.ready;
+      const curSource = await runtime.vfs.readText('/src/project.lunar');
+      const escaped = paramName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(`(^|\\n)(\\s*param\\s+${escaped}\\s*=\\s*)([^;\\n]+)(;)`);
+      if (!regex.test(curSource)) return;
+      const nextSource = curSource.replace(regex, `$1$2${nextValue}$4`);
+      stopAndResetPhysics();
+      await runtime.vfs.writeText('/src/project.lunar', nextSource);
+      await persistActiveProjectToOpfs(exampleId, nextSource);
+      await refreshAll('/src/project.lunar');
+    },
+    [runtime, stopAndResetPhysics, persistActiveProjectToOpfs, exampleId, refreshAll],
+  );
 
   const handleRenderMultiViews = async () => {
     setProposalError(null);
@@ -1121,29 +1215,140 @@ export function App() {
   const activePanelAppearance =
     ir && activePanelName ? resolvePanelAppearance(ir, activePanelName) : null;
   const activePanelStrain = activePanelName ? strainFields[activePanelName] : undefined;
+  const currentExample = useMemo(
+    () => STUDIO_EXAMPLES.find((e) => e.id === exampleId) ?? STUDIO_EXAMPLES[0],
+    [exampleId],
+  );
+  const designerNumericParams = useMemo(
+    () =>
+      extractEditableParams(activeSourceText, ir).filter(
+        (p) => p.valueMmOrScalar !== null && p.name !== 'panel_gap',
+      ),
+    [activeSourceText, ir],
+  );
+
+  const techMode = layout.techMode;
+  const showBuiltInChat = hostMode === 'standalone';
+  const showRightChat = showBuiltInChat && layout.rightOpen;
+  const showInspector = techMode && inspectorOpen;
+
+  const setCenterView = (view: CenterViewMode) => {
+    updateLayout({ centerView: view });
+  };
+
+  const handleToggleTechMode = () => {
+    const next = !techMode;
+    updateLayout({ techMode: next });
+    if (!next) {
+      setInspectorOpen(false);
+    }
+  };
+
+  const handleStartLeftResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    const startWidth = layout.leftWidth;
+    startPaneResizeDrag(e, {
+      axis: 'x',
+      onMove: (delta) => {
+        updateLayout({
+          leftWidth: clampNumber(startWidth + delta, LAYOUT_LIMITS.leftMin, LAYOUT_LIMITS.leftMax),
+        });
+      },
+    });
+  };
+
+  const handleStartRightResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    const startWidth = layout.rightWidth;
+    startPaneResizeDrag(e, {
+      axis: 'x',
+      onMove: (delta) => {
+        updateLayout({
+          rightWidth: clampNumber(
+            startWidth - delta,
+            LAYOUT_LIMITS.rightMin,
+            LAYOUT_LIMITS.rightMax,
+          ),
+        });
+      },
+    });
+  };
+
+  const handleStartInspectorResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    const startWidth = layout.inspectorWidth;
+    startPaneResizeDrag(e, {
+      axis: 'x',
+      onMove: (delta) => {
+        updateLayout({
+          inspectorWidth: clampNumber(
+            startWidth - delta,
+            LAYOUT_LIMITS.inspectorMin,
+            LAYOUT_LIMITS.inspectorMax,
+          ),
+        });
+      },
+    });
+  };
+
+  const handleStartCenterSplitResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    const container = centerStageRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const isVert = layout.splitDirection === 'vertical';
+    const total = isVert ? rect.height : rect.width;
+    if (total <= 0) return;
+    const startRatio = layout.splitRatio;
+    startPaneResizeDrag(e, {
+      axis: isVert ? 'y' : 'x',
+      onMove: (delta) => {
+        updateLayout({
+          splitRatio: clampNumber(
+            startRatio + delta / total,
+            LAYOUT_LIMITS.splitMin,
+            LAYOUT_LIMITS.splitMax,
+          ),
+        });
+      },
+    });
+  };
 
   return (
-    <div className={`studio-shell ${proSolving ? 'solving-locked' : ''}`}>
+    <div
+      className={`studio-shell ${proSolving ? 'solving-locked' : ''} ${techMode ? 'mode-tech' : 'mode-calm'}`}
+      data-host-mode={hostMode}
+    >
       <header className="studio-header">
-        <div className="brand">
-          <span>LunarStitch</span>
-          <span className="brand-badge">v2 · Cordis + VFS + DSH</span>
-        </div>
+        <div className="header-left">
+          <button
+            type="button"
+            className={`icon-toggle-btn ${layout.leftOpen ? 'active' : ''}`}
+            onClick={() => updateLayout({ leftOpen: !layout.leftOpen })}
+            title={layout.leftOpen ? 'Collapse Design panel' : 'Expand Design panel'}
+            aria-label={layout.leftOpen ? 'Collapse Design panel' : 'Expand Design panel'}
+          >
+            ◧
+          </button>
 
-        <div className="header-controls">
+          <div className="brand">
+            <span>LunarStitch</span>
+            {techMode && <span className="brand-badge">v2 · Cordis + VFS</span>}
+            {techMode && hostMode === 'dsh-plugin' && (
+              <span className="brand-badge">DSH Plugin</span>
+            )}
+          </div>
+
           <select
+            className="project-select"
             aria-label="Select example project"
             value={exampleId}
             onChange={(e) => void handleExampleChange(e.target.value)}
           >
-            <optgroup label="Apparel + Mannequin">
+            <optgroup label="Apparel">
               {STUDIO_EXAMPLES.filter((e) => e.domain === 'apparel').map((ex) => (
                 <option key={ex.id} value={ex.id}>
                   {ex.label}
                 </option>
               ))}
             </optgroup>
-            <optgroup label="Leathercraft (plugin-leather)">
+            <optgroup label="Leathercraft">
               {STUDIO_EXAMPLES.filter((e) => e.domain === 'leather').map((ex) => (
                 <option key={ex.id} value={ex.id}>
                   {ex.label}
@@ -1152,30 +1357,81 @@ export function App() {
             </optgroup>
           </select>
 
-          <span className={`status-pill ${compileResult?.ok ? 'ok' : 'err'}`}>
-            {compileResult?.ok && ir
-              ? `OK · ${panelNames.length} panels · ${Object.keys(ir.seams).length} seams · ${(ir.bom.cutAreaMm2 / 1e6).toFixed(3)} m²`
-              : 'Compile Error'}
-          </span>
+          {compileResult && !compileResult.ok && (
+            <button
+              type="button"
+              className="status-pill err"
+              onClick={() => {
+                updateLayout({ techMode: true });
+                setInspectorOpen(true);
+              }}
+              title="Pattern compile error — click to inspect"
+            >
+              Error
+            </button>
+          )}
 
-          <button onClick={() => void handleDownloadVfsFile('/out/project.svg', `${exampleId}.svg`)}>
-            Export SVG
-          </button>
-          <button onClick={() => void handleDownloadVfsFile('/out/project.dxf', `${exampleId}.dxf`)}>
-            Export DXF
-          </button>
-          <button
-            onClick={() => void handleDownloadVfsFile('/out/project-a4.pdf', `${exampleId}-a4-1to1.pdf`)}
-            title="Download true 1:1 physical-mm tiled A4 PDF with 50mm calibration square"
-          >
-            Export PDF (1:1)
-          </button>
-          <button
-            onClick={() => dxfInputRef.current?.click()}
-            title="Import an AAMA/ASTM or R12 DXF pattern file directly into VFS"
-          >
-            Import DXF
-          </button>
+          {techMode && compileResult?.ok && ir && (
+            <span
+              className="status-pill ok header-tech-pill"
+              title={`${panelNames.length} panels · ${Object.keys(ir.seams).length} seams · ${(ir.bom.cutAreaMm2 / 1e6).toFixed(3)} m²`}
+            >
+              OK · {panelNames.length}p · {Object.keys(ir.seams).length}s ·{' '}
+              {(ir.bom.cutAreaMm2 / 1e6).toFixed(2)}m²
+            </span>
+          )}
+        </div>
+
+        <div className="header-center" role="group" aria-label="Workspace view layout">
+          <div className="segmented-control view-switcher">
+            <button
+              type="button"
+              className={layout.centerView === 'split' ? 'active' : ''}
+              onClick={() => setCenterView('split')}
+              title="Show 3D drape and 2D pattern together"
+            >
+              3D + 2D
+            </button>
+            <button
+              type="button"
+              className={layout.centerView === '3d' ? 'active' : ''}
+              onClick={() => setCenterView('3d')}
+              title="Focus on 3D view only"
+            >
+              3D
+            </button>
+            <button
+              type="button"
+              className={layout.centerView === '2d' ? 'active' : ''}
+              onClick={() => setCenterView('2d')}
+              title="Focus on 2D pattern only"
+            >
+              2D
+            </button>
+          </div>
+          {layout.centerView === 'split' && (
+            <button
+              type="button"
+              className="icon-toggle-btn"
+              onClick={() =>
+                updateLayout({
+                  splitDirection:
+                    layout.splitDirection === 'vertical' ? 'horizontal' : 'vertical',
+                })
+              }
+              title={
+                layout.splitDirection === 'vertical'
+                  ? 'Switch to side-by-side split (3D left · 2D right)'
+                  : 'Switch to stacked split (3D top · 2D bottom)'
+              }
+              aria-label="Toggle split orientation"
+            >
+              {layout.splitDirection === 'vertical' ? '⇄' : '⇅'}
+            </button>
+          )}
+        </div>
+
+        <div className="header-controls">
           <input
             ref={dxfInputRef}
             type="file"
@@ -1187,7 +1443,90 @@ export function App() {
               e.target.value = '';
             }}
           />
-          {opfsBackend && (
+
+          <div className="popover-anchor" ref={exportMenuRef}>
+            <button
+              type="button"
+              className={exportMenuOpen ? 'primary' : ''}
+              onClick={() => setExportMenuOpen((v) => !v)}
+              aria-expanded={exportMenuOpen}
+            >
+              Export ▾
+            </button>
+            {exportMenuOpen && (
+              <div className="dropdown-menu align-right">
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    void handleDownloadVfsFile('/out/project-a4.pdf', `${exampleId}-a4-1to1.pdf`);
+                  }}
+                >
+                  <span>Print 1:1 Pattern (A4 PDF)</span>
+                  <span className="vfs-meta">Home</span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    void handleDownloadVfsFile('/out/project-a0.pdf', `${exampleId}-a0-1to1.pdf`);
+                  }}
+                >
+                  <span>Plotter 1:1 Pattern (A0 PDF)</span>
+                  <span className="vfs-meta">Shop</span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    void handleDownloadVfsFile('/out/project.svg', `${exampleId}.svg`);
+                  }}
+                >
+                  <span>Vector Pattern (SVG)</span>
+                  <span className="vfs-meta">Laser</span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    void handleDownloadVfsFile('/out/project.dxf', `${exampleId}.dxf`);
+                  }}
+                >
+                  <span>CAD Pattern (DXF)</span>
+                  <span className="vfs-meta">AAMA</span>
+                </button>
+                <div className="dropdown-divider" />
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    dxfInputRef.current?.click();
+                  }}
+                >
+                  <span>Import DXF Pattern…</span>
+                </button>
+                {hasSavedOverride && (
+                  <button
+                    type="button"
+                    className="dropdown-item danger-text"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      void handleResetOpfsSaved();
+                    }}
+                  >
+                    <span>Reset Unsaved Local Edits</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {techMode && opfsBackend && (
             <span
               className="status-pill ok"
               title={`Browser persistent VFS mounted at /workspace (${opfsBackend})`}
@@ -1196,51 +1535,461 @@ export function App() {
                 if (hasSavedOverride) void handleResetOpfsSaved();
               }}
             >
-              {hasSavedOverride ? `${opfsBackend.toUpperCase()} · Saved (Reset)` : opfsBackend.toUpperCase()}
+              {hasSavedOverride ? `${opfsBackend.toUpperCase()} · Saved` : opfsBackend.toUpperCase()}
             </span>
           )}
+
+          {techMode && (
+            <button
+              type="button"
+              className={inspectorOpen ? 'primary' : ''}
+              onClick={() => setInspectorOpen((v) => !v)}
+              title="Toggle source code and VFS JSON inspector"
+            >
+              {inspectorOpen ? 'Hide Source' : 'Source'}
+            </button>
+          )}
+
           <button
-            className={inspectorOpen ? 'primary' : ''}
-            onClick={() => setInspectorOpen((v) => !v)}
-            title="Toggle source code and VFS JSON inspector"
+            type="button"
+            className={`tech-toggle-btn ${techMode ? 'active' : ''}`}
+            onClick={handleToggleTechMode}
+            title={
+              techMode
+                ? 'Return to calm Designer view'
+                : 'Enable Tech Mode (VFS, Plugins, Source Code & Physics Telemetry)'
+            }
           >
-            {inspectorOpen ? 'Hide Source / JSON' : 'Source / JSON'}
+            {techMode ? 'Tech: On' : 'Tech'}
           </button>
+
+          {showBuiltInChat && (
+            <button
+              type="button"
+              className={`chat-toggle-btn ${layout.rightOpen ? 'active' : ''}`}
+              onClick={() => updateLayout({ rightOpen: !layout.rightOpen })}
+              title={
+                layout.rightOpen ? 'Collapse Co-Designer chat panel' : 'Open Co-Designer chat panel'
+              }
+            >
+              ✦ Co-Designer
+            </button>
+          )}
         </div>
       </header>
 
-      <div className={`studio-body ${inspectorOpen ? 'with-inspector' : ''}`}>
-        <aside className="sidebar">
-          <div className="tabs">
-            <button
-              className={`tab ${sidebarTab === 'vfs' ? 'active' : ''}`}
-              onClick={() => setSidebarTab('vfs')}
-            >
-              VFS ({vfsFiles.length})
-            </button>
-            <button
-              className={`tab ${sidebarTab === 'materials' ? 'active' : ''}`}
-              onClick={() => setSidebarTab('materials')}
-            >
-              Materials
-            </button>
-            <button
-              className={`tab ${sidebarTab === 'plugins' ? 'active' : ''}`}
-              onClick={() => setSidebarTab('plugins')}
-            >
-              Plugins
-            </button>
-            <button
-              className={`tab ${sidebarTab === 'overlay' ? 'active' : ''}`}
-              onClick={() => setSidebarTab('overlay')}
-              title="Zero-code Design Assist, Auto-Refine Fit & Guarded Sandbox"
-            >
-              Assist
-            </button>
-          </div>
+      <div className="studio-body">
+        {layout.leftOpen && (
+          <>
+            <aside className="sidebar" style={{ width: layout.leftWidth }}>
+              {techMode ? (
+                <div className="sidebar-tabs-bar">
+                  <div className="tabs">
+                    <button
+                      className={`tab ${sidebarTab === 'materials' ? 'active' : ''}`}
+                      onClick={() => setSidebarTab('materials')}
+                    >
+                      Materials
+                    </button>
+                    <button
+                      className={`tab ${sidebarTab === 'vfs' ? 'active' : ''}`}
+                      onClick={() => setSidebarTab('vfs')}
+                    >
+                      VFS ({vfsFiles.length})
+                    </button>
+                    <button
+                      className={`tab ${sidebarTab === 'plugins' ? 'active' : ''}`}
+                      onClick={() => setSidebarTab('plugins')}
+                    >
+                      Plugins
+                    </button>
+                    <button
+                      className={`tab ${sidebarTab === 'overlay' ? 'active' : ''}`}
+                      onClick={() => setSidebarTab('overlay')}
+                      title="Zero-code Design Assist, Auto-Refine Fit & Guarded Sandbox"
+                    >
+                      Assist
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => updateLayout({ leftOpen: false })}
+                    title="Collapse left panel"
+                    aria-label="Collapse left panel"
+                  >
+                    ‹
+                  </button>
+                </div>
+              ) : (
+                <div className="pane-header">
+                  <div className="pane-header-title">
+                    <strong>Design</strong>
+                    <span className="calm-sub-count">
+                      {panelNames.length} {panelNames.length === 1 ? 'piece' : 'pieces'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => updateLayout({ leftOpen: false })}
+                    title="Collapse Design panel"
+                    aria-label="Collapse Design panel"
+                  >
+                    ‹
+                  </button>
+                </div>
+              )}
 
-          <div className="panel-scroll">
-            {sidebarTab === 'vfs' && (
+              <div className="panel-scroll">
+                {!techMode && ir && (
+                  <div className="calm-sidebar-stack">
+                    {/* 1. Calm Fit & Proportion */}
+                    {(designerNumericParams.length > 0 ||
+                      (fitAudit && fitAudit.measurements.length > 0)) && (
+                      <section className="calm-section">
+                        <div className="calm-section-head">
+                          <span>Fit &amp; Proportion</span>
+                        </div>
+
+                        {fitAudit && fitAudit.measurements.length > 0 && (
+                          <div className="calm-fit-pills">
+                            {fitAudit.measurements.map((m) => (
+                              <div
+                                key={m.zone}
+                                className={`calm-fit-pill ${
+                                  m.status === 'negative-ease-tight' ? 'tight' : 'good'
+                                }`}
+                                title={`${humanizeIdentifier(m.zone)}: garment ${m.garmentNetMm.toFixed(0)}mm vs body ${m.mannequinMm.toFixed(0)}mm`}
+                              >
+                                <span className="calm-fit-zone">{humanizeIdentifier(m.zone)}</span>
+                                <strong>
+                                  {m.easeMm >= 0 ? '+' : ''}
+                                  {(m.easeMm / 10).toFixed(1)} cm
+                                </strong>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {designerNumericParams.length > 0 && (
+                          <div className="calm-card">
+                            {designerNumericParams.slice(0, 6).map((p) => {
+                              const baseVal = p.valueMmOrScalar ?? 0;
+                              const curVal = sliderDrafts[p.name] ?? baseVal;
+                              const step = baseVal < 25 ? 2 : baseVal < 120 ? 4 : 10;
+                              const minV = Math.max(1, Math.round(baseVal * 0.65));
+                              const maxV = Math.round(baseVal * 1.45 + step * 2);
+                              const unit = p.unit ?? '';
+                              const dirty = Math.abs(curVal - baseVal) > 1e-4;
+                              const label = humanizeIdentifier(p.name);
+                              return (
+                                <div key={p.name} className="calm-slider-row">
+                                  <div className="control-row">
+                                    <label>{label}</label>
+                                    <span
+                                      className="mono-val"
+                                      style={{ color: dirty ? 'var(--accent)' : 'var(--muted)' }}
+                                    >
+                                      {curVal}
+                                      {unit}
+                                    </span>
+                                  </div>
+                                  <div className="calm-slider-track-row">
+                                    <input
+                                      type="range"
+                                      min={minV}
+                                      max={maxV}
+                                      step={step}
+                                      aria-label={label}
+                                      value={curVal}
+                                      onChange={(e) =>
+                                        setSliderDrafts((prev) => ({
+                                          ...prev,
+                                          [p.name]: Number(e.target.value),
+                                        }))
+                                      }
+                                    />
+                                    {dirty && (
+                                      <button
+                                        type="button"
+                                        className="primary calm-apply-mini"
+                                        onClick={() =>
+                                          void handleDirectPatchParam(p.name, `${curVal}${unit}`)
+                                        }
+                                      >
+                                        Apply
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
+                    )}
+
+                    {/* 2. Closures & Fasteners */}
+                    {compiledClosures.length > 0 && (() => {
+                      const isButtonPlacket = compiledClosures.some((c) => c.kind === 'button');
+                      return (
+                        <section className="calm-section">
+                          <div className="calm-section-head">
+                            <span>{isButtonPlacket ? 'Button Placket' : 'Bag Clasp'}</span>
+                            <span className="calm-badge-soft">
+                              {isButtonPlacket
+                                ? closuresEngagedCount > 0
+                                  ? 'Buttoned'
+                                  : 'Open'
+                                : closuresEngagedCount > 0
+                                  ? 'Closed'
+                                  : 'Open'}
+                            </span>
+                          </div>
+                          <div className="calm-card">
+                            {!isButtonPlacket && (
+                              <div className="control-row">
+                                <label htmlFor="calm-closure-select">Hardware Style</label>
+                                <select
+                                  id="calm-closure-select"
+                                  value={compiledClosures[0].kind}
+                                  onChange={(e) =>
+                                    void handleSwitchAllClosureKind(e.target.value as ClosureKind)
+                                  }
+                                >
+                                  <option value="magnetic_snap">Hidden Magnetic</option>
+                                  <option value="tuck_lock">Brass Tuck-Lock</option>
+                                </select>
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              className={closuresEngagedCount > 0 ? '' : 'primary'}
+                              style={{ width: '100%' }}
+                              onClick={handleToggleClosures}
+                            >
+                              {isButtonPlacket
+                                ? closuresEngagedCount > 0
+                                  ? 'Unbutton Front Placket'
+                                  : 'Button Up Front Placket'
+                                : closuresEngagedCount > 0
+                                  ? 'Open Clasp'
+                                  : 'Close Clasp'}
+                            </button>
+                          </div>
+                        </section>
+                      );
+                    })()}
+
+                    {/* 3. Fabrics & Materials */}
+                    <section className="calm-section">
+                      <div className="calm-section-head">
+                        <span>{mannequin ? 'Fabrics' : 'Leather & Materials'}</span>
+                      </div>
+                      {materialNames.map((mName) => {
+                        const mat = ir.materials[mName];
+                        const hex = linearRgbToHex(mat.appearance.baseColorFactor);
+                        const grainDeg = Math.round((mat.fabrication.grainAngleRad * 180) / Math.PI);
+                        const roughPct = Math.round(mat.appearance.roughnessFactor * 100);
+                        const currentSurfaceRef = mat.appearance.surface?.ref ?? 'scalar-only@1';
+                        const clearcoatPct = Math.round(
+                          (mat.appearance.clearcoat?.clearcoatFactor ?? 0) * 100,
+                        );
+                        return (
+                          <div
+                            key={mName}
+                            className={`calm-card material-card ${hoveredMaterialName === mName ? 'hovered' : ''}`}
+                          >
+                            <div className="plugin-card-head">
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                                <span className="swatch-dot" style={{ background: hex }} />
+                                <strong style={{ fontSize: 12.5 }}>
+                                  {humanizeIdentifier(mName)}
+                                </strong>
+                              </span>
+                              <input
+                                type="color"
+                                className="calm-color-dot"
+                                aria-label={`${mName} color`}
+                                value={hex}
+                                onChange={(e) =>
+                                  void handlePatchLunarProperties('material', mName, [
+                                    { prop: 'base_color', value: `"${e.target.value.toUpperCase()}"` },
+                                  ])
+                                }
+                              />
+                            </div>
+
+                            <div className="control-row">
+                              <label>Texture</label>
+                              <select
+                                aria-label={`${mName} surface texture`}
+                                value={currentSurfaceRef}
+                                onChange={(e) =>
+                                  void handlePatchLunarProperties('material', mName, [
+                                    { prop: 'surface', value: `"${e.target.value}"` },
+                                    { prop: 'texture_scale', value: null },
+                                  ])
+                                }
+                              >
+                                {(capabilities?.surfaces ?? []).map((s) => (
+                                  <option key={s.ref} value={s.ref}>
+                                    {s.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div className="control-stack">
+                              <div className="control-row">
+                                <label>Finish</label>
+                                <span className="vfs-meta">
+                                  {roughPct > 75 ? 'Matte' : roughPct > 45 ? 'Satin' : 'Glossy'}
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={15}
+                                max={100}
+                                step={1}
+                                aria-label={`${mName} finish`}
+                                value={roughPct}
+                                onChange={(e) =>
+                                  void handlePatchLunarProperties('material', mName, [
+                                    { prop: 'roughness', value: `${e.target.value}%` },
+                                  ])
+                                }
+                              />
+                            </div>
+
+                            <div className="quick-angle-row">
+                              {[
+                                { label: 'Straight', deg: 0 },
+                                { label: 'Bias 45°', deg: 45 },
+                                { label: 'Cross', deg: 90 },
+                              ].map((preset) => (
+                                <button
+                                  key={preset.deg}
+                                  type="button"
+                                  className={grainDeg === preset.deg ? 'active' : ''}
+                                  onClick={() =>
+                                    void handlePatchLunarProperties('material', mName, [
+                                      { prop: 'grain_angle', value: `${preset.deg}deg` },
+                                    ])
+                                  }
+                                >
+                                  {preset.label}
+                                </button>
+                              ))}
+                            </div>
+
+                            {!mannequin && (
+                              <details className="calm-fine-details">
+                                <summary>Finish sheen</summary>
+                                <div className="control-stack" style={{ marginTop: 6 }}>
+                                  <div className="control-row">
+                                    <label>Topcoat Gloss</label>
+                                    <span className="mono-val">{clearcoatPct}%</span>
+                                  </div>
+                                  <input
+                                    type="range"
+                                    min={0}
+                                    max={60}
+                                    step={1}
+                                    value={clearcoatPct}
+                                    onChange={(e) =>
+                                      void handlePatchLunarProperties('material', mName, [
+                                        { prop: 'clearcoat', value: `${e.target.value}%` },
+                                      ])
+                                    }
+                                  />
+                                </div>
+                              </details>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </section>
+
+                    {/* 4. Pattern Pieces (Compact) */}
+                    <section className="calm-section">
+                      <div className="calm-section-head">
+                        <span>Pattern Pieces</span>
+                      </div>
+                      <div className="calm-piece-pills">
+                        {panelNames.map((pName) => {
+                          const desc = resolvePanelAppearance(ir, pName);
+                          const hex = linearRgbToHex(desc.baseColorFactor);
+                          const isActive = activePanelName === pName;
+                          const isHovered = hoveredPanel === pName;
+                          return (
+                            <button
+                              key={pName}
+                              type="button"
+                              className={`calm-piece-pill ${isActive ? 'selected' : ''} ${isHovered ? 'hovered' : ''}`}
+                              onClick={() => setSelectedPanel(pName)}
+                              onMouseEnter={() => setHoveredSidebarPanel(pName)}
+                              onMouseLeave={() => setHoveredSidebarPanel(null)}
+                            >
+                              <span className="swatch-dot" style={{ background: hex, width: 9, height: 9 }} />
+                              <span>{humanizeIdentifier(pName)}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {activePanelAppearance && (materialNames.length > 1 || !mannequin) && (
+                        <div className="calm-card" style={{ marginTop: 6 }}>
+                          <div className="control-row">
+                            <label htmlFor="calm-piece-mat">
+                              {humanizeIdentifier(activePanelAppearance.panel)}
+                            </label>
+                            <select
+                              id="calm-piece-mat"
+                              value={activePanelAppearance.material}
+                              onChange={(e) =>
+                                void handlePatchLunarProperties('panel', activePanelAppearance.panel, [
+                                  { prop: 'material', value: e.target.value },
+                                ])
+                              }
+                            >
+                              {materialNames.map((mName) => (
+                                <option key={mName} value={mName}>
+                                  {humanizeIdentifier(mName)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          {!mannequin && (
+                            <div className="control-row" style={{ marginTop: 6 }}>
+                              <label htmlFor="calm-piece-reinf">Stiffener</label>
+                              <select
+                                id="calm-piece-reinf"
+                                value={ir.panels[activePanelAppearance.panel]?.reinforcement?.kind ?? 'none'}
+                                onChange={(e) => {
+                                  stopAndResetPhysics();
+                                  const val = e.target.value;
+                                  void handlePatchLunarProperties('panel', activePanelAppearance.panel, [
+                                    { prop: 'reinforcement', value: val === 'none' ? null : val },
+                                  ]);
+                                }}
+                              >
+                                <option value="none">None (Soft)</option>
+                                <option value="salpa">Salpa 0.8mm</option>
+                                <option value="bontex">Bontex 1.2mm</option>
+                                <option value="texon">Texon 1.0mm</option>
+                                <option value="eva">EVA Foam 2.0mm</option>
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </section>
+                  </div>
+                )}
+
+                {techMode && sidebarTab === 'vfs' && (
               <>
                 <div className="section-label">
                   Active Mounts ({activeVfs?.revision ?? 'booting'})
@@ -1270,7 +2019,7 @@ export function App() {
               </>
             )}
 
-            {sidebarTab === 'materials' && ir && (
+                {techMode && sidebarTab === 'materials' && ir && (
               <>
                 <div className="section-label">Cut Panels ↔ 3D Material Map</div>
                 <div className="panel-chip-list">
@@ -1724,7 +2473,7 @@ export function App() {
               </>
             )}
 
-            {sidebarTab === 'plugins' && (
+                {techMode && sidebarTab === 'plugins' && (
               <>
                 <div className="section-label">Cordis Hot-Pluggable Extensions</div>
                 {PLUGIN_CATALOG.map((item) => (
@@ -1876,7 +2625,7 @@ export function App() {
               </>
             )}
 
-            {sidebarTab === 'overlay' && (() => {
+                {techMode && sidebarTab === 'overlay' && (() => {
               const numericParams = extractEditableParams(activeSourceText, ir).filter(
                 (p) => p.valueMmOrScalar !== null && p.name !== 'panel_gap',
               );
@@ -2328,126 +3077,250 @@ export function App() {
               </>
               );
             })()}
-          </div>
-        </aside>
+              </div>
+            </aside>
+            <div
+              className="resize-handle vertical"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize left sidebar"
+              title="Drag to resize · Double-click to reset"
+              onPointerDown={handleStartLeftResize}
+              onDoubleClick={() => updateLayout({ leftWidth: DEFAULT_WORKSPACE_LAYOUT.leftWidth })}
+            />
+          </>
+        )}
 
-        <main className="center-stage">
-          <Viewport3D
-            ir={ir}
-            projectKey={exampleId}
-            mannequin={mannequin}
-            defaultMannequinPreset={defaultMannequinPreset}
-            supportForms={supportForms}
-            hasAnySupportForms={allSupportForms.length > 0}
-            supportFormMode={supportFormMode}
-            hasClosures={closuresTotalCount > 0}
-            closuresEngagedCount={closuresEngagedCount}
-            closuresTotalCount={closuresTotalCount}
-            arrangementMode={arrangementMode}
-            bagArrangement={bagArrangement}
-            hasBagStrap={hasBagStrap}
-            strapPosture={strapPosture}
-            panelMeshes={panelMeshes}
-            collisionAudit={collisionAudit}
-            strainFields={strainFields}
-            strainAudit={strainAudit}
-            seamAudit={seamAudit}
-            meshQuality={meshQuality}
-            mesherConfig={mesherConfig}
-            physicsActive={Boolean(physicsSnapshot)}
-            solverMode={solverMode}
-            simRunning={simRunning || proSolving}
-            proSolving={proSolving}
-            proProgress={proProgress}
-            physicsSnapshot={physicsSnapshot}
-            grabMode={grabMode}
-            selectedPanel={selectedPanel}
-            hoveredPanel={hoveredPanel}
-            hoveredSurface={hoveredSurface}
-            onSelectPanel={setSelectedPanel}
-            onHoverSurface={setHoveredSurface}
-            onUpdateMesherConfig={handleUpdateMesherConfig}
-            onChangeMannequinPreset={handleChangeMannequinPreset}
-            onResetMannequinPreset={handleResetMannequinPreset}
-            onChangeBagArrangement={handleChangeBagArrangement}
-            onChangeStrapPosture={handleChangeStrapPosture}
-            onChangeSupportFormMode={handleChangeSupportFormMode}
-            onToggleClosures={handleToggleClosures}
-            onLoadStlFile={handleLoadStlFile}
-            onChangeSolverMode={handleChangeSolverMode}
-            onToggleSimRunning={handleToggleSimRunning}
-            onCancelProSolve={handleCancelProSolve}
-            onResetSim={handleResetSim}
-            onToggleGrabMode={handleToggleGrabMode}
-            onBeginGrab={handleBeginGrab}
-            onMoveGrab={handleMoveGrab}
-            onEndGrab={handleEndGrab}
-          />
-          <PatternView2D
-            svgText={svgText}
-            ir={ir}
-            panelMeshes={panelMeshes}
-            strainFields={strainFields}
-            selectedPanel={selectedPanel}
-            hoveredPanel={hoveredPanel}
-            hoveredSurface={hoveredSurface}
-            onSelectPanel={setSelectedPanel}
-            onHoverSurface={setHoveredSurface}
-          />
+        <main
+          ref={centerStageRef}
+          className={`center-stage split-${layout.splitDirection} view-${layout.centerView}`}
+        >
+          {layout.centerView !== '2d' && (
+            <div
+              className="center-pane-slot"
+              style={
+                layout.centerView === 'split'
+                  ? { flex: `${layout.splitRatio} 1 0%` }
+                  : { flex: '1 1 0%' }
+              }
+            >
+              <Viewport3D
+                ir={ir}
+                projectKey={exampleId}
+                mannequin={mannequin}
+                defaultMannequinPreset={defaultMannequinPreset}
+                supportForms={supportForms}
+                hasAnySupportForms={allSupportForms.length > 0}
+                supportFormMode={supportFormMode}
+                hasClosures={closuresTotalCount > 0}
+                closuresEngagedCount={closuresEngagedCount}
+                closuresTotalCount={closuresTotalCount}
+                arrangementMode={arrangementMode}
+                bagArrangement={bagArrangement}
+                hasBagStrap={hasBagStrap}
+                strapPosture={strapPosture}
+                panelMeshes={panelMeshes}
+                collisionAudit={collisionAudit}
+                strainFields={strainFields}
+                strainAudit={strainAudit}
+                seamAudit={seamAudit}
+                meshQuality={meshQuality}
+                mesherConfig={mesherConfig}
+                physicsActive={Boolean(physicsSnapshot)}
+                solverMode={solverMode}
+                simRunning={simRunning || proSolving}
+                proSolving={proSolving}
+                proProgress={proProgress}
+                physicsSnapshot={physicsSnapshot}
+                grabMode={grabMode}
+                selectedPanel={selectedPanel}
+                hoveredPanel={hoveredPanel}
+                hoveredSurface={hoveredSurface}
+                onSelectPanel={setSelectedPanel}
+                onHoverSurface={setHoveredSurface}
+                onUpdateMesherConfig={handleUpdateMesherConfig}
+                onChangeMannequinPreset={handleChangeMannequinPreset}
+                onResetMannequinPreset={handleResetMannequinPreset}
+                onChangeBagArrangement={handleChangeBagArrangement}
+                onChangeStrapPosture={handleChangeStrapPosture}
+                onChangeSupportFormMode={handleChangeSupportFormMode}
+                onToggleClosures={handleToggleClosures}
+                onLoadStlFile={handleLoadStlFile}
+                onChangeSolverMode={handleChangeSolverMode}
+                onToggleSimRunning={handleToggleSimRunning}
+                onCancelProSolve={handleCancelProSolve}
+                onResetSim={handleResetSim}
+                onToggleGrabMode={handleToggleGrabMode}
+                onBeginGrab={handleBeginGrab}
+                onMoveGrab={handleMoveGrab}
+                onEndGrab={handleEndGrab}
+                techMode={techMode}
+                captureSnapshotRef={capture3DRef}
+                isMaximized={layout.centerView === '3d'}
+                onToggleMaximize={() =>
+                  setCenterView(layout.centerView === '3d' ? 'split' : '3d')
+                }
+                onCollapsePane={() => setCenterView('2d')}
+              />
+            </div>
+          )}
+
+          {layout.centerView === 'split' && (
+            <div
+              className={`resize-handle ${layout.splitDirection === 'vertical' ? 'horizontal' : 'vertical'}`}
+              role="separator"
+              aria-orientation={layout.splitDirection === 'vertical' ? 'horizontal' : 'vertical'}
+              aria-label="Resize 3D and 2D viewports"
+              title="Drag to resize · Double-click to reset"
+              onPointerDown={handleStartCenterSplitResize}
+              onDoubleClick={() =>
+                updateLayout({ splitRatio: DEFAULT_WORKSPACE_LAYOUT.splitRatio })
+              }
+            />
+          )}
+
+          {layout.centerView !== '3d' && (
+            <div
+              className="center-pane-slot"
+              style={
+                layout.centerView === 'split'
+                  ? { flex: `${1 - layout.splitRatio} 1 0%` }
+                  : { flex: '1 1 0%' }
+              }
+            >
+              <PatternView2D
+                svgText={svgText}
+                ir={ir}
+                panelMeshes={panelMeshes}
+                strainFields={strainFields}
+                selectedPanel={selectedPanel}
+                hoveredPanel={hoveredPanel}
+                hoveredSurface={hoveredSurface}
+                onSelectPanel={setSelectedPanel}
+                onHoverSurface={setHoveredSurface}
+                techMode={techMode}
+                isMaximized={layout.centerView === '2d'}
+                onToggleMaximize={() =>
+                  setCenterView(layout.centerView === '2d' ? 'split' : '2d')
+                }
+                onCollapsePane={() => setCenterView('3d')}
+              />
+            </div>
+          )}
         </main>
 
-        {inspectorOpen && (
-          <section className="inspector">
+        {showInspector && (
+          <>
             <div
-              className="tabs"
-              style={{ justifyContent: 'space-between', alignItems: 'center', padding: '7px 10px' }}
-            >
-              <span
-                style={{
-                  fontFamily: 'var(--mono)',
-                  fontSize: 11.5,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
+              className="resize-handle vertical"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize source inspector"
+              title="Drag to resize · Double-click to reset"
+              onPointerDown={handleStartInspectorResize}
+              onDoubleClick={() =>
+                updateLayout({ inspectorWidth: DEFAULT_WORKSPACE_LAYOUT.inspectorWidth })
+              }
+            />
+            <section className="inspector" style={{ width: layout.inspectorWidth }}>
+              <div
+                className="tabs"
+                style={{ justifyContent: 'space-between', alignItems: 'center', padding: '7px 10px' }}
               >
-                {selectedVfsPath}
-              </span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                <span className="status-pill">
-                  {viewerReadOnly ? 'Virtual · Read-Only' : 'Editable'}
-                </span>
-                <button
-                  aria-label="Close source inspector"
-                  onClick={() => setInspectorOpen(false)}
-                  style={{ padding: '2px 7px', lineHeight: 1.2 }}
+                <span
+                  style={{
+                    fontFamily: 'var(--mono)',
+                    fontSize: 11.5,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
                 >
-                  ×
-                </button>
+                  {selectedVfsPath}
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  <span className="status-pill">
+                    {viewerReadOnly ? 'Virtual · Read-Only' : 'Editable'}
+                  </span>
+                  <button
+                    aria-label="Close source inspector"
+                    onClick={() => setInspectorOpen(false)}
+                    style={{ padding: '2px 7px', lineHeight: 1.2 }}
+                  >
+                    ×
+                  </button>
+                </div>
               </div>
-            </div>
 
-            {!viewerReadOnly && selectedVfsPath === '/src/project.lunar' ? (
-              <textarea
-                className="code-editor"
-                spellCheck={false}
-                value={viewerContent}
-                onChange={(e) => void handleEditorChange(e.target.value)}
+              {!viewerReadOnly && selectedVfsPath === '/src/project.lunar' ? (
+                <textarea
+                  className="code-editor"
+                  spellCheck={false}
+                  value={viewerContent}
+                  onChange={(e) => void handleEditorChange(e.target.value)}
+                />
+              ) : (
+                <pre className="readonly-pre">{viewerContent}</pre>
+              )}
+
+              {compileResult && compileResult.diagnostics.length > 0 && (
+                <div className="diag-box">
+                  {compileResult.diagnostics.map((d, idx) => (
+                    <div key={idx} className={d.severity === 'error' ? 'diag-err' : 'diag-warn'}>
+                      [{d.severity.toUpperCase()}] {d.message}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </>
+        )}
+
+        {showRightChat && (
+          <>
+            <div
+              className="resize-handle vertical"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize Co-Designer panel"
+              title="Drag to resize · Double-click to reset"
+              onPointerDown={handleStartRightResize}
+              onDoubleClick={() =>
+                updateLayout({ rightWidth: DEFAULT_WORKSPACE_LAYOUT.rightWidth })
+              }
+            />
+            <div className="chat-pane-slot" style={{ width: layout.rightWidth }}>
+              <CoDesignerChat
+                projectLabel={currentExample.label}
+                exampleId={exampleId}
+                ir={ir}
+                activeSourceText={activeSourceText}
+                mannequin={mannequin}
+                fitAudit={fitAudit}
+                strainAudit={strainAudit}
+                closuresTotalCount={closuresTotalCount}
+                closuresEngagedCount={closuresEngagedCount}
+                proposals={proposals}
+                cyberBusy={cyberBusy}
+                onCapture3D={() => capture3DRef.current?.() ?? null}
+                onCollapse={() => updateLayout({ rightOpen: false })}
+                onDiagnoseFit={handleDiagnoseFit}
+                onAutoOptimize={handleAutoOptimize}
+                onProposeParamPatch={(paramName, nextValue, summary, evaluatePhysics) =>
+                  handleTestSliderParam(paramName, nextValue, summary, evaluatePhysics)
+                }
+                onApplyProposal={handleApplyProposal}
+                onDiscardProposal={handleDiscardProposal}
+                onPatchMaterial={(materialName, prop, value) =>
+                  handlePatchLunarProperties('material', materialName, [{ prop, value }])
+                }
+                onToggleClosures={handleToggleClosures}
+                onChangeMannequinPreset={handleChangeMannequinPreset}
+                onImportDxfFile={handleImportDxfFile}
+                onLoadStlFile={handleLoadStlFile}
               />
-            ) : (
-              <pre className="readonly-pre">{viewerContent}</pre>
-            )}
-
-            {compileResult && compileResult.diagnostics.length > 0 && (
-              <div className="diag-box">
-                {compileResult.diagnostics.map((d, idx) => (
-                  <div key={idx} className={d.severity === 'error' ? 'diag-err' : 'diag-warn'}>
-                    [{d.severity.toUpperCase()}] {d.message}
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
+            </div>
+          </>
         )}
       </div>
     </div>

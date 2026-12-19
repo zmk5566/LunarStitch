@@ -42,6 +42,7 @@
   - [x] `lunar_diagnose_fit`, `lunar_patch_param`, `lunar_evaluate_proposal`, `lunar_render_views`, `lunar_grade_audit`, `lunar_auto_optimize`
   - [x] **Live DSH HTTP + SSE Tool Bridge** (`@lunarstitch/plugin-dsh/bridge`) exposing `GET /tools`, `POST /tools/:name`, `GET/PUT /vfs/*`, and `GET /events`
 - [x] **DIS Non-Technical Designer Studio Experience**:
+  - [x] **Calm Designer-First Studio UI & Host-Aware DSH Embedding (`apps/studio/`)**: uncluttered default `Design` mode (zero technical overload; full `VFS / Plugins / Assist / Source / Physics Telemetry` on demand via `Tech` toggle), 1-click view switcher (`3D + 2D | 3D | 2D` + `⇅/⇄` split orientation), drag-to-resize splitters & individual pane collapse/expand with `localStorage` persistence, right-hand **multimodal Co-Designer LLM sidebar** (image & multi-file upload, drag-and-drop, clipboard paste, 1-click `📷 3D` snapshot, inline `Before → After` VFS CoW proposal cards, DeepSeek/OpenAI/Ollama + built-in local fallback), and automatic chat suppression when embedded inside **DeepSeek Harness** (`?host=dsh` / iframe / `dsh:host-ready` handshake)
   - [x] Zero-code `Design Assist` panel with interactive fit sliders, 1-click `Auto-Refine Fit`, inline **`Before → After` side-by-side strain visual diff** inside proposal cards, 4-view gallery, `Download Trace JSON`, Browser **OPFS auto-persistence**, and dedicated `DIS Fit-Study Studio Vest` + `Draped Circular Capelet` showcase demos
 
 ## Phase 4 — Geometric Complexity & Physical Cutting-Table Extensions

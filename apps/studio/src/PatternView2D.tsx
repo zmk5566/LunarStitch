@@ -20,6 +20,10 @@ interface PatternView2DProps {
   hoveredSurface: LinkedSurfacePoint | null;
   onSelectPanel: (panelName: string | null) => void;
   onHoverSurface: (surface: LinkedSurfacePoint | null) => void;
+  techMode?: boolean;
+  isMaximized?: boolean;
+  onToggleMaximize?: () => void;
+  onCollapsePane?: () => void;
 }
 
 const LAYER_IDS = [
@@ -132,6 +136,20 @@ function ensureLinkedMarker(svg: SVGSVGElement): SVGGElement {
   return g;
 }
 
+const LAYER_FRIENDLY: Record<string, string> = {
+  CUT: 'Cut Lines',
+  SEW_LINE: 'Seam Lines',
+  STITCH_MARK: 'Topstitch',
+  EDGE_FINISH: 'Edge Finish',
+  FOLD: 'Fold Lines',
+  ZIPPER: 'Zipper',
+  PUNCH: 'Stitch Holes',
+  DART: 'Darts',
+  NOTCH: 'Notches',
+  GRAINLINE: 'Grainline',
+  HARDWARE: 'Hardware',
+};
+
 export function PatternView2D({
   svgText,
   ir,
@@ -142,9 +160,14 @@ export function PatternView2D({
   hoveredSurface,
   onSelectPanel,
   onHoverSurface,
+  techMode = false,
+  isMaximized = false,
+  onToggleMaximize,
+  onCollapsePane,
 }: PatternView2DProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [hiddenLayers, setHiddenLayers] = useState<Set<string>>(() => new Set());
+  const [layersPopoverOpen, setLayersPopoverOpen] = useState(false);
 
   const presentLayers = useMemo(
     () => LAYER_IDS.filter((id) => svgText.includes(`id="${id}"`)),
@@ -252,51 +275,131 @@ export function PatternView2D({
   };
 
   const activeLabelPanel = hoveredSurface?.panelName ?? hoveredPanel ?? selectedPanel;
+  const displayPanelLabel = (raw: string) =>
+    techMode
+      ? raw
+      : raw
+          .split('_')
+          .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+          .join(' ');
 
   return (
-    <div className="viewport-pane">
+    <div className="viewport-pane pattern-pane">
       <div className="pane-toolbar">
         <div className="pane-chip">
-          <strong>2D Pattern (mm)</strong>
+          <strong>{techMode ? '2D Pattern (mm)' : '2D Pattern'}</strong>
           {hoveredSurface ? (
-            <span className="mono-val" style={{ color: '#38bdf8' }}>
-              {hoveredSurface.panelName} · ({hoveredSurface.localXMm.toFixed(0)},{' '}
-              {hoveredSurface.localYMm.toFixed(0)})mm · σ₁ {hoveredSurface.stretchMax.toFixed(2)}×
-            </span>
+            techMode ? (
+              <span className="mono-val" style={{ color: '#38bdf8' }}>
+                {hoveredSurface.panelName} · ({hoveredSurface.localXMm.toFixed(0)},{' '}
+                {hoveredSurface.localYMm.toFixed(0)})mm · σ₁ {hoveredSurface.stretchMax.toFixed(2)}×
+              </span>
+            ) : (
+              <span style={{ color: '#38bdf8' }}>{displayPanelLabel(hoveredSurface.panelName)}</span>
+            )
           ) : activeLabelPanel ? (
-            <span>Selected: {activeLabelPanel}</span>
+            <span>{displayPanelLabel(activeLabelPanel)}</span>
           ) : null}
         </div>
-        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-          {presentLayers.map((id) => {
-            const hidden = hiddenLayers.has(id);
-            return (
-              <button
-                key={id}
-                onClick={() => toggleLayer(id)}
-                style={{
-                  opacity: hidden ? 0.45 : 1,
-                  padding: '3px 7px',
-                  fontSize: 10.5,
-                  fontFamily: 'var(--mono)',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 5,
-                }}
-              >
-                <span
+        <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
+          {techMode ? (
+            presentLayers.map((id) => {
+              const hidden = hiddenLayers.has(id);
+              return (
+                <button
+                  key={id}
+                  onClick={() => toggleLayer(id)}
                   style={{
-                    width: 7,
-                    height: 7,
-                    borderRadius: '50%',
-                    background: LAYER_SWATCH[id] ?? '#94a3b8',
-                    display: 'inline-block',
+                    opacity: hidden ? 0.45 : 1,
+                    padding: '3px 7px',
+                    fontSize: 10.5,
+                    fontFamily: 'var(--mono)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
                   }}
-                />
-                {id}
+                >
+                  <span
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: '50%',
+                      background: LAYER_SWATCH[id] ?? '#94a3b8',
+                      display: 'inline-block',
+                    }}
+                  />
+                  {id}
+                </button>
+              );
+            })
+          ) : (
+            <div className="popover-anchor">
+              <button
+                type="button"
+                className={layersPopoverOpen ? 'primary' : ''}
+                onClick={() => setLayersPopoverOpen((v) => !v)}
+                style={{ padding: '4px 9px', fontSize: 11 }}
+              >
+                Layers{hiddenLayers.size > 0 ? ` (${presentLayers.length - hiddenLayers.size}/${presentLayers.length})` : ''} ▾
               </button>
-            );
-          })}
+              {layersPopoverOpen && (
+                <div className="dropdown-menu align-right layers-popover">
+                  {presentLayers.map((id) => {
+                    const hidden = hiddenLayers.has(id);
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        className="dropdown-item"
+                        style={{ opacity: hidden ? 0.45 : 1 }}
+                        onClick={() => toggleLayer(id)}
+                      >
+                        <span
+                          className="swatch-dot"
+                          style={{
+                            width: 8,
+                            height: 8,
+                            background: LAYER_SWATCH[id] ?? '#94a3b8',
+                          }}
+                        />
+                        <span style={{ flex: 1, textAlign: 'left' }}>
+                          {LAYER_FRIENDLY[id] ?? id}
+                        </span>
+                        <span className="vfs-meta">{hidden ? 'Off' : 'On'}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {(onToggleMaximize || onCollapsePane) && (
+            <div className="pane-win-controls" role="group" aria-label="2D pane window controls">
+              {onToggleMaximize && (
+                <button
+                  type="button"
+                  className="pane-win-btn"
+                  onClick={onToggleMaximize}
+                  title={isMaximized ? 'Restore split 3D + 2D view' : 'Expand 2D pattern'}
+                  aria-label={isMaximized ? 'Restore 3D + 2D split view' : 'Expand 2D pattern'}
+                >
+                  {isMaximized ? '⤡' : '⤢'}
+                </button>
+              )}
+              {onCollapsePane && !isMaximized && (
+                <button
+                  type="button"
+                  className="pane-win-btn"
+                  onClick={onCollapsePane}
+                  title="Collapse 2D pattern (show 3D view only)"
+                  aria-label="Collapse 2D pattern"
+                >
+                  –
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
       <div
