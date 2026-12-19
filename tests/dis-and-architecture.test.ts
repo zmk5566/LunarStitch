@@ -377,7 +377,7 @@ test('Live DSH HTTP Bridge and DIS Fit-Study Vest (Diagnose -> Auto-Refine -> Be
       project: string;
     };
     assert.equal(health.ok, true);
-    assert.equal(health.project, 'DIS Fit-Study Studio Vest');
+    assert.equal(health.project, 'Tailored Studio Waistcoat');
     assert.ok(health.toolCount >= 10);
 
     const toolList = (await (await fetch(`${bridge.url}/tools`)).json()) as {

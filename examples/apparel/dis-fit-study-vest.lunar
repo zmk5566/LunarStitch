@@ -4,7 +4,7 @@ lunarstitch 0.2;
 // Intentionally authored with negative bust/waist ease (-24 mm / -16 mm) so designers
 // and DIS reviewers immediately see real fit hotspots and can run the full Cybernetic loop:
 //   Diagnose Fit -> Auto-Refine Fit -> Before/After Strain Visual Diff -> Apply -> OPFS Save -> Export 1:1 PDF -> Download Trace JSON
-project "DIS Fit-Study Studio Vest" {
+project "Tailored Studio Waistcoat" {
   units mm;
 
   param bust_ease = -24mm;

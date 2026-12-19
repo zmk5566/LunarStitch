@@ -15,6 +15,11 @@ import {
   DEFAULT_WORKSPACE_LAYOUT,
   LAYOUT_LIMITS,
 } from '../apps/studio/src/workspace-layout.ts';
+import { StudioHistory, type StudioSnapshot } from '../apps/studio/src/edit-history.ts';
+import {
+  applyPattern2DHandleValue,
+  computePattern2DHandles,
+} from '../apps/studio/src/pattern-2d-handles.ts';
 
 test('detectStudioHostMode selects standalone vs dsh-plugin across URL, iframe, and global signals', () => {
   // Default desktop browser standalone session
@@ -217,4 +222,191 @@ test('negative ease slider bounds, unused param filtering, and material preset m
   const suede = findMatchingMaterialPreset('leather.soft@1', 'scalar-only@1');
   assert.equal(suede?.label, 'Suede');
   assert.equal(suede?.domain, 'leather');
+});
+
+test('StudioHistory supports undo, redo, branch truncation, rapid coalescing, and timeline jumpTo', () => {
+  const hist = new StudioHistory({ maxEntries: 10, coalesceWindowMs: 500 });
+  const snap = (source: string, preset: string | null = null): StudioSnapshot => ({
+    source,
+    mannequinPreset: preset,
+    mannequinMeasurements: {},
+    armDisplayMode: 'off',
+  });
+
+  const s0 = snap('v0');
+  const s1 = snap('v1');
+  const s2 = snap('v2', 'female-l');
+  const s3 = snap('v3', 'female-l');
+
+  assert.equal(hist.canUndo(), false);
+  assert.equal(hist.canRedo(), false);
+
+  // No-op push is ignored
+  assert.equal(hist.push(s0, snap('v0'), 'No-op', 'user', undefined, 1000), false);
+
+  assert.equal(hist.push(s0, s1, 'Color → #A05030', 'user', 'mat-color:shell', 1000), true);
+  assert.equal(hist.getEntries().length, 1);
+
+  // Rapid continuous drag with same coalesceKey merges into the single entry
+  assert.equal(hist.push(s1, s2, 'Color → #B06040', 'user', 'mat-color:shell', 1200), true);
+  assert.equal(hist.getEntries().length, 1);
+  assert.equal(hist.getUndoLabel(), 'Color → #B06040');
+
+  // Later edit outside coalesce window pushes a separate assistant step
+  assert.equal(hist.push(s2, s3, 'AI Ease Refinement', 'assistant', undefined, 2500), true);
+  assert.equal(hist.getEntries().length, 2);
+  assert.equal(hist.getCursor(), 2);
+
+  // Undo twice back to original
+  const u1 = hist.undo();
+  assert.equal(u1?.snapshot.source, 'v2');
+  assert.equal(hist.canRedo(), true);
+  assert.equal(hist.getRedoLabel(), 'AI Ease Refinement');
+
+  const u2 = hist.undo();
+  assert.equal(u2?.snapshot.source, 'v0');
+  assert.equal(u2?.snapshot.mannequinPreset, null);
+  assert.equal(hist.canUndo(), false);
+
+  // Jump directly to step 2
+  const j2 = hist.jumpTo(2);
+  assert.equal(j2?.source, 'v3');
+  assert.equal(hist.getCursor(), 2);
+
+  // Undo to step 1 and branch with a new edit -> truncates old redo tail
+  hist.undo();
+  const sBranch = snap('v-branch', 'female-l');
+  hist.push(s2, sBranch, '2D Bust Ease → 68mm', 'user', undefined, 4000);
+  assert.equal(hist.getEntries().length, 2);
+  assert.equal(hist.canRedo(), false);
+  assert.equal(hist.getUndoLabel(), '2D Bust Ease → 68mm');
+
+  // Jump back to Original (cursor 0)
+  const j0 = hist.jumpTo(0);
+  assert.equal(j0?.source, 'v0');
+  assert.equal(hist.getCursor(), 0);
+  assert.equal(hist.canRedo(), true);
+});
+
+test('computePattern2DHandles and applyPattern2DHandleValue reshape apparel and leather patterns cleanly', async () => {
+  const cases: Array<{
+    file: string;
+    panel: string;
+    expectedLabels: string[];
+    dragLabel: string;
+    deltaMm: number;
+    checkDim: 'width' | 'height' | 'source';
+  }> = [
+    {
+      file: 'examples/apparel/tailored-bodice-block.lunar',
+      panel: 'front_bodice',
+      expectedLabels: ['Bust Ease', 'Garment Length', 'Neckline Drop'],
+      dragLabel: 'Bust Ease',
+      deltaMm: 24,
+      checkDim: 'width',
+    },
+    {
+      file: 'examples/apparel/mens-short-sleeve-work-shirt.lunar',
+      panel: 'front_left',
+      expectedLabels: ['Chest Ease', 'Shirt Length'],
+      dragLabel: 'Shirt Length',
+      deltaMm: 30,
+      checkDim: 'height',
+    },
+    {
+      file: 'examples/apparel/mens-short-sleeve-work-shirt.lunar',
+      panel: 'sleeve_left',
+      expectedLabels: ['Sleeve Width', 'Cuff Width', 'Sleeve Length'],
+      dragLabel: 'Sleeve Length',
+      deltaMm: 40,
+      checkDim: 'height',
+    },
+    {
+      file: 'examples/apparel/a-line-skirt.lunar',
+      panel: 'skirt_front',
+      expectedLabels: ['Hem Sweep', 'Skirt Length'],
+      dragLabel: 'Skirt Length',
+      deltaMm: 60,
+      checkDim: 'height',
+    },
+    {
+      file: 'examples/apparel/dis-fit-study-vest.lunar',
+      panel: 'front_bodice',
+      expectedLabels: ['Bust Ease', 'Garment Length', 'Neckline Drop'],
+      dragLabel: 'Bust Ease',
+      deltaMm: 36,
+      checkDim: 'width',
+    },
+    {
+      file: 'examples/leather/lunar-mini-satchel-220.lunar',
+      panel: 'front',
+      expectedLabels: ['Bag Width', 'Bag Height'],
+      dragLabel: 'Bag Width',
+      deltaMm: 24,
+      checkDim: 'width',
+    },
+  ];
+
+  for (const c of cases) {
+    const src = fs.readFileSync(path.resolve(process.cwd(), c.file), 'utf8');
+    const runtime = createLunarRuntime({
+      initialFiles: { '/src/project.lunar': src },
+      autoCompile: false,
+    });
+    await runtime.ready;
+    const before = await runtime.lunar.compileFromVfs('/src/project.lunar');
+    assert.equal(before.ok, true, `${c.file} should compile`);
+
+    const handles = computePattern2DHandles(before.ir!, src, c.panel);
+    const labels = handles.map((h) => h.label);
+    for (const expected of c.expectedLabels) {
+      assert.ok(
+        labels.includes(expected),
+        `${c.file}:${c.panel} expected handle "${expected}", got [${labels.join(', ')}]`,
+      );
+    }
+
+    const targetHandle = handles.find((h) => h.label === c.dragLabel)!;
+    const nextVal = targetHandle.currentValueMm + c.deltaMm;
+    const patched = applyPattern2DHandleValue(src, targetHandle, nextVal);
+    assert.notEqual(patched, src, `${c.file}:${c.dragLabel} should modify .lunar source`);
+
+    await runtime.vfs.writeText('/src/project.lunar', patched);
+    const after = await runtime.lunar.compileFromVfs('/src/project.lunar');
+    assert.equal(after.ok, true, `${c.file} should compile cleanly after dragging ${c.dragLabel}`);
+
+    if (c.checkDim === 'width') {
+      assert.ok(
+        after.ir!.panels[c.panel].width > before.ir!.panels[c.panel].width + 2,
+        `${c.file}:${c.panel} width should increase after +${c.deltaMm}mm drag on ${c.dragLabel}`,
+      );
+    } else if (c.checkDim === 'height') {
+      assert.ok(
+        after.ir!.panels[c.panel].height > before.ir!.panels[c.panel].height + 5,
+        `${c.file}:${c.panel} height should increase after +${c.deltaMm}mm drag on ${c.dragLabel}`,
+      );
+    }
+
+    await runtime.dispose();
+  }
+});
+
+test('Tailored Studio Waistcoat rename and designer descriptions exist for all studio examples', () => {
+  const vestSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'examples/apparel/dis-fit-study-vest.lunar'),
+    'utf8',
+  );
+  assert.ok(vestSrc.includes('project "Tailored Studio Waistcoat"'));
+  assert.equal(vestSrc.includes('DIS Fit-Study Studio Vest'), false);
+
+  const examplesSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'apps/studio/src/examples.ts'),
+    'utf8',
+  );
+  assert.ok(examplesSrc.includes("label: 'Tailored Studio Waistcoat'"));
+  assert.equal(examplesSrc.includes('DIS Fit-Study Studio Vest'), false);
+  const descMatches = examplesSrc.match(/^\s+description:\s*\n?\s*'/gm) ?? [];
+  const craftMatches = examplesSrc.match(/^\s+craftNote:\s*\n?\s*'/gm) ?? [];
+  assert.equal(descMatches.length, 10, 'All 10 studio examples should have a description');
+  assert.equal(craftMatches.length, 10, 'All 10 studio examples should have a craftNote');
 });

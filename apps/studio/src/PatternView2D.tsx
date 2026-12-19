@@ -2,6 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { LunarIr, PanelMesh3D } from '@lunarstitch/core';
 import type { PanelStrainField } from '@lunarstitch/plugin-mannequin';
 import {
+  computePattern2DHandles,
+  type Pattern2DHandle,
+} from './pattern-2d-handles.ts';
+import {
   authoredToSvgPoint,
   map2dAuthoredPointToLinkedSurface,
   strainColorHex,
@@ -12,6 +16,7 @@ import {
 
 interface PatternView2DProps {
   svgText: string;
+  activeSourceText?: string;
   ir: LunarIr | null;
   panelMeshes: PanelMesh3D[];
   strainFields: Record<string, PanelStrainField>;
@@ -20,6 +25,11 @@ interface PatternView2DProps {
   hoveredSurface: LinkedSurfacePoint | null;
   onSelectPanel: (panelName: string | null) => void;
   onHoverSurface: (surface: LinkedSurfacePoint | null) => void;
+  onApply2DHandleEdit?: (
+    handle: Pattern2DHandle,
+    nextValueMm: number,
+    options: { commit: boolean },
+  ) => void;
   techMode?: boolean;
   isMaximized?: boolean;
   onToggleMaximize?: () => void;
@@ -152,6 +162,7 @@ const LAYER_FRIENDLY: Record<string, string> = {
 
 export function PatternView2D({
   svgText,
+  activeSourceText = '',
   ir,
   panelMeshes,
   strainFields,
@@ -160,6 +171,7 @@ export function PatternView2D({
   hoveredSurface,
   onSelectPanel,
   onHoverSurface,
+  onApply2DHandleEdit,
   techMode = false,
   isMaximized = false,
   onToggleMaximize,
@@ -168,6 +180,36 @@ export function PatternView2D({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [hiddenLayers, setHiddenLayers] = useState<Set<string>>(() => new Set());
   const [layersPopoverOpen, setLayersPopoverOpen] = useState(false);
+  const [edit2DEnabled, setEdit2DEnabled] = useState(true);
+  const [hoveredHandle, setHoveredHandle] = useState<Pattern2DHandle | null>(null);
+  const [stageSizeRev, setStageSizeRev] = useState(0);
+  const [dragState, setDragState] = useState<{
+    handle: Pattern2DHandle;
+    liveValueMm: number;
+    deltaMm: number;
+  } | null>(null);
+  const draggingHandleRef = useRef(false);
+  const suppressNextClickRef = useRef(false);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      setStageSizeRev((v) => v + 1);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const activeHandles = useMemo(
+    () =>
+      edit2DEnabled && onApply2DHandleEdit
+        ? computePattern2DHandles(ir, activeSourceText, selectedPanel)
+        : [],
+    [edit2DEnabled, onApply2DHandleEdit, ir, activeSourceText, selectedPanel],
+  );
+  const handlesByIdRef = useRef<Map<string, Pattern2DHandle>>(new Map());
+  handlesByIdRef.current = new Map(activeHandles.map((h) => [h.id, h]));
 
   const presentLayers = useMemo(
     () => LAYER_IDS.filter((id) => svgText.includes(`id="${id}"`)),
@@ -238,6 +280,229 @@ export function PatternView2D({
     marker.setAttribute('visibility', 'visible');
   }, [styledSvg, selectedPanel, hoveredPanel, hoveredSurface]);
 
+  // Render interactive Layer-1 semantic 2D drag handles right onto the selected piece!
+  useEffect(() => {
+    const stage = stageRef.current;
+    const svg = stage?.querySelector<SVGSVGElement>('svg');
+    if (!svg) return;
+
+    const existing = svg.querySelector('#lunar-2d-handles');
+    if (existing) existing.remove();
+    const existingGuide = svg.querySelector('#lunar-2d-guide');
+    if (existingGuide) existingGuide.remove();
+
+    if (activeHandles.length === 0) return;
+    const transform = readSvgTransform(svg);
+    if (!transform) return;
+
+    // Keep handles a crisp, legible ~9px screen radius regardless of split height or zoom
+    const ctm = svg.getScreenCTM();
+    const pxPerSvg = ctm ? Math.hypot(ctm.a, ctm.b) : 0;
+    const vbW = svg.viewBox.baseVal?.width || 800;
+    const r =
+      pxPerSvg > 0.02
+        ? Math.max(8, Math.min(46, 9.2 / pxPerSvg))
+        : Math.max(10, Math.min(28, vbW * 0.022));
+
+    // Live dashed guide line when hovering or actively dragging a handle
+    const guideGroup = document.createElementNS(SVG_NS, 'g');
+    guideGroup.setAttribute('id', 'lunar-2d-guide');
+    guideGroup.setAttribute('pointer-events', 'none');
+    const focusedHandle = dragState?.handle ?? hoveredHandle;
+    if (focusedHandle) {
+      const activeMatch = activeHandles.find((h) => h.id === focusedHandle.id);
+      if (activeMatch) {
+        const p1 =
+          activeMatch.axis === 'x'
+            ? authoredToSvgPoint(activeMatch.guideAxisValueMm, activeMatch.guideSpanMinMm, transform)
+            : authoredToSvgPoint(activeMatch.guideSpanMinMm, activeMatch.guideAxisValueMm, transform);
+        const p2 =
+          activeMatch.axis === 'x'
+            ? authoredToSvgPoint(activeMatch.guideAxisValueMm, activeMatch.guideSpanMaxMm, transform)
+            : authoredToSvgPoint(activeMatch.guideSpanMaxMm, activeMatch.guideAxisValueMm, transform);
+        const guideLine = document.createElementNS(SVG_NS, 'line');
+        guideLine.setAttribute('x1', p1.x.toFixed(2));
+        guideLine.setAttribute('y1', p1.y.toFixed(2));
+        guideLine.setAttribute('x2', p2.x.toFixed(2));
+        guideLine.setAttribute('y2', p2.y.toFixed(2));
+        guideLine.setAttribute('stroke', '#d97706');
+        guideLine.setAttribute('stroke-width', '1.6');
+        guideLine.setAttribute('stroke-dasharray', '5 4');
+        guideLine.setAttribute('vector-effect', 'non-scaling-stroke');
+        guideGroup.appendChild(guideLine);
+      }
+    }
+    svg.appendChild(guideGroup);
+
+    const handlesGroup = document.createElementNS(SVG_NS, 'g');
+    handlesGroup.setAttribute('id', 'lunar-2d-handles');
+
+    for (const h of activeHandles) {
+      const pt = authoredToSvgPoint(h.authoredXMm, h.authoredYMm, transform);
+      const isDraggingThis = dragState?.handle.id === h.id;
+      const isHoveredThis = hoveredHandle?.id === h.id;
+      const g = document.createElementNS(SVG_NS, 'g');
+      g.setAttribute('data-handle-id', h.id);
+      g.setAttribute('transform', `translate(${pt.x.toFixed(2)} ${pt.y.toFixed(2)})`);
+      g.style.cursor = h.axis === 'x' ? 'ew-resize' : 'ns-resize';
+
+      const title = document.createElementNS(SVG_NS, 'title');
+      title.textContent = `Drag to adjust ${h.label} (${Math.round(h.currentValueMm)}mm)`;
+      g.appendChild(title);
+
+      // Generous invisible pointer hit target
+      const hit = document.createElementNS(SVG_NS, 'circle');
+      hit.setAttribute('cx', '0');
+      hit.setAttribute('cy', '0');
+      hit.setAttribute('r', String(r * 1.55));
+      hit.setAttribute('fill', 'transparent');
+      g.appendChild(hit);
+
+      // Crisp white + warm-gold outer halo for high contrast on cream paper
+      const halo = document.createElementNS(SVG_NS, 'circle');
+      halo.setAttribute('cx', '0');
+      halo.setAttribute('cy', '0');
+      halo.setAttribute('r', String(isDraggingThis ? r * 1.32 : isHoveredThis ? r * 1.24 : r * 1.14));
+      halo.setAttribute(
+        'fill',
+        isDraggingThis
+          ? 'rgba(245, 158, 11, 0.34)'
+          : isHoveredThis
+            ? 'rgba(216, 164, 99, 0.34)'
+            : 'rgba(255, 255, 255, 0.92)',
+      );
+      halo.setAttribute('stroke', '#ffffff');
+      halo.setAttribute('stroke-width', '2');
+      halo.setAttribute('vector-effect', 'non-scaling-stroke');
+      g.appendChild(halo);
+
+      // Warm brass grip disc
+      const disc = document.createElementNS(SVG_NS, 'circle');
+      disc.setAttribute('cx', '0');
+      disc.setAttribute('cy', '0');
+      disc.setAttribute('r', String(r * 0.92));
+      disc.setAttribute('fill', isDraggingThis ? '#f59e0b' : isHoveredThis ? '#eab354' : '#d8a463');
+      disc.setAttribute('stroke', '#7c4a12');
+      disc.setAttribute('stroke-width', '1.4');
+      disc.setAttribute('vector-effect', 'non-scaling-stroke');
+      g.appendChild(disc);
+
+      // Crisp directional bar/chevron cue (↔ or ↕)
+      const arrow = document.createElementNS(SVG_NS, 'path');
+      const a = r * 0.48;
+      const tip = r * 0.23;
+      const d =
+        h.axis === 'x'
+          ? `M ${(-a).toFixed(2)} 0 L ${a.toFixed(2)} 0 M ${(-a + tip).toFixed(2)} ${(-tip).toFixed(2)} L ${(-a).toFixed(2)} 0 L ${(-a + tip).toFixed(2)} ${tip.toFixed(2)} M ${(a - tip).toFixed(2)} ${(-tip).toFixed(2)} L ${a.toFixed(2)} 0 L ${(a - tip).toFixed(2)} ${tip.toFixed(2)}`
+          : `M 0 ${(-a).toFixed(2)} L 0 ${a.toFixed(2)} M ${(-tip).toFixed(2)} ${(-a + tip).toFixed(2)} L 0 ${(-a).toFixed(2)} L ${tip.toFixed(2)} ${(-a + tip).toFixed(2)} M ${(-tip).toFixed(2)} ${(a - tip).toFixed(2)} L 0 ${a.toFixed(2)} L ${tip.toFixed(2)} ${(a - tip).toFixed(2)}`;
+      arrow.setAttribute('d', d);
+      arrow.setAttribute('fill', 'none');
+      arrow.setAttribute('stroke', '#1f170c');
+      arrow.setAttribute('stroke-width', '1.4');
+      arrow.setAttribute('stroke-linecap', 'round');
+      arrow.setAttribute('stroke-linejoin', 'round');
+      arrow.setAttribute('vector-effect', 'non-scaling-stroke');
+      g.appendChild(arrow);
+
+      handlesGroup.appendChild(g);
+    }
+
+    svg.appendChild(handlesGroup);
+  }, [styledSvg, activeHandles, dragState, hoveredHandle, stageSizeRev]);
+
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !onApply2DHandleEdit) return;
+    const target = e.target as Element | null;
+    const handleEl = target?.closest('[data-handle-id]');
+    if (!handleEl) return;
+
+    const handleId = handleEl.getAttribute('data-handle-id');
+    const handle = handleId ? handlesByIdRef.current.get(handleId) : undefined;
+    const svg = stageRef.current?.querySelector<SVGSVGElement>('svg');
+    if (!handle || !svg) return;
+
+    const startCtm = svg.getScreenCTM();
+    const startTransform = readSvgTransform(svg);
+    if (!startCtm || !startTransform) return;
+    const startCtmInv = startCtm.inverse();
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    // Freeze startCtmInv + startTransform for the entire drag gesture so SVG viewBox
+    // auto-fitting during live recompiles never creates feedback jitter.
+    const toAuthored = (clientX: number, clientY: number) => {
+      const pt = svg.createSVGPoint();
+      pt.x = clientX;
+      pt.y = clientY;
+      const svgPt = pt.matrixTransform(startCtmInv);
+      return svgToAuthoredPoint(svgPt.x, svgPt.y, startTransform);
+    };
+
+    const startAuthored = toAuthored(e.clientX, e.clientY);
+    const baseVal = handle.currentValueMm;
+    let latestVal = baseVal;
+    let lastEmitAt = 0;
+    let didEmitLive = false;
+
+    draggingHandleRef.current = true;
+    suppressNextClickRef.current = true;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = handle.axis === 'x' ? 'ew-resize' : 'ns-resize';
+    document.body.style.userSelect = 'none';
+
+    setDragState({ handle, liveValueMm: Math.round(baseVal), deltaMm: 0 });
+
+    const onMove = (ev: PointerEvent) => {
+      const curAuthored = toAuthored(ev.clientX, ev.clientY);
+      const rawDelta =
+        handle.axis === 'x'
+          ? curAuthored.x - startAuthored.x
+          : curAuthored.y - startAuthored.y;
+      const nextVal = Math.round(
+        Math.max(
+          handle.minMm,
+          Math.min(handle.maxMm, baseVal + rawDelta * handle.deltaScale),
+        ),
+      );
+      if (nextVal === latestVal) return;
+      latestVal = nextVal;
+      setDragState({
+        handle,
+        liveValueMm: nextVal,
+        deltaMm: Math.round(nextVal - baseVal),
+      });
+
+      const now = performance.now();
+      if (now - lastEmitAt >= 90) {
+        lastEmitAt = now;
+        didEmitLive = true;
+        onApply2DHandleEdit(handle, nextVal, { commit: false });
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      draggingHandleRef.current = false;
+      setDragState(null);
+      if (latestVal !== baseVal || didEmitLive) {
+        onApply2DHandleEdit(handle, latestVal, { commit: true });
+      }
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 40);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
   const toggleLayer = (layerId: string) => {
     setHiddenLayers((prev) => {
       const next = new Set(prev);
@@ -248,6 +513,18 @@ export function PatternView2D({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (draggingHandleRef.current) return;
+    const targetEl = e.target as Element | null;
+    const handleId = targetEl?.closest('[data-handle-id]')?.getAttribute('data-handle-id') ?? null;
+    const matchedHandle = handleId ? (handlesByIdRef.current.get(handleId) ?? null) : null;
+    if (matchedHandle?.id !== hoveredHandle?.id) {
+      setHoveredHandle(matchedHandle);
+    }
+    if (matchedHandle) {
+      onHoverSurface(null);
+      return;
+    }
+
     const svg = stageRef.current?.querySelector<SVGSVGElement>('svg');
     if (!svg || !ir) return;
     const ctm = svg.getScreenCTM();
@@ -260,7 +537,6 @@ export function PatternView2D({
     const svgPt = pt.matrixTransform(ctm.inverse());
     const authored = svgToAuthoredPoint(svgPt.x, svgPt.y, transform);
 
-    const targetEl = e.target as Element | null;
     const preferredPanel = targetEl?.closest('[data-panel]')?.getAttribute('data-panel') ?? null;
 
     const linked = map2dAuthoredPointToLinkedSurface(
@@ -290,7 +566,16 @@ export function PatternView2D({
         <div className="viewport-bar-group">
           <div className="bar-chip">
             <strong>{techMode ? '2D Pattern (mm)' : '2D Pattern'}</strong>
-            {hoveredSurface ? (
+            {dragState ? (
+              <span className="mono-val" style={{ color: 'var(--accent)', fontWeight: 600 }}>
+                {dragState.handle.label}: {dragState.liveValueMm}mm (
+                {dragState.deltaMm >= 0 ? `+${dragState.deltaMm}` : dragState.deltaMm}mm)
+              </span>
+            ) : hoveredHandle ? (
+              <span style={{ color: 'var(--accent)' }}>
+                Drag {hoveredHandle.label} ({Math.round(hoveredHandle.currentValueMm)}mm)
+              </span>
+            ) : hoveredSurface ? (
               techMode ? (
                 <span className="mono-val" style={{ color: '#38bdf8' }}>
                   {hoveredSurface.panelName} · ({hoveredSurface.localXMm.toFixed(0)},{' '}
@@ -303,8 +588,26 @@ export function PatternView2D({
               <span>{displayPanelLabel(activeLabelPanel)}</span>
             ) : null}
           </div>
+          {!dragState && edit2DEnabled && activeHandles.length > 0 && (
+            <span className="pattern-edit-hint">Drag gold handles to reshape</span>
+          )}
         </div>
         <div className="viewport-bar-group">
+          {onApply2DHandleEdit && (
+            <button
+              type="button"
+              className={edit2DEnabled ? 'primary' : ''}
+              onClick={() => setEdit2DEnabled((v) => !v)}
+              style={{ padding: '4px 9px', fontSize: 11 }}
+              title={
+                edit2DEnabled
+                  ? 'Direct 2D edit handles visible on selected piece — click to hide'
+                  : 'Show direct 2D edit handles on selected piece'
+              }
+            >
+              ✎ Edit 2D
+            </button>
+          )}
           {techMode ? (
             presentLayers.map((id) => {
               const hidden = hiddenLayers.has(id);
@@ -408,10 +711,16 @@ export function PatternView2D({
       <div
         ref={stageRef}
         className="svg-stage"
+        onPointerDown={handleStagePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerLeave={() => onHoverSurface(null)}
+        onPointerLeave={() => {
+          setHoveredHandle(null);
+          onHoverSurface(null);
+        }}
         onClick={(e) => {
+          if (suppressNextClickRef.current) return;
           const target = e.target as Element | null;
+          if (target?.closest('[data-handle-id]')) return;
           const panel = target?.closest('[data-panel]')?.getAttribute('data-panel');
           if (panel) onSelectPanel(panel);
           else onSelectPanel(null);

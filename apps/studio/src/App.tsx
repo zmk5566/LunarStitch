@@ -52,10 +52,19 @@ import {
 import { CoDesignerChat } from './CoDesignerChat.tsx';
 import { ColorWheelPicker } from './ColorWheelPicker.tsx';
 import {
+  StudioHistory,
+  type HistoryOrigin,
+  type StudioSnapshot,
+} from './edit-history.ts';
+import {
   detectStudioHostMode,
   subscribeDshHostHandshake,
   type StudioHostMode,
 } from './host-mode.ts';
+import {
+  applyPattern2DHandleValue,
+  type Pattern2DHandle,
+} from './pattern-2d-handles.ts';
 import { PatternView2D } from './PatternView2D.tsx';
 import {
   forkMaterialForPanelIfShared,
@@ -134,6 +143,16 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const [layout, setLayout] = useState<WorkspaceLayoutState>(() => loadWorkspaceLayout());
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const infoMenuRef = useRef<HTMLDivElement | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const historyMenuRef = useRef<HTMLDivElement | null>(null);
+  const historyRef = useRef<StudioHistory>(
+    new StudioHistory({ maxEntries: 80, coalesceWindowMs: 1100 }),
+  );
+  const [historyRev, setHistoryRev] = useState(0);
+  const drag2DBaselineRef = useRef<StudioSnapshot | null>(null);
+  const drag2DSeqRef = useRef(0);
   const centerStageRef = useRef<HTMLElement | null>(null);
   const capture3DRef = useRef<(() => string | null) | null>(null);
 
@@ -156,15 +175,33 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   }, [explicitHostMode]);
 
   useEffect(() => {
-    if (!exportMenuOpen) return;
+    if (!exportMenuOpen && !infoOpen && !historyOpen) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (exportMenuOpen && exportMenuRef.current && !exportMenuRef.current.contains(target)) {
         setExportMenuOpen(false);
+      }
+      if (infoOpen && infoMenuRef.current && !infoMenuRef.current.contains(target)) {
+        setInfoOpen(false);
+      }
+      if (historyOpen && historyMenuRef.current && !historyMenuRef.current.contains(target)) {
+        setHistoryOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setExportMenuOpen(false);
+        setInfoOpen(false);
+        setHistoryOpen(false);
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
-    return () => window.removeEventListener('pointerdown', onPointerDown);
-  }, [exportMenuOpen]);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [exportMenuOpen, infoOpen, historyOpen]);
 
   const [exampleId, setExampleId] = useState(STUDIO_EXAMPLES[0].id);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('materials');
@@ -173,6 +210,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const [materialScope, setMaterialScope] = useState<'panel' | 'shared'>('shared');
   const [keepMaterialColor, setKeepMaterialColor] = useState(false);
   const [armDisplayMode, setArmDisplayMode] = useState<MannequinArmMode>('off');
+  const armDisplayModeRef = useRef<MannequinArmMode>(armDisplayMode);
+  armDisplayModeRef.current = armDisplayMode;
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [selectedVfsPath, setSelectedVfsPath] = useState('/src/project.lunar');
   const selectedVfsPathRef = useRef(selectedVfsPath);
@@ -223,6 +262,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const [gradeReport, setGradeReport] = useState<GradeAuditReport | null>(null);
   const [renderedViews, setRenderedViews] = useState<MultiViewRenderBundle | null>(null);
   const [activeSourceText, setActiveSourceText] = useState(STUDIO_EXAMPLES[0].source);
+  const activeSourceTextRef = useRef(activeSourceText);
+  activeSourceTextRef.current = activeSourceText;
   const [sliderDrafts, setSliderDrafts] = useState<Record<string, number>>({});
   // OPFS persistent workspace + External Pro Bridge + Worker telemetry state
   const [opfsBackend, setOpfsBackend] = useState<PersistentBackendKind | null>(null);
@@ -339,6 +380,175 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     runtime.physics?.reset();
     setPhysicsSnapshot(null);
   }, [runtime]);
+
+  const captureSnapshot = useCallback(
+    (override?: Partial<StudioSnapshot>): StudioSnapshot => ({
+      source: override?.source ?? activeSourceTextRef.current,
+      mannequinPreset:
+        override && 'mannequinPreset' in override
+          ? (override.mannequinPreset ?? null)
+          : (runtime.mannequin?.getPresetOverride() ?? null),
+      mannequinMeasurements:
+        override?.mannequinMeasurements ??
+        (runtime.mannequin?.getMeasurementOverrides() ?? {}),
+      armDisplayMode: override?.armDisplayMode ?? armDisplayModeRef.current,
+    }),
+    [runtime],
+  );
+
+  const recordHistory = useCallback(
+    (
+      before: StudioSnapshot,
+      after: StudioSnapshot,
+      label: string,
+      origin: HistoryOrigin = 'user',
+      coalesceKey?: string,
+    ) => {
+      if (historyRef.current.push(before, after, label, origin, coalesceKey)) {
+        setHistoryRev((r) => r + 1);
+      }
+    },
+    [],
+  );
+
+  const restoreSnapshot = useCallback(
+    async (snap: StudioSnapshot) => {
+      await runtime.ready;
+      stopAndResetPhysics();
+      drag2DBaselineRef.current = null;
+      await runtime.vfs.writeText('/src/project.lunar', snap.source);
+      setActiveSourceText(snap.source);
+      await persistActiveProjectToOpfs(exampleId, snap.source);
+      runtime.mannequin?.setPresetOverride(snap.mannequinPreset);
+      runtime.mannequin?.resetMeasurementOverrides();
+      if (Object.keys(snap.mannequinMeasurements).length > 0) {
+        runtime.mannequin?.setMeasurementOverrides(snap.mannequinMeasurements);
+      }
+      setArmDisplayMode(snap.armDisplayMode);
+      setSceneRev((r) => r + 1);
+      await refreshAll('/src/project.lunar');
+      setHistoryRev((r) => r + 1);
+    },
+    [runtime, stopAndResetPhysics, persistActiveProjectToOpfs, exampleId, refreshAll],
+  );
+
+  const handleUndo = useCallback(async () => {
+    if (proSolving) return;
+    const res = historyRef.current.undo();
+    if (!res) return;
+    await restoreSnapshot(res.snapshot);
+  }, [proSolving, restoreSnapshot]);
+
+  const handleRedo = useCallback(async () => {
+    if (proSolving) return;
+    const res = historyRef.current.redo();
+    if (!res) return;
+    await restoreSnapshot(res.snapshot);
+  }, [proSolving, restoreSnapshot]);
+
+  const handleJumpToHistory = useCallback(
+    async (targetCursor: number) => {
+      if (proSolving) return;
+      const snap = historyRef.current.jumpTo(targetCursor);
+      if (!snap) return;
+      setHistoryOpen(false);
+      await restoreSnapshot(snap);
+    },
+    [proSolving, restoreSnapshot],
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable ||
+          (tag === 'INPUT' &&
+            (target as HTMLInputElement).type !== 'range' &&
+            (target as HTMLInputElement).type !== 'checkbox' &&
+            (target as HTMLInputElement).type !== 'button')
+        ) {
+          return;
+        }
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (historyRef.current.canUndo()) {
+          e.preventDefault();
+          void handleUndo();
+        }
+      } else if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey)) {
+        if (historyRef.current.canRedo()) {
+          e.preventDefault();
+          void handleRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo]);
+
+  const handleChangeArmDisplayMode = useCallback(
+    (nextMode: MannequinArmMode) => {
+      if (nextMode === armDisplayModeRef.current) return;
+      const before = captureSnapshot();
+      setArmDisplayMode(nextMode);
+      const after = captureSnapshot({ armDisplayMode: nextMode });
+      const modeLabel =
+        nextMode === 'off' ? 'No Arms' : nextMode === 'half' ? 'Half Arms' : 'Full Arms';
+      recordHistory(before, after, `Arms → ${modeLabel}`, 'user');
+    },
+    [captureSnapshot, recordHistory],
+  );
+
+  const handleApply2DHandleEdit = useCallback(
+    async (handle: Pattern2DHandle, nextValueMm: number, options: { commit: boolean }) => {
+      if (!drag2DBaselineRef.current) {
+        drag2DBaselineRef.current = captureSnapshot();
+      }
+      const baseline = drag2DBaselineRef.current;
+      const seq = ++drag2DSeqRef.current;
+      const clamped = Math.round(Math.max(handle.minMm, Math.min(handle.maxMm, nextValueMm)));
+      const nextSource = applyPattern2DHandleValue(baseline.source, handle, clamped);
+
+      await runtime.ready;
+      if (seq !== drag2DSeqRef.current && !options.commit) return;
+
+      stopAndResetPhysics();
+      await runtime.vfs.writeText('/src/project.lunar', nextSource);
+      setActiveSourceText(nextSource);
+      const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
+      if (seq !== drag2DSeqRef.current && !options.commit) return;
+
+      setCompileResult(compiled);
+      if (await runtime.vfs.exists('/out/project.svg')) {
+        setSvgText(await runtime.vfs.readText('/out/project.svg'));
+      }
+
+      if (options.commit) {
+        drag2DBaselineRef.current = null;
+        await persistActiveProjectToOpfs(exampleId, nextSource);
+        setVfsFiles(await runtime.vfs.walk('/'));
+        if (await runtime.vfs.exists(selectedVfsPathRef.current)) {
+          setViewerContent(await runtime.vfs.readText(selectedVfsPathRef.current));
+        }
+        const after = captureSnapshot({ source: nextSource });
+        recordHistory(baseline, after, `2D ${handle.label} → ${clamped}mm`, 'user');
+      }
+    },
+    [
+      captureSnapshot,
+      runtime,
+      stopAndResetPhysics,
+      persistActiveProjectToOpfs,
+      exampleId,
+      recordHistory,
+    ],
+  );
 
   // 60fps interactive AVBD animation loop OR off-main-thread Web Worker Pro equilibrium solve
   useEffect(() => {
@@ -621,6 +831,11 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     const example = STUDIO_EXAMPLES.find((e) => e.id === nextId);
     if (!example) return;
     stopAndResetPhysics();
+    historyRef.current.reset();
+    drag2DBaselineRef.current = null;
+    setHistoryRev((r) => r + 1);
+    setInfoOpen(false);
+    setHistoryOpen(false);
     proposalManager.resetForProjectSwitch();
     setProposals([]);
     runtime.mannequin?.clearCustomStlForm();
@@ -672,6 +887,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     }
     setHasSavedOverride(false);
     stopAndResetPhysics();
+    historyRef.current.reset();
+    drag2DBaselineRef.current = null;
+    setHistoryRev((r) => r + 1);
     await runtime.vfs.writeText('/src/project.lunar', example.source);
     await refreshAll('/src/project.lunar');
   };
@@ -679,6 +897,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const handleImportDxfFile = async (file: File) => {
     setProposalError(null);
     try {
+      const before = captureSnapshot();
       const dxfText = await file.text();
       if (!runtime.fabrication) throw new Error('Fabrication plugin is disabled.');
       const imported = runtime.fabrication.importDxf(dxfText, {
@@ -691,6 +910,12 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       await runtime.vfs.writeText('/src/project.lunar', imported.lunarSource);
       await persistActiveProjectToOpfs(exampleId, imported.lunarSource);
       await refreshAll('/src/project.lunar');
+      recordHistory(
+        before,
+        captureSnapshot({ source: imported.lunarSource }),
+        `Import DXF: ${file.name}`,
+        'user',
+      );
     } catch (error) {
       setProposalError(error instanceof Error ? error.message : String(error));
     }
@@ -726,7 +951,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   };
 
   const handleEditorChange = async (nextSource: string) => {
+    const before = captureSnapshot();
     setViewerContent(nextSource);
+    setActiveSourceText(nextSource);
     await runtime.vfs.writeText('/src/project.lunar', nextSource);
     await persistActiveProjectToOpfs(exampleId, nextSource);
     const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
@@ -735,6 +962,13 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     if (await runtime.vfs.exists('/out/project.svg')) {
       setSvgText(await runtime.vfs.readText('/out/project.svg'));
     }
+    recordHistory(
+      before,
+      captureSnapshot({ source: nextSource }),
+      'Edit .lunar source',
+      'user',
+      'editor-source',
+    );
   };
 
   const handlePatchLunarProperties = useCallback(
@@ -742,9 +976,12 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       blockType: 'material' | 'panel' | 'closure' | 'form',
       blockName: string,
       patches: Array<{ prop: string; value: string | null }>,
+      meta?: { label?: string; origin?: HistoryOrigin; coalesceKey?: string },
     ) => {
       await runtime.ready;
-      let nextSource = await runtime.vfs.readText('/src/project.lunar');
+      const prevSource = await runtime.vfs.readText('/src/project.lunar');
+      const before = captureSnapshot({ source: prevSource });
+      let nextSource = prevSource;
       for (const patch of patches) {
         nextSource = patchLunarBlockProperty(
           nextSource,
@@ -766,8 +1003,26 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       if (await runtime.vfs.exists(selectedVfsPath)) {
         setViewerContent(await runtime.vfs.readText(selectedVfsPath));
       }
+      const defaultLabel =
+        patches.length === 1
+          ? `${humanizeIdentifier(blockName)}: ${humanizeIdentifier(patches[0].prop)}`
+          : `Update ${humanizeIdentifier(blockName)}`;
+      recordHistory(
+        before,
+        captureSnapshot({ source: nextSource }),
+        meta?.label ?? defaultLabel,
+        meta?.origin ?? 'user',
+        meta?.coalesceKey,
+      );
     },
-    [runtime, selectedVfsPath, persistActiveProjectToOpfs, exampleId],
+    [
+      runtime,
+      captureSnapshot,
+      selectedVfsPath,
+      persistActiveProjectToOpfs,
+      exampleId,
+      recordHistory,
+    ],
   );
 
   const handleSelectVfsFile = async (path: string) => {
@@ -788,44 +1043,66 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
 
   const handleChangeMannequinPreset = useCallback(
     (preset: string) => {
+      const before = captureSnapshot();
       stopAndResetPhysics();
       runtime.mannequin?.setPresetOverride(preset);
       setSceneRev((r) => r + 1);
+      const after = captureSnapshot();
+      const presetLabel =
+        MANNEQUIN_PRESETS[preset]?.label.replace(/^ASTM /, '') ?? preset.toUpperCase();
+      recordHistory(before, after, `Body Form → ${presetLabel}`, 'user');
       void (async () => {
         setVfsFiles(await runtime.vfs.walk('/'));
       })();
     },
-    [runtime, stopAndResetPhysics],
+    [runtime, stopAndResetPhysics, captureSnapshot, recordHistory],
   );
 
   const handleResetMannequinPreset = useCallback(() => {
     if (!runtime.mannequin?.hasCustomBodyOverrides()) return;
+    const before = captureSnapshot();
     stopAndResetPhysics();
     runtime.mannequin?.resetPresetOverride();
     runtime.mannequin?.resetMeasurementOverrides();
     setSceneRev((r) => r + 1);
+    recordHistory(before, captureSnapshot(), 'Reset Body Form', 'user');
     void (async () => {
       setVfsFiles(await runtime.vfs.walk('/'));
     })();
-  }, [runtime, stopAndResetPhysics]);
+  }, [runtime, stopAndResetPhysics, captureSnapshot, recordHistory]);
 
   const handleChangeMannequinMeasurements = useCallback(
     (patch: Partial<MannequinMeasurementsMm>) => {
+      const before = captureSnapshot();
       stopAndResetPhysics();
       runtime.mannequin?.setMeasurementOverrides(patch);
       setSceneRev((r) => r + 1);
+      const entries = Object.entries(patch) as Array<[string, number | undefined]>;
+      const first = entries[0];
+      const label = first && typeof first[1] === 'number'
+        ? `Body ${humanizeIdentifier(first[0])} → ${(first[1] / 10).toFixed(1)}cm`
+        : 'Adjust Body Measurements';
+      recordHistory(
+        before,
+        captureSnapshot(),
+        label,
+        'user',
+        `body-meas:${entries.map(([k]) => k).join(',')}`,
+      );
       void (async () => {
         setVfsFiles(await runtime.vfs.walk('/'));
       })();
     },
-    [runtime, stopAndResetPhysics],
+    [runtime, stopAndResetPhysics, captureSnapshot, recordHistory],
   );
 
   const handleGradePatternToBody = useCallback(async () => {
     const activeBody = runtime.mannequin?.getPrimaryMannequin();
     if (!activeBody) return;
     await runtime.ready;
-    let nextSource = await runtime.vfs.readText('/src/project.lunar');
+    const prevSource = await runtime.vfs.readText('/src/project.lunar');
+    const before = captureSnapshot({ source: prevSource });
+    let nextSource = prevSource;
     const m = activeBody.measurementsMm;
     const mapping: Array<[string, number]> = [
       ['bust_circ', Math.round(m.bust)],
@@ -848,16 +1125,33 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     await runtime.vfs.writeText('/src/project.lunar', nextSource);
     await persistActiveProjectToOpfs(exampleId, nextSource);
     await refreshAll('/src/project.lunar');
-  }, [runtime, stopAndResetPhysics, persistActiveProjectToOpfs, exampleId, refreshAll]);
+    recordHistory(
+      before,
+      captureSnapshot({ source: nextSource }),
+      `Grade Pattern → ${activeBody.preset.toUpperCase()}`,
+      'user',
+    );
+  }, [
+    runtime,
+    captureSnapshot,
+    stopAndResetPhysics,
+    persistActiveProjectToOpfs,
+    exampleId,
+    refreshAll,
+    recordHistory,
+  ]);
 
   const handlePatchActiveMaterial = useCallback(
     async (
       materialName: string,
       patches: Array<{ prop: string; value: string | null }>,
       isolatePanelName?: string | null,
+      meta?: { label?: string; coalesceKey?: string },
     ) => {
       await runtime.ready;
-      let nextSource = await runtime.vfs.readText('/src/project.lunar');
+      const prevSource = await runtime.vfs.readText('/src/project.lunar');
+      const before = captureSnapshot({ source: prevSource });
+      let nextSource = prevSource;
       let targetMatName = materialName;
       const curIr = compileResult?.ok ? compileResult.ir : null;
 
@@ -891,8 +1185,30 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       if (await runtime.vfs.exists(selectedVfsPath)) {
         setViewerContent(await runtime.vfs.readText(selectedVfsPath));
       }
+      const targetDisplay = isolatePanelName
+        ? humanizeIdentifier(isolatePanelName)
+        : humanizeIdentifier(targetMatName);
+      const fallbackLabel =
+        patches.length === 1
+          ? `${targetDisplay}: ${humanizeIdentifier(patches[0].prop)}`
+          : `Material: ${targetDisplay}`;
+      recordHistory(
+        before,
+        captureSnapshot({ source: nextSource }),
+        meta?.label ?? fallbackLabel,
+        'user',
+        meta?.coalesceKey,
+      );
     },
-    [compileResult, runtime, selectedVfsPath, persistActiveProjectToOpfs, exampleId],
+    [
+      compileResult,
+      runtime,
+      captureSnapshot,
+      selectedVfsPath,
+      persistActiveProjectToOpfs,
+      exampleId,
+      recordHistory,
+    ],
   );
 
   const handleApplyMaterialPreset = useCallback(
@@ -923,7 +1239,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       if (applySwatchColor) {
         patches.push({ prop: 'base_color', value: `"${preset.swatchHex}"` });
       }
-      await handlePatchActiveMaterial(materialName, patches, isolatePanelName);
+      const targetDisplay = isolatePanelName ? `${humanizeIdentifier(isolatePanelName)} → ` : '';
+      await handlePatchActiveMaterial(materialName, patches, isolatePanelName, {
+        label: `Material: ${targetDisplay}${preset.label}`,
+      });
     },
     [handlePatchActiveMaterial],
   );
@@ -1013,7 +1332,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       if (closureNames.length === 0) return;
       stopAndResetPhysics();
       await runtime.ready;
-      let nextSource = await runtime.vfs.readText('/src/project.lunar');
+      const prevSource = await runtime.vfs.readText('/src/project.lunar');
+      const before = captureSnapshot({ source: prevSource });
+      let nextSource = prevSource;
       const nextDia = nextKind === 'tuck_lock' ? '22mm' : nextKind === 'turn_lock' ? '20mm' : '14mm';
       const nextForce = nextKind === 'magnetic_snap' ? '12N' : '45N';
       const hasFlapFacingParam =
@@ -1035,6 +1356,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         }
       }
       await runtime.vfs.writeText('/src/project.lunar', nextSource);
+      setActiveSourceText(nextSource);
+      await persistActiveProjectToOpfs(exampleId, nextSource);
       const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
       setCompileResult(compiled);
       setVfsFiles(await runtime.vfs.walk('/'));
@@ -1044,8 +1367,23 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       if (await runtime.vfs.exists(selectedVfsPath)) {
         setViewerContent(await runtime.vfs.readText(selectedVfsPath));
       }
+      recordHistory(
+        before,
+        captureSnapshot({ source: nextSource }),
+        `Clasp → ${humanizeIdentifier(nextKind)}`,
+        'user',
+      );
     },
-    [compileResult, runtime, selectedVfsPath, stopAndResetPhysics],
+    [
+      compileResult,
+      runtime,
+      captureSnapshot,
+      persistActiveProjectToOpfs,
+      exampleId,
+      selectedVfsPath,
+      stopAndResetPhysics,
+      recordHistory,
+    ],
   );
 
   const handleLoadStlFile = useCallback(
@@ -1273,13 +1611,29 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       const escaped = paramName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const regex = new RegExp(`(^|\\n)(\\s*param\\s+${escaped}\\s*=\\s*)([^;\\n]+)(;)`);
       if (!regex.test(curSource)) return;
+      const before = captureSnapshot({ source: curSource });
       const nextSource = curSource.replace(regex, `$1$2${nextValue}$4`);
       stopAndResetPhysics();
       await runtime.vfs.writeText('/src/project.lunar', nextSource);
       await persistActiveProjectToOpfs(exampleId, nextSource);
       await refreshAll('/src/project.lunar');
+      recordHistory(
+        before,
+        captureSnapshot({ source: nextSource }),
+        `${humanizeIdentifier(paramName)} → ${nextValue}`,
+        'user',
+        `param:${paramName}`,
+      );
     },
-    [runtime, stopAndResetPhysics, persistActiveProjectToOpfs, exampleId, refreshAll],
+    [
+      runtime,
+      captureSnapshot,
+      stopAndResetPhysics,
+      persistActiveProjectToOpfs,
+      exampleId,
+      refreshAll,
+      recordHistory,
+    ],
   );
 
   const handleRenderMultiViews = async () => {
@@ -1304,12 +1658,20 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const handleApplyProposal = async (id: string) => {
     setProposalError(null);
     try {
+      const before = captureSnapshot();
+      const targetProp = proposals.find((p) => p.id === id);
       await proposalManager.apply(id);
       stopAndResetPhysics();
       setFitDiagnosis(null);
       const updatedSrc = await runtime.vfs.readText('/src/project.lunar');
       await persistActiveProjectToOpfs(exampleId, updatedSrc);
       await refreshAll('/src/project.lunar');
+      recordHistory(
+        before,
+        captureSnapshot({ source: updatedSrc }),
+        targetProp?.summary ? targetProp.summary : 'Apply Co-Designer Proposal',
+        'assistant',
+      );
     } catch (error) {
       setProposalError(error instanceof Error ? error.message : String(error));
     }
@@ -1428,6 +1790,14 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const showBuiltInChat = hostMode === 'standalone';
   const showRightChat = showBuiltInChat && layout.rightOpen;
   const showInspector = techMode && inspectorOpen;
+
+  void historyRev;
+  const historyEntries = historyRef.current.getEntries();
+  const historyCursor = historyRef.current.getCursor();
+  const canUndo = historyRef.current.canUndo();
+  const canRedo = historyRef.current.canRedo();
+  const undoLabel = historyRef.current.getUndoLabel();
+  const redoLabel = historyRef.current.getRedoLabel();
 
   const setCenterView = (view: CenterViewMode) => {
     updateLayout({ centerView: view });
@@ -1553,6 +1923,141 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               ))}
             </optgroup>
           </select>
+
+          <div className="popover-anchor" ref={infoMenuRef}>
+            <button
+              type="button"
+              className={`icon-toggle-btn project-info-btn ${infoOpen ? 'active' : ''}`}
+              onClick={() => {
+                setInfoOpen((v) => !v);
+                setHistoryOpen(false);
+                setExportMenuOpen(false);
+              }}
+              aria-expanded={infoOpen}
+              aria-label="Project overview and craft notes"
+              title="About this pattern & craft notes"
+            >
+              ⓘ
+            </button>
+            {infoOpen && (
+              <div className="project-info-popover" role="dialog" aria-label="Project overview">
+                <div className="project-info-head">
+                  <strong>{currentExample.label}</strong>
+                  <span className="project-domain-pill">
+                    {currentExample.domain === 'leather' ? 'Leathercraft' : 'Apparel'}
+                  </span>
+                </div>
+                <p className="project-info-desc">{currentExample.description}</p>
+                {ir && (
+                  <div className="project-info-stats">
+                    <span>{panelNames.length} pieces</span>
+                    <span>·</span>
+                    <span>{Object.keys(ir.seams).length} seams</span>
+                    <span>·</span>
+                    <span>{(ir.bom.cutAreaMm2 / 1e6).toFixed(2)} m² cut area</span>
+                  </div>
+                )}
+                <ul className="project-info-highlights">
+                  {currentExample.highlights.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+                <div className="project-info-craft">
+                  <span className="project-info-craft-label">Atelier Note</span>
+                  <p>{currentExample.craftNote}</p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="undo-redo-group popover-anchor" ref={historyMenuRef}>
+            <button
+              type="button"
+              className="icon-toggle-btn"
+              disabled={!canUndo || proSolving}
+              onClick={() => void handleUndo()}
+              title={undoLabel ? `Undo: ${undoLabel} (⌘Z)` : 'Nothing to undo (⌘Z)'}
+              aria-label={undoLabel ? `Undo ${undoLabel}` : 'Undo'}
+            >
+              ↩
+            </button>
+            <button
+              type="button"
+              className="icon-toggle-btn"
+              disabled={!canRedo || proSolving}
+              onClick={() => void handleRedo()}
+              title={redoLabel ? `Redo: ${redoLabel} (⇧⌘Z)` : 'Nothing to redo (⇧⌘Z)'}
+              aria-label={redoLabel ? `Redo ${redoLabel}` : 'Redo'}
+            >
+              ↪
+            </button>
+            <button
+              type="button"
+              className={`history-trigger-btn ${historyOpen ? 'active' : ''}`}
+              onClick={() => {
+                setHistoryOpen((v) => !v);
+                setInfoOpen(false);
+                setExportMenuOpen(false);
+              }}
+              aria-expanded={historyOpen}
+              aria-label="Edit history"
+              title="View edit history and jump to earlier states"
+            >
+              History
+              {historyEntries.length > 0 && (
+                <span className="history-count-pill">
+                  {historyCursor}/{historyEntries.length}
+                </span>
+              )}
+            </button>
+
+            {historyOpen && (
+              <div className="history-popover" role="dialog" aria-label="Edit history timeline">
+                <div className="history-popover-head">
+                  <strong>Edit History</strong>
+                  <span className="vfs-meta">⌘Z · ⇧⌘Z</span>
+                </div>
+                {historyEntries.length === 0 ? (
+                  <p className="history-empty">
+                    No edits yet. Changes to materials, colors, body form, 2D drag handles, or
+                    Co-Designer proposals appear here.
+                  </p>
+                ) : (
+                  <div className="history-list">
+                    <button
+                      type="button"
+                      className={`history-item ${historyCursor === 0 ? 'active' : ''}`}
+                      onClick={() => void handleJumpToHistory(0)}
+                    >
+                      <span className="history-dot" />
+                      <span className="history-label">Original</span>
+                      <span className="history-origin-pill base">Base</span>
+                    </button>
+                    {historyEntries.map((entry, idx) => {
+                      const stepPos = idx + 1;
+                      const isCurrent = historyCursor === stepPos;
+                      const isFuture = stepPos > historyCursor;
+                      return (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          className={`history-item ${isCurrent ? 'active' : ''} ${isFuture ? 'future' : ''}`}
+                          onClick={() => void handleJumpToHistory(stepPos)}
+                          title={`Jump to step ${stepPos}: ${entry.label}`}
+                        >
+                          <span className="history-dot" />
+                          <span className="history-label">{entry.label}</span>
+                          <span className={`history-origin-pill ${entry.origin}`}>
+                            {entry.origin === 'assistant' ? 'AI' : 'You'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {compileResult && !compileResult.ok && (
             <button
@@ -2092,6 +2597,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                               mName,
                               [{ prop: 'base_color', value: `"${nextHex}"` }],
                               isolateTarget,
+                              {
+                                label: `Color → ${nextHex.toUpperCase()}`,
+                                coalesceKey: `mat-color:${isolateTarget ?? mName}`,
+                              },
                             )
                           }
                         />
@@ -2119,6 +2628,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                   mName,
                                   [{ prop: 'roughness', value: `${e.target.value}%` }],
                                   isolateTarget,
+                                  {
+                                    label: `Finish → ${e.target.value}%`,
+                                    coalesceKey: `mat-rough:${isolateTarget ?? mName}`,
+                                  },
                                 )
                               }
                             />
@@ -2139,6 +2652,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                     mName,
                                     [{ prop: 'grain_angle', value: `${preset.deg}deg` }],
                                     isolateTarget,
+                                    { label: `Grain → ${preset.label}` },
                                   )
                                 }
                               >
@@ -2165,6 +2679,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                     mName,
                                     [{ prop: 'clearcoat', value: `${e.target.value}%` }],
                                     isolateTarget,
+                                    {
+                                      label: `Topcoat → ${e.target.value}%`,
+                                      coalesceKey: `mat-coat:${isolateTarget ?? mName}`,
+                                    },
                                   )
                                 }
                               />
@@ -2266,21 +2784,21 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                               <button
                                 type="button"
                                 className={armDisplayMode === 'off' ? 'active' : ''}
-                                onClick={() => setArmDisplayMode('off')}
+                                onClick={() => handleChangeArmDisplayMode('off')}
                               >
                                 None
                               </button>
                               <button
                                 type="button"
                                 className={armDisplayMode === 'half' ? 'active' : ''}
-                                onClick={() => setArmDisplayMode('half')}
+                                onClick={() => handleChangeArmDisplayMode('half')}
                               >
                                 Half
                               </button>
                               <button
                                 type="button"
                                 className={armDisplayMode === 'full' ? 'active' : ''}
-                                onClick={() => setArmDisplayMode('full')}
+                                onClick={() => handleChangeArmDisplayMode('full')}
                               >
                                 Full
                               </button>
@@ -3775,7 +4293,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 onEndGrab={handleEndGrab}
                 techMode={techMode}
                 armDisplayMode={armDisplayMode}
-                onChangeArmDisplayMode={setArmDisplayMode}
+                onChangeArmDisplayMode={handleChangeArmDisplayMode}
                 captureSnapshotRef={capture3DRef}
                 isMaximized={layout.centerView === '3d'}
                 onToggleMaximize={() =>
@@ -3811,6 +4329,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
             >
               <PatternView2D
                 svgText={svgText}
+                activeSourceText={activeSourceText}
                 ir={ir}
                 panelMeshes={panelMeshes}
                 strainFields={strainFields}
@@ -3819,6 +4338,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 hoveredSurface={hoveredSurface}
                 onSelectPanel={handleSelectPanelInteractive}
                 onHoverSurface={setHoveredSurface}
+                onApply2DHandleEdit={(handle, nextValueMm, options) => {
+                  void handleApply2DHandleEdit(handle, nextValueMm, options);
+                }}
                 techMode={techMode}
                 isMaximized={layout.centerView === '2d'}
                 onToggleMaximize={() =>
@@ -3933,7 +4455,15 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 onApplyProposal={handleApplyProposal}
                 onDiscardProposal={handleDiscardProposal}
                 onPatchMaterial={(materialName, prop, value) =>
-                  handlePatchLunarProperties('material', materialName, [{ prop, value }])
+                  handlePatchLunarProperties(
+                    'material',
+                    materialName,
+                    [{ prop, value }],
+                    {
+                      label: `AI Material: ${humanizeIdentifier(prop)}`,
+                      origin: 'assistant',
+                    },
+                  )
                 }
                 onToggleClosures={handleToggleClosures}
                 onChangeMannequinPreset={handleChangeMannequinPreset}

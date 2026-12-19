@@ -15,6 +15,8 @@ export interface StudioExample {
   label: string;
   domain: 'apparel' | 'leather';
   description: string;
+  highlights: string[];
+  craftNote: string;
   source: string;
 }
 
@@ -23,70 +25,140 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
     id: 'bodice',
     label: 'Tailored Linen Bodice Block',
     domain: 'apparel',
-    description: 'Curved bodice slopers + waist darts + notches + parametric mannequin',
+    description:
+      'Classic two-piece sleeveless sloper drafted in medium slub linen with twin front and back waist darts for clean bust and torso contouring.',
+    highlights: [
+      'Front & back waist darts for tailored shaping',
+      'Turned hem topstitch finish around neckline, armholes & hem',
+      'Great starting block for material blocking and ease exploration',
+    ],
+    craftNote: 'Click either piece in 2D to drag hem length, chest width, or neckline depth directly.',
     source: bodiceSource,
   },
   {
     id: 'short-sleeve-top',
     label: 'Tailored Short-Sleeve Top',
     domain: 'apparel',
-    description: 'Set-in sleeves with ~10% sleeve-cap ease gathered over anatomical mannequin arms',
+    description:
+      'Clean four-piece woven top featuring bell-curve set-in sleeves with ~10% sleeve-cap ease gathered smoothly into curved bodice armholes.',
+    highlights: [
+      'Eased set-in short sleeves fitted over sculpted half-arms',
+      'Underarm self-seams & turned-hem cuff finish',
+      'Independent sleeve & bodice panels ready for contrast styling',
+    ],
+    craftNote: 'Drag sleeve length or cuff width right on the 2D sleeve sloper to adjust proportions.',
     source: shortSleeveSource,
   },
   {
     id: 'mens-work-shirt',
     label: "Men's Short-Sleeve Work Shirt",
     domain: 'apparel',
-    description: 'Native ASTM Male M boxy workwear shirt with flat-felled seams, brass placket buttons, utility bartacks, and eased set-in sleeves',
+    description:
+      'Boxy menswear utility shirt drafted for Male M with a real overlapping left-over-right front button placket, five functional antique-brass buttons, and relaxed set-in sleeves.',
+    highlights: [
+      'Split front panels with 16mm overlapping button placket',
+      '5 interactive buttons — toggle Open/Closed to watch the placket relax',
+      'Flat-felled workwear seams & reinforced utility bartacks',
+    ],
+    craftNote: 'Try clicking Buttons: Closed in the 3D bar to unbutton and drape the open front.',
     source: mensWorkShirtSource,
   },
   {
     id: 'layered-ensemble',
     label: 'Layered Shirt & Vest Ensemble',
     domain: 'apparel',
-    description: 'Sequential multi-layer garment stacking (Layer 0 ivory poplin shirt + Layer 1 bias-bound wool-twill over-vest)',
+    description:
+      'Two-garment layered outfit pairing an inner ivory cotton-poplin tunic shirt underneath a cropped, bias-bound forest twill over-vest.',
+    highlights: [
+      'Two independent garment layers stacked cleanly in 3D',
+      'Deep scoop-neck over-vest revealing the shirt collar & hem',
+      'Separate Shirt & Vest fabrics for instant layered color studies',
+    ],
+    craftNote: 'Switch between Ivory Poplin and Forest Twill in the Material tab to style each layer.',
     source: layeredEnsembleSource,
   },
   {
     id: 'dis-vest',
-    label: 'DIS Fit-Study Studio Vest',
+    label: 'Tailored Studio Waistcoat',
     domain: 'apparel',
-    description: 'Dedicated Cybernetic DIS Co-Design showcase (Diagnose -> Auto-Refine -> Before/After Diff -> Trace)',
+    description:
+      'Close-fitting tailored studio waistcoat intentionally drafted tight (-24mm bust / -16mm waist ease) so you can inspect fit tension hotspots and test ease refinements.',
+    highlights: [
+      'Tight tailored block designed for fit-tension diagnosis',
+      'Switch to Fit Map to inspect chest & waist strain hotspots',
+      'Drag side seams outward in 2D or ask Co-Designer to refine fit',
+    ],
+    craftNote: 'Great benchmark piece for comparing tight vs. relaxed silhouette drape.',
     source: vestStudySource,
   },
   {
     id: 'capelet',
     label: 'Draped Circular Capelet',
     domain: 'apparel',
-    description: 'Couture half-circle capelet (shape = polygon) arranged via custom Cordis ArrangementStrategy',
+    description:
+      'Couture two-piece half-circle shoulder capelet in fluid silk crepe with baby rolled hems and French shoulder seams that fall into soft radial waves.',
+    highlights: [
+      'True half-annulus circular pattern geometry',
+      'Baby rolled hem finish & French shoulder seams',
+      'Fluid silk crepe drape reacting naturally to shoulder curvature',
+    ],
+    craftNote: 'Press ▶ Drape or Settle to watch the circular fullness cascade into soft shoulder waves.',
     source: capeletSource,
   },
   {
     id: 'skirt',
     label: 'A-Line Denim Skirt',
     domain: 'apparel',
-    description: 'Swept hem & curved waist skirt wrapped on parametric mannequin',
+    description:
+      'Structured two-panel A-line skirt in 12oz indigo twill denim with shaped waist darts, curved waistband dip, hip notches, and swept hem flare.',
+    highlights: [
+      '12oz indigo twill denim with crisp A-line flare',
+      'Twin front waist darts & hip matching notches',
+      'French side seams with contrast topstitching',
+    ],
+    craftNote: 'Select Skirt Front in 2D and drag the hem edge to explore mini, midi, or wider flare.',
     source: skirtSource,
   },
   {
     id: 'sleeve',
     label: 'MacBook 13 Leather Sleeve',
     domain: 'leather',
-    description: 'Classic v1 leather sleeve compiled through plugin-leather',
+    description:
+      'Minimalist vegetable-tanned leather laptop sleeve built from two rounded rectangular panels with slanted French pricking-iron saddle stitching around a 13" payload.',
+    highlights: [
+      'Full-grain veg-tan leather with burnished painted edges',
+      'Slanted 3.85mm saddle stitch perimeter',
+      'Toggle Inner Stuffing (Dynamic / Fixed / Empty) to inspect fit',
+    ],
+    craftNote: 'Drag the 2D sleeve width or height handles to adapt it for tablets or 15" laptops.',
     source: sleeveSource,
   },
   {
     id: 'mini',
     label: 'Lunar Mini Satchel 220',
     domain: 'leather',
-    description: 'Six-panel structured satchel with salpa stiffeners, 6-DOF dynamic payload, and hidden flat magnetic disc',
+    description:
+      'Compact six-panel structured crossbody satchel with a turned U-gusset body, independent flap facing, salpa stiffeners, asymmetric shoulder strap, and hidden flat magnetic clasp.',
+    highlights: [
+      'Hidden flat magnetic disc clasp (switchable to Brass Tuck-Lock in Details)',
+      'Asymmetric shoulder strap with Hang / Rest display toggle',
+      'Salpa leather-board reinforcement & weighted inner payload',
+    ],
+    craftNote: 'Select Flap in 2D to contrast-color the bag flap or drag its length.',
     source: miniSource,
   },
   {
     id: 'accordion-zip-bag',
     label: 'Lunar Accordion Zip Camera Bag',
     domain: 'leather',
-    description: 'Accordion V-pleated side gussets, #5 brass top zipper gusset strips, twin D-ring force anchors, and 6-DOF camera payload',
+    description:
+      'Structured everyday camera bag featuring inward V-pleated accordion side gussets, a recessed #5 brass top zipper strip, antique-brass D-rings, and a weighted camera insert.',
+    highlights: [
+      'Inward V-pleated accordion gussets with skived supple leather',
+      'Recessed #5 antique-brass top zipper track & puller',
+      'Twin cast-brass D-ring anchors carrying a 520g camera payload',
+    ],
+    craftNote: 'Explore three separate leather weights (Body, Skived Gussets, Bridle Strap) in Material.',
     source: accordionZipSource,
   },
 ];
