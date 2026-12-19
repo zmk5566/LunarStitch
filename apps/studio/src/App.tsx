@@ -19,6 +19,7 @@ import {
 import {
   MANNEQUIN_PRESETS,
   type BagArrangementPreference,
+  type MannequinArmMode,
   type MannequinMeasurementsMm,
   type StrapPosture,
   type SupportFormMode,
@@ -68,6 +69,7 @@ import {
 } from './workspace-layout.ts';
 
 type SidebarTab = 'vfs' | 'materials' | 'plugins' | 'overlay';
+type CalmSidebarTab = 'material' | 'body' | 'details';
 
 export interface AppProps {
   hostMode?: StudioHostMode;
@@ -159,6 +161,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
 
   const [exampleId, setExampleId] = useState(STUDIO_EXAMPLES[0].id);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('materials');
+  const [calmTab, setCalmTab] = useState<CalmSidebarTab>('material');
+  const [materialCategory, setMaterialCategory] = useState<'apparel' | 'leather'>('apparel');
+  const [keepMaterialColor, setKeepMaterialColor] = useState(false);
+  const [armDisplayMode, setArmDisplayMode] = useState<MannequinArmMode>('off');
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [selectedVfsPath, setSelectedVfsPath] = useState('/src/project.lunar');
   const selectedVfsPathRef = useRef(selectedVfsPath);
@@ -741,6 +747,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         );
       }
       await runtime.vfs.writeText('/src/project.lunar', nextSource);
+      setActiveSourceText(nextSource);
+      await persistActiveProjectToOpfs(exampleId, nextSource);
       const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
       setCompileResult(compiled);
       setVfsFiles(await runtime.vfs.walk('/'));
@@ -751,7 +759,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         setViewerContent(await runtime.vfs.readText(selectedVfsPath));
       }
     },
-    [runtime, selectedVfsPath],
+    [runtime, selectedVfsPath, persistActiveProjectToOpfs, exampleId],
   );
 
   const handleSelectVfsFile = async (path: string) => {
@@ -835,15 +843,27 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   }, [runtime, stopAndResetPhysics, persistActiveProjectToOpfs, exampleId, refreshAll]);
 
   const handleApplyMaterialPreset = useCallback(
-    async (materialName: string, preset: AtelierMaterialPreset) => {
+    async (materialName: string, preset: AtelierMaterialPreset, applySwatchColor: boolean) => {
       const patches: Array<{ prop: string; value: string | null }> = [
         { prop: 'profile', value: `"${preset.profileRef}"` },
         { prop: 'surface', value: `"${preset.surfaceRef}"` },
         { prop: 'roughness', value: `${preset.roughnessPct}%` },
+        { prop: 'clearcoat', value: `${preset.clearcoatPct}%` },
+        // Clear stale inline mechanical/texture overrides so the selected preset's real thickness,
+        // weight, drape stiffness, and surface scale take full effect!
+        { prop: 'thickness', value: null },
+        { prop: 'areal_density', value: null },
+        { prop: 'working_strain_x', value: null },
+        { prop: 'working_strain_y', value: null },
+        { prop: 'shear', value: null },
+        { prop: 'bend', value: null },
+        { prop: 'friction', value: null },
+        { prop: 'temper', value: null },
+        { prop: 'normal_strength', value: null },
         { prop: 'texture_scale', value: null },
       ];
-      if (typeof preset.clearcoatPct === 'number') {
-        patches.push({ prop: 'clearcoat', value: `${preset.clearcoatPct}%` });
+      if (applySwatchColor) {
+        patches.push({ prop: 'base_color', value: `"${preset.swatchHex}"` });
       }
       await handlePatchLunarProperties('material', materialName, patches);
     },
@@ -1307,6 +1327,18 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       ? activeDesignMaterial
       : (materialNames[0] ?? null);
 
+  const defaultArmMode = mannequin?.defaultArmMode ?? 'off';
+  useEffect(() => {
+    setArmDisplayMode(defaultArmMode);
+  }, [exampleId, defaultArmMode]);
+
+  useEffect(() => {
+    setMaterialCategory(currentExample.domain === 'leather' ? 'leather' : 'apparel');
+    if (currentExample.domain === 'leather' && calmTab === 'body') {
+      setCalmTab('material');
+    }
+  }, [exampleId, currentExample.domain]);
+
   const techMode = layout.techMode;
   const showBuiltInChat = hostMode === 'standalone';
   const showRightChat = showBuiltInChat && layout.rightOpen;
@@ -1702,12 +1734,37 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                   </button>
                 </div>
               ) : (
-                <div className="pane-header">
-                  <div className="pane-header-title">
-                    <strong>Design</strong>
-                    <span className="calm-sub-count">
-                      {panelNames.length} {panelNames.length === 1 ? 'piece' : 'pieces'}
-                    </span>
+                <div className="sidebar-tabs-bar">
+                  <div className="tabs" role="tablist" aria-label="Design tools">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={calmTab === 'material'}
+                      className={`tab ${calmTab === 'material' ? 'active' : ''}`}
+                      onClick={() => setCalmTab('material')}
+                    >
+                      Material
+                    </button>
+                    {mannequin && (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={calmTab === 'body'}
+                        className={`tab ${calmTab === 'body' ? 'active' : ''}`}
+                        onClick={() => setCalmTab('body')}
+                      >
+                        Body
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={calmTab === 'details'}
+                      className={`tab ${calmTab === 'details' ? 'active' : ''}`}
+                      onClick={() => setCalmTab('details')}
+                    >
+                      Details
+                    </button>
                   </div>
                   <button
                     type="button"
@@ -1722,171 +1779,401 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               )}
 
               <div className="panel-scroll">
-                {!techMode && ir && (
-                  <div className="calm-sidebar-stack">
-                    {/* 1. Materials & Color — Hero Atelier Section */}
-                    {focusedMaterialName && ir.materials[focusedMaterialName] && (() => {
-                      const mName = focusedMaterialName;
-                      const mat = ir.materials[mName];
-                      const hex = linearRgbToHex(mat.appearance.baseColorFactor);
-                      const grainDeg = Math.round((mat.fabrication.grainAngleRad * 180) / Math.PI);
-                      const roughPct = Math.round(mat.appearance.roughnessFactor * 100);
-                      const clearcoatPct = Math.round(
-                        (mat.appearance.clearcoat?.clearcoatFactor ?? 0) * 100,
-                      );
-                      const currentSurfaceRef = mat.appearance.surface?.ref ?? 'scalar-only@1';
-                      const presets = mannequin
-                        ? APPAREL_MATERIAL_PRESETS
-                        : LEATHER_MATERIAL_PRESETS;
-                      const swatches = mannequin
-                        ? APPAREL_COLOR_SWATCHES
-                        : LEATHER_COLOR_SWATCHES;
+                {/* ============ CALM TAB 1: MATERIAL & COLOR ============ */}
+                {!techMode && calmTab === 'material' && ir && focusedMaterialName && ir.materials[focusedMaterialName] && (() => {
+                  const mName = focusedMaterialName;
+                  const mat = ir.materials[mName];
+                  const hex = linearRgbToHex(mat.appearance.baseColorFactor);
+                  const grainDeg = Math.round((mat.fabrication.grainAngleRad * 180) / Math.PI);
+                  const roughPct = Math.round(mat.appearance.roughnessFactor * 100);
+                  const clearcoatPct = Math.round(
+                    (mat.appearance.clearcoat?.clearcoatFactor ?? 0) * 100,
+                  );
+                  const currentSurfaceRef = mat.appearance.surface?.ref ?? 'scalar-only@1';
+                  const presets =
+                    materialCategory === 'leather'
+                      ? LEATHER_MATERIAL_PRESETS
+                      : APPAREL_MATERIAL_PRESETS;
+                  const swatches =
+                    materialCategory === 'leather'
+                      ? LEATHER_COLOR_SWATCHES
+                      : APPAREL_COLOR_SWATCHES;
+                  const gsm =
+                    mat.arealDensity !== null && mat.arealDensity > 0
+                      ? `${Math.round(mat.arealDensity * 1000)}g`
+                      : null;
 
-                      return (
-                        <section className="calm-section">
+                  return (
+                    <div className="calm-sidebar-stack">
+                      {materialNames.length > 1 ? (
+                        <div className="calm-section">
                           <div className="calm-section-head">
-                            <span>{mannequin ? 'Fabric & Color' : 'Leather & Color'}</span>
+                            <span>Part Material</span>
                           </div>
+                          <div className="calm-mat-tabs" role="tablist" aria-label="Select part material">
+                            {materialNames.map((name) => {
+                              const mHex = linearRgbToHex(
+                                ir.materials[name].appearance.baseColorFactor,
+                              );
+                              const active = name === mName;
+                              return (
+                                <button
+                                  key={name}
+                                  type="button"
+                                  role="tab"
+                                  aria-selected={active}
+                                  className={`calm-mat-tab ${active ? 'active' : ''}`}
+                                  onClick={() => setActiveDesignMaterial(name)}
+                                >
+                                  <span
+                                    className="swatch-dot"
+                                    style={{ background: mHex, width: 9, height: 9 }}
+                                  />
+                                  <span>{humanizeIdentifier(name)}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="mat-active-banner">
+                          <span className="swatch-dot" style={{ background: hex }} />
+                          <strong>{humanizeIdentifier(mName)}</strong>
+                          <span className="mat-active-spec">
+                            {mat.thickness.toFixed(2)}mm{gsm ? ` · ${gsm}` : ''}
+                          </span>
+                        </div>
+                      )}
 
-                          {materialNames.length > 1 && (
-                            <div className="calm-mat-tabs" role="tablist" aria-label="Select material">
-                              {materialNames.map((name) => {
-                                const mHex = linearRgbToHex(ir.materials[name].appearance.baseColorFactor);
-                                const active = name === mName;
-                                return (
-                                  <button
-                                    key={name}
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={active}
-                                    className={`calm-mat-tab ${active ? 'active' : ''}`}
-                                    onClick={() => setActiveDesignMaterial(name)}
-                                  >
-                                    <span
-                                      className="swatch-dot"
-                                      style={{ background: mHex, width: 9, height: 9 }}
-                                    />
-                                    <span>{humanizeIdentifier(name)}</span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-
-                          <div
-                            className={`calm-card material-card ${hoveredMaterialName === mName ? 'hovered' : ''}`}
+                      {/* Material Library Picker (Fabrics | Leather) */}
+                      <section className="calm-section">
+                        <div className="calm-section-head">
+                          <div className="segmented-control" role="group" aria-label="Material library category">
+                            <button
+                              type="button"
+                              className={materialCategory === 'apparel' ? 'active' : ''}
+                              onClick={() => setMaterialCategory('apparel')}
+                            >
+                              Fabrics
+                            </button>
+                            <button
+                              type="button"
+                              className={materialCategory === 'leather' ? 'active' : ''}
+                              onClick={() => setMaterialCategory('leather')}
+                            >
+                              Leather
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            className={`keep-color-btn ${keepMaterialColor ? 'active' : ''}`}
+                            onClick={() => setKeepMaterialColor((v) => !v)}
+                            title={
+                              keepMaterialColor
+                                ? 'Locked: switching fabric/leather keeps your current color'
+                                : 'Unlocked: clicking a material also applies its signature color'
+                            }
                           >
-                            {/* Visual Material Swatch Presets */}
-                            <div className="material-preset-grid" role="group" aria-label="Material presets">
-                              {presets.map((preset) => {
-                                const isActive =
-                                  mat.profileRef === preset.profileRef &&
-                                  currentSurfaceRef === preset.surfaceRef;
-                                return (
-                                  <button
-                                    key={preset.id}
-                                    type="button"
-                                    className={`material-preset-btn ${isActive ? 'active' : ''}`}
-                                    onClick={() => void handleApplyMaterialPreset(mName, preset)}
-                                    title={`${preset.label} (${preset.feel})`}
-                                  >
-                                    <span
-                                      className="swatch-dot"
-                                      style={{ background: preset.swatchHex, width: 10, height: 10 }}
-                                    />
-                                    <span className="material-preset-text">
-                                      <strong>{preset.label}</strong>
-                                      <small>{preset.feel}</small>
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
+                            {keepMaterialColor ? '🔒 Keep Color' : 'Auto Color'}
+                          </button>
+                        </div>
 
-                            {/* Interactive Color Wheel + Atelier Swatches */}
-                            <ColorWheelPicker
-                              value={hex}
-                              swatches={swatches}
-                              ariaLabel={`${humanizeIdentifier(mName)} color wheel`}
-                              onChange={(nextHex) =>
+                        <div className="material-preset-grid" role="group" aria-label="Choose material preset">
+                          {presets.map((preset) => {
+                            const isActive =
+                              mat.profileRef === preset.profileRef &&
+                              currentSurfaceRef === preset.surfaceRef;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                className={`material-preset-btn ${isActive ? 'active' : ''}`}
+                                onClick={() =>
+                                  void handleApplyMaterialPreset(mName, preset, !keepMaterialColor)
+                                }
+                                title={`Apply ${preset.label} (${preset.feel})`}
+                              >
+                                <span
+                                  className={`mat-tex-swatch tex-${preset.textureClass}`}
+                                  style={{ backgroundColor: preset.swatchHex }}
+                                  aria-hidden="true"
+                                />
+                                <span className="material-preset-text">
+                                  <strong>{preset.label}</strong>
+                                  <small>{preset.feel}</small>
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </section>
+
+                      {/* Color Wheel + Atelier Swatches */}
+                      <section className="calm-section">
+                        <div className="calm-section-head">
+                          <span>Color</span>
+                        </div>
+                        <ColorWheelPicker
+                          value={hex}
+                          swatches={swatches}
+                          ariaLabel={`${humanizeIdentifier(mName)} color wheel`}
+                          onChange={(nextHex) =>
+                            void handlePatchLunarProperties('material', mName, [
+                              { prop: 'base_color', value: `"${nextHex}"` },
+                            ])
+                          }
+                        />
+                      </section>
+
+                      {/* Surface Finish & Grain */}
+                      <section className="calm-section">
+                        <div className="calm-card">
+                          <div className="control-stack">
+                            <div className="control-row">
+                              <label>Finish</label>
+                              <span className="vfs-meta">
+                                {roughPct > 75 ? 'Matte' : roughPct > 45 ? 'Satin' : 'Glossy'}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={15}
+                              max={100}
+                              step={1}
+                              aria-label={`${mName} finish`}
+                              value={roughPct}
+                              onChange={(e) =>
                                 void handlePatchLunarProperties('material', mName, [
-                                  { prop: 'base_color', value: `"${nextHex}"` },
+                                  { prop: 'roughness', value: `${e.target.value}%` },
                                 ])
                               }
                             />
+                          </div>
 
-                            {/* Finish (Matte <-> Glossy) */}
+                          <div className="quick-angle-row">
+                            {[
+                              { label: 'Straight', deg: 0 },
+                              { label: 'Bias 45°', deg: 45 },
+                              { label: 'Cross', deg: 90 },
+                            ].map((preset) => (
+                              <button
+                                key={preset.deg}
+                                type="button"
+                                className={grainDeg === preset.deg ? 'active' : ''}
+                                onClick={() =>
+                                  void handlePatchLunarProperties('material', mName, [
+                                    { prop: 'grain_angle', value: `${preset.deg}deg` },
+                                  ])
+                                }
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+
+                          {(materialCategory === 'leather' || clearcoatPct > 0) && (
                             <div className="control-stack">
                               <div className="control-row">
-                                <label>Finish</label>
-                                <span className="vfs-meta">
-                                  {roughPct > 75 ? 'Matte' : roughPct > 45 ? 'Satin' : 'Glossy'}
-                                </span>
+                                <label>Sheen / Topcoat</label>
+                                <span className="mono-val">{clearcoatPct}%</span>
                               </div>
                               <input
                                 type="range"
-                                min={15}
-                                max={100}
+                                min={0}
+                                max={60}
                                 step={1}
-                                aria-label={`${mName} finish`}
-                                value={roughPct}
+                                aria-label={`${mName} topcoat sheen`}
+                                value={clearcoatPct}
                                 onChange={(e) =>
                                   void handlePatchLunarProperties('material', mName, [
-                                    { prop: 'roughness', value: `${e.target.value}%` },
+                                    { prop: 'clearcoat', value: `${e.target.value}%` },
                                   ])
                                 }
                               />
                             </div>
+                          )}
+                        </div>
+                      </section>
+                    </div>
+                  );
+                })()}
 
-                            {/* Grain Direction */}
-                            <div className="quick-angle-row">
-                              {[
-                                { label: 'Straight', deg: 0 },
-                                { label: 'Bias 45°', deg: 45 },
-                                { label: 'Cross', deg: 90 },
-                              ].map((preset) => (
-                                <button
-                                  key={preset.deg}
-                                  type="button"
-                                  className={grainDeg === preset.deg ? 'active' : ''}
-                                  onClick={() =>
-                                    void handlePatchLunarProperties('material', mName, [
-                                      { prop: 'grain_angle', value: `${preset.deg}deg` },
-                                    ])
-                                  }
-                                >
-                                  {preset.label}
-                                </button>
-                              ))}
+                {/* ============ CALM TAB 2: BODY FORM (Apparel Only) ============ */}
+                {!techMode && calmTab === 'body' && mannequin && (() => {
+                  const curGender: 'female' | 'male' = mannequin.preset.startsWith('male-')
+                    ? 'male'
+                    : 'female';
+                  const curSize = mannequin.preset.replace(/^(female|male)-/, '');
+                  const sizePresets = Object.entries(MANNEQUIN_PRESETS).filter(([id]) =>
+                    id.startsWith(`${curGender}-`),
+                  );
+                  const m = mannequin.measurementsMm;
+                  const bodySliders: Array<{
+                    key: keyof MannequinMeasurementsMm;
+                    label: string;
+                    minMm: number;
+                    maxMm: number;
+                  }> = [
+                    {
+                      key: 'bust',
+                      label: curGender === 'male' ? 'Chest' : 'Bust',
+                      minMm: 740,
+                      maxMm: 1180,
+                    },
+                    { key: 'waist', label: 'Waist', minMm: 560, maxMm: 1020 },
+                    { key: 'hip', label: 'Hip', minMm: 800, maxMm: 1220 },
+                    { key: 'shoulderWidth', label: 'Shoulder', minMm: 340, maxMm: 520 },
+                    { key: 'height', label: 'Height', minMm: 1520, maxMm: 1940 },
+                  ];
+
+                  return (
+                    <div className="calm-sidebar-stack">
+                      <section className="calm-section">
+                        <div className="calm-section-head">
+                          <span>Dressform</span>
+                          <span className="calm-summary-meta">
+                            {curGender === 'male' ? 'Male' : 'Female'} {curSize.toUpperCase()}
+                            {hasCustomBodyOverrides ? ' · Custom' : ''}
+                          </span>
+                        </div>
+                        <div className="calm-card">
+                          <div className="control-row">
+                            <label>Form</label>
+                            <div className="segmented-control">
+                              <button
+                                type="button"
+                                className={curGender === 'female' ? 'active' : ''}
+                                onClick={() => {
+                                  const cand = `female-${curSize}`;
+                                  handleChangeMannequinPreset(
+                                    MANNEQUIN_PRESETS[cand] ? cand : 'female-m',
+                                  );
+                                }}
+                              >
+                                Female
+                              </button>
+                              <button
+                                type="button"
+                                className={curGender === 'male' ? 'active' : ''}
+                                onClick={() => {
+                                  const cand = `male-${curSize}`;
+                                  handleChangeMannequinPreset(
+                                    MANNEQUIN_PRESETS[cand] ? cand : 'male-m',
+                                  );
+                                }}
+                              >
+                                Male
+                              </button>
                             </div>
+                          </div>
 
-                            {!mannequin && (
-                              <div className="control-stack">
-                                <div className="control-row">
-                                  <label>Topcoat Sheen</label>
-                                  <span className="mono-val">{clearcoatPct}%</span>
-                                </div>
-                                <input
-                                  type="range"
-                                  min={0}
-                                  max={60}
-                                  step={1}
-                                  aria-label={`${mName} topcoat sheen`}
-                                  value={clearcoatPct}
-                                  onChange={(e) =>
-                                    void handlePatchLunarProperties('material', mName, [
-                                      { prop: 'clearcoat', value: `${e.target.value}%` },
-                                    ])
-                                  }
-                                />
+                          <div className="control-row">
+                            <label htmlFor="calm-body-size">Size Preset</label>
+                            <select
+                              id="calm-body-size"
+                              value={mannequin.preset}
+                              onChange={(e) => handleChangeMannequinPreset(e.target.value)}
+                            >
+                              {sizePresets.map(([id, p]) => (
+                                <option key={id} value={id}>
+                                  {p.label.replace(/^ASTM (Female|Male) Size /, '')}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="control-row">
+                            <label>Arms</label>
+                            <div className="segmented-control">
+                              <button
+                                type="button"
+                                className={armDisplayMode === 'off' ? 'active' : ''}
+                                onClick={() => setArmDisplayMode('off')}
+                              >
+                                None
+                              </button>
+                              <button
+                                type="button"
+                                className={armDisplayMode === 'half' ? 'active' : ''}
+                                onClick={() => setArmDisplayMode('half')}
+                              >
+                                Half
+                              </button>
+                              <button
+                                type="button"
+                                className={armDisplayMode === 'full' ? 'active' : ''}
+                                onClick={() => setArmDisplayMode('full')}
+                              >
+                                Full
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </section>
+
+                      <section className="calm-section">
+                        <div className="calm-section-head">
+                          <span>Measurements</span>
+                        </div>
+                        <div className="calm-card">
+                          {bodySliders.map((sl) => (
+                            <div key={sl.key} className="calm-slider-row">
+                              <div className="control-row">
+                                <label>{sl.label}</label>
+                                <span className="mono-val">{(m[sl.key] / 10).toFixed(1)} cm</span>
                               </div>
+                              <input
+                                type="range"
+                                min={sl.minMm}
+                                max={sl.maxMm}
+                                step={5}
+                                aria-label={`Body ${sl.label}`}
+                                value={Math.round(m[sl.key])}
+                                onChange={(e) =>
+                                  handleChangeMannequinMeasurements({
+                                    [sl.key]: Number(e.target.value),
+                                  })
+                                }
+                              />
+                            </div>
+                          ))}
+
+                          <p className="calm-body-note">
+                            Resizing the body tests fit — your pattern stays at its true size until
+                            you grade it.
+                          </p>
+
+                          <div className="calm-body-actions">
+                            {canGradePatternToBody && (
+                              <button
+                                type="button"
+                                className="primary"
+                                style={{ flex: 1 }}
+                                onClick={() => void handleGradePatternToBody()}
+                                title="Explicitly resize the 2D pattern parameters to match this body form while preserving ease"
+                              >
+                                Grade Pattern to Body
+                              </button>
+                            )}
+                            {hasCustomBodyOverrides && (
+                              <button
+                                type="button"
+                                onClick={handleResetMannequinPreset}
+                                title="Reset body back to pattern default"
+                              >
+                                Reset
+                              </button>
                             )}
                           </div>
-                        </section>
-                      );
-                    })()}
+                        </div>
+                      </section>
+                    </div>
+                  );
+                })()}
 
-                    {/* 2. Craft & Hardware (Closures, Bag Strap, Stuffing) */}
+                {/* ============ CALM TAB 3: DETAILS (Craft, Pieces & Tweaks) ============ */}
+                {!techMode && calmTab === 'details' && ir && (
+                  <div className="calm-sidebar-stack">
                     {(compiledClosures.length > 0 ||
                       (!mannequin && (hasBagStrap || allSupportForms.length > 0))) && (() => {
                       const isButtonPlacket = compiledClosures.some((c) => c.kind === 'button');
@@ -1992,147 +2279,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                       );
                     })()}
 
-                    {/* 3. Body Form (Apparel Only — Adjust Mannequin Independently of Pattern!) */}
-                    {mannequin && (() => {
-                      const curGender: 'female' | 'male' = mannequin.preset.startsWith('male-')
-                        ? 'male'
-                        : 'female';
-                      const curSize = mannequin.preset.replace(/^(female|male)-/, '');
-                      const sizePresets = Object.entries(MANNEQUIN_PRESETS).filter(([id]) =>
-                        id.startsWith(`${curGender}-`),
-                      );
-                      const m = mannequin.measurementsMm;
-                      const bodySliders: Array<{
-                        key: keyof MannequinMeasurementsMm;
-                        label: string;
-                        minMm: number;
-                        maxMm: number;
-                      }> = [
-                        { key: 'bust', label: curGender === 'male' ? 'Chest' : 'Bust', minMm: 740, maxMm: 1180 },
-                        { key: 'waist', label: 'Waist', minMm: 560, maxMm: 1020 },
-                        { key: 'hip', label: 'Hip', minMm: 800, maxMm: 1220 },
-                        { key: 'shoulderWidth', label: 'Shoulder', minMm: 340, maxMm: 520 },
-                        { key: 'height', label: 'Height', minMm: 1520, maxMm: 1940 },
-                      ];
-
-                      return (
-                        <section className="calm-section">
-                          <details className="calm-disclosure">
-                            <summary className="calm-disclosure-summary">
-                              <span>Body Form</span>
-                              <span className="calm-summary-meta">
-                                {curGender === 'male' ? 'Male' : 'Female'} {curSize.toUpperCase()}
-                                {hasCustomBodyOverrides ? ' · Custom' : ''}
-                              </span>
-                            </summary>
-
-                            <div className="calm-card" style={{ marginTop: 7 }}>
-                              <div className="control-row">
-                                <label>Form</label>
-                                <div className="segmented-control">
-                                  <button
-                                    type="button"
-                                    className={curGender === 'female' ? 'active' : ''}
-                                    onClick={() => {
-                                      const cand = `female-${curSize}`;
-                                      handleChangeMannequinPreset(
-                                        MANNEQUIN_PRESETS[cand] ? cand : 'female-m',
-                                      );
-                                    }}
-                                  >
-                                    Female
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className={curGender === 'male' ? 'active' : ''}
-                                    onClick={() => {
-                                      const cand = `male-${curSize}`;
-                                      handleChangeMannequinPreset(
-                                        MANNEQUIN_PRESETS[cand] ? cand : 'male-m',
-                                      );
-                                    }}
-                                  >
-                                    Male
-                                  </button>
-                                </div>
-                              </div>
-
-                              <div className="control-row">
-                                <label htmlFor="calm-body-size">Size Preset</label>
-                                <select
-                                  id="calm-body-size"
-                                  value={mannequin.preset}
-                                  onChange={(e) => handleChangeMannequinPreset(e.target.value)}
-                                >
-                                  {sizePresets.map(([id, p]) => (
-                                    <option key={id} value={id}>
-                                      {p.label.replace(/^ASTM (Female|Male) Size /, '')}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-
-                              {bodySliders.map((sl) => (
-                                <div key={sl.key} className="calm-slider-row">
-                                  <div className="control-row">
-                                    <label>{sl.label}</label>
-                                    <span className="mono-val">
-                                      {(m[sl.key] / 10).toFixed(1)} cm
-                                    </span>
-                                  </div>
-                                  <input
-                                    type="range"
-                                    min={sl.minMm}
-                                    max={sl.maxMm}
-                                    step={5}
-                                    aria-label={`Body ${sl.label}`}
-                                    value={Math.round(m[sl.key])}
-                                    onChange={(e) =>
-                                      handleChangeMannequinMeasurements({
-                                        [sl.key]: Number(e.target.value),
-                                      })
-                                    }
-                                  />
-                                </div>
-                              ))}
-
-                              <p className="calm-body-note">
-                                Resizing the body tests fit — your pattern stays at its true size
-                                until you grade it.
-                              </p>
-
-                              <div className="calm-body-actions">
-                                {canGradePatternToBody && (
-                                  <button
-                                    type="button"
-                                    className="primary"
-                                    style={{ flex: 1 }}
-                                    onClick={() => void handleGradePatternToBody()}
-                                    title="Explicitly resize the 2D pattern parameters to match this body form while preserving ease"
-                                  >
-                                    Grade Pattern to Body
-                                  </button>
-                                )}
-                                {hasCustomBodyOverrides && (
-                                  <button
-                                    type="button"
-                                    onClick={handleResetMannequinPreset}
-                                    title="Reset body back to pattern default"
-                                  >
-                                    Reset
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          </details>
-                        </section>
-                      );
-                    })()}
-
-                    {/* 4. Pattern Pieces (Color-blocking & Stiffeners) */}
                     <section className="calm-section">
                       <div className="calm-section-head">
-                        <span>Pattern Pieces</span>
+                        <span>Pattern Pieces ({panelNames.length})</span>
                       </div>
                       <div className="calm-piece-pills">
                         {panelNames.map((pName) => {
@@ -2217,70 +2366,64 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                       )}
                     </section>
 
-                    {/* 5. Optional Pattern Tweaks (Collapsed by default, filtered to genuine design levers) */}
                     {designerNumericParams.length > 0 && (
                       <section className="calm-section">
-                        <details className="calm-disclosure">
-                          <summary className="calm-disclosure-summary">
-                            <span>Pattern Tweaks</span>
-                            <span className="calm-summary-meta">
-                              {designerNumericParams.length}
-                            </span>
-                          </summary>
-                          <div className="calm-card" style={{ marginTop: 7 }}>
-                            {designerNumericParams.slice(0, 6).map((p) => {
-                              const baseVal = p.valueMmOrScalar ?? 0;
-                              const curVal = sliderDrafts[p.name] ?? baseVal;
-                              const step = baseVal < 25 ? 2 : baseVal < 120 ? 4 : 10;
-                              const minV = Math.max(1, Math.round(baseVal * 0.65));
-                              const maxV = Math.round(baseVal * 1.45 + step * 2);
-                              const unit = p.unit ?? '';
-                              const dirty = Math.abs(curVal - baseVal) > 1e-4;
-                              const label = humanizeIdentifier(p.name);
-                              return (
-                                <div key={p.name} className="calm-slider-row">
-                                  <div className="control-row">
-                                    <label>{label}</label>
-                                    <span
-                                      className="mono-val"
-                                      style={{ color: dirty ? 'var(--accent)' : 'var(--muted)' }}
-                                    >
-                                      {curVal}
-                                      {unit}
-                                    </span>
-                                  </div>
-                                  <div className="calm-slider-track-row">
-                                    <input
-                                      type="range"
-                                      min={minV}
-                                      max={maxV}
-                                      step={step}
-                                      aria-label={label}
-                                      value={curVal}
-                                      onChange={(e) =>
-                                        setSliderDrafts((prev) => ({
-                                          ...prev,
-                                          [p.name]: Number(e.target.value),
-                                        }))
-                                      }
-                                    />
-                                    {dirty && (
-                                      <button
-                                        type="button"
-                                        className="primary calm-apply-mini"
-                                        onClick={() =>
-                                          void handleDirectPatchParam(p.name, `${curVal}${unit}`)
-                                        }
-                                      >
-                                        Apply
-                                      </button>
-                                    )}
-                                  </div>
+                        <div className="calm-section-head">
+                          <span>Pattern Tweaks</span>
+                        </div>
+                        <div className="calm-card">
+                          {designerNumericParams.slice(0, 6).map((p) => {
+                            const baseVal = p.valueMmOrScalar ?? 0;
+                            const curVal = sliderDrafts[p.name] ?? baseVal;
+                            const step = baseVal < 25 ? 2 : baseVal < 120 ? 4 : 10;
+                            const minV = Math.max(1, Math.round(baseVal * 0.65));
+                            const maxV = Math.round(baseVal * 1.45 + step * 2);
+                            const unit = p.unit ?? '';
+                            const dirty = Math.abs(curVal - baseVal) > 1e-4;
+                            const label = humanizeIdentifier(p.name);
+                            return (
+                              <div key={p.name} className="calm-slider-row">
+                                <div className="control-row">
+                                  <label>{label}</label>
+                                  <span
+                                    className="mono-val"
+                                    style={{ color: dirty ? 'var(--accent)' : 'var(--muted)' }}
+                                  >
+                                    {curVal}
+                                    {unit}
+                                  </span>
                                 </div>
-                              );
-                            })}
-                          </div>
-                        </details>
+                                <div className="calm-slider-track-row">
+                                  <input
+                                    type="range"
+                                    min={minV}
+                                    max={maxV}
+                                    step={step}
+                                    aria-label={label}
+                                    value={curVal}
+                                    onChange={(e) =>
+                                      setSliderDrafts((prev) => ({
+                                        ...prev,
+                                        [p.name]: Number(e.target.value),
+                                      }))
+                                    }
+                                  />
+                                  {dirty && (
+                                    <button
+                                      type="button"
+                                      className="primary calm-apply-mini"
+                                      onClick={() =>
+                                        void handleDirectPatchParam(p.name, `${curVal}${unit}`)
+                                      }
+                                    >
+                                      Apply
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </section>
                     )}
                   </div>
@@ -3454,6 +3597,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 onMoveGrab={handleMoveGrab}
                 onEndGrab={handleEndGrab}
                 techMode={techMode}
+                armDisplayMode={armDisplayMode}
+                onChangeArmDisplayMode={setArmDisplayMode}
                 captureSnapshotRef={capture3DRef}
                 isMaximized={layout.centerView === '3d'}
                 onToggleMaximize={() =>

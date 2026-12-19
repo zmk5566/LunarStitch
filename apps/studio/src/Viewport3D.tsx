@@ -133,6 +133,8 @@ interface Viewport3DProps {
   onMoveGrab: (target: [number, number, number]) => void;
   onEndGrab: () => void;
   techMode?: boolean;
+  armDisplayMode?: MannequinArmMode;
+  onChangeArmDisplayMode?: (mode: MannequinArmMode) => void;
   captureSnapshotRef?: MutableRefObject<(() => string | null) | null>;
   isMaximized?: boolean;
   onToggleMaximize?: () => void;
@@ -338,6 +340,8 @@ export function Viewport3D({
   onMoveGrab,
   onEndGrab,
   techMode = false,
+  armDisplayMode: controlledArmMode,
+  onChangeArmDisplayMode,
   captureSnapshotRef,
   isMaximized = false,
   onToggleMaximize,
@@ -347,8 +351,16 @@ export function Viewport3D({
   const stlInputRef = useRef<HTMLInputElement | null>(null);
   const [showLandmarks, setShowLandmarks] = useState(true);
   const [showStitches, setShowStitches] = useState(true);
-  const [armDisplayMode, setArmDisplayMode] = useState<MannequinArmMode>(
+  const [internalArmMode, setInternalArmMode] = useState<MannequinArmMode>(
     mannequin?.defaultArmMode ?? 'off',
+  );
+  const armDisplayMode = controlledArmMode ?? internalArmMode;
+  const setArmDisplayMode = useCallback(
+    (next: MannequinArmMode) => {
+      if (onChangeArmDisplayMode) onChangeArmDisplayMode(next);
+      else setInternalArmMode(next);
+    },
+    [onChangeArmDisplayMode],
   );
   const [displayMode, setDisplayMode] = useState<ViewportDisplayMode>('material');
   const [pbrSurfaceSummary, setPbrSurfaceSummary] = useState<string>('Scalar');
@@ -363,8 +375,10 @@ export function Viewport3D({
   // Automatically align arm display mode to each project's `.lunar`-declared default when switching projects
   const defaultArmMode = mannequin?.defaultArmMode ?? 'off';
   useEffect(() => {
-    setArmDisplayMode(defaultArmMode);
-  }, [projectKey, defaultArmMode]);
+    if (!onChangeArmDisplayMode) {
+      setInternalArmMode(defaultArmMode);
+    }
+  }, [projectKey, defaultArmMode, onChangeArmDisplayMode]);
 
   useEffect(() => {
     if (!techMode && displayMode === 'mesh') {
