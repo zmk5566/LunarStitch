@@ -16,10 +16,12 @@ import {
   type MultiViewRenderBundle,
   type SuggestedControlLever,
 } from '@lunarstitch/plugin-dsh';
-import type {
-  BagArrangementPreference,
-  StrapPosture,
-  SupportFormMode,
+import {
+  MANNEQUIN_PRESETS,
+  type BagArrangementPreference,
+  type MannequinMeasurementsMm,
+  type StrapPosture,
+  type SupportFormMode,
 } from '@lunarstitch/plugin-mannequin';
 import type { MesherConfig } from '@lunarstitch/plugin-mesher';
 import {
@@ -35,7 +37,16 @@ import {
   type VfsStat,
 } from '@lunarstitch/vfs';
 import { STUDIO_EXAMPLES } from './examples.ts';
+import {
+  APPAREL_COLOR_SWATCHES,
+  APPAREL_MATERIAL_PRESETS,
+  isDesignerPatternParam,
+  LEATHER_COLOR_SWATCHES,
+  LEATHER_MATERIAL_PRESETS,
+  type AtelierMaterialPreset,
+} from './atelier-presets.ts';
 import { CoDesignerChat } from './CoDesignerChat.tsx';
+import { ColorWheelPicker } from './ColorWheelPicker.tsx';
 import {
   detectStudioHostMode,
   subscribeDshHostHandshake,
@@ -153,6 +164,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const selectedVfsPathRef = useRef(selectedVfsPath);
   selectedVfsPathRef.current = selectedVfsPath;
   const [selectedPanel, setSelectedPanel] = useState<string | null>(null);
+  const [activeDesignMaterial, setActiveDesignMaterial] = useState<string | null>(null);
   const [hoveredSurface, setHoveredSurface] = useState<LinkedSurfacePoint | null>(null);
   const [hoveredSidebarPanel, setHoveredSidebarPanel] = useState<string | null>(null);
 
@@ -771,14 +783,72 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   );
 
   const handleResetMannequinPreset = useCallback(() => {
-    if (!runtime.mannequin?.getPresetOverride()) return;
+    if (!runtime.mannequin?.hasCustomBodyOverrides()) return;
     stopAndResetPhysics();
     runtime.mannequin?.resetPresetOverride();
+    runtime.mannequin?.resetMeasurementOverrides();
     setSceneRev((r) => r + 1);
     void (async () => {
       setVfsFiles(await runtime.vfs.walk('/'));
     })();
   }, [runtime, stopAndResetPhysics]);
+
+  const handleChangeMannequinMeasurements = useCallback(
+    (patch: Partial<MannequinMeasurementsMm>) => {
+      stopAndResetPhysics();
+      runtime.mannequin?.setMeasurementOverrides(patch);
+      setSceneRev((r) => r + 1);
+      void (async () => {
+        setVfsFiles(await runtime.vfs.walk('/'));
+      })();
+    },
+    [runtime, stopAndResetPhysics],
+  );
+
+  const handleGradePatternToBody = useCallback(async () => {
+    const activeBody = runtime.mannequin?.getPrimaryMannequin();
+    if (!activeBody) return;
+    await runtime.ready;
+    let nextSource = await runtime.vfs.readText('/src/project.lunar');
+    const m = activeBody.measurementsMm;
+    const mapping: Array<[string, number]> = [
+      ['bust_circ', Math.round(m.bust)],
+      ['chest_circ', Math.round(m.bust)],
+      ['waist_circ', Math.round(m.waist)],
+      ['hip_circ', Math.round(m.hip)],
+      ['torso_len', Math.round(m.torsoLength)],
+      ['shoulder_width', Math.round(m.shoulderWidth)],
+    ];
+    let changed = false;
+    for (const [paramName, targetMm] of mapping) {
+      const re = new RegExp(`(^|\\n)(\\s*param\\s+${paramName}\\s*=\\s*)([^;\\n]+)(;)`);
+      if (re.test(nextSource)) {
+        nextSource = nextSource.replace(re, `$1$2${targetMm}mm$4`);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    stopAndResetPhysics();
+    await runtime.vfs.writeText('/src/project.lunar', nextSource);
+    await persistActiveProjectToOpfs(exampleId, nextSource);
+    await refreshAll('/src/project.lunar');
+  }, [runtime, stopAndResetPhysics, persistActiveProjectToOpfs, exampleId, refreshAll]);
+
+  const handleApplyMaterialPreset = useCallback(
+    async (materialName: string, preset: AtelierMaterialPreset) => {
+      const patches: Array<{ prop: string; value: string | null }> = [
+        { prop: 'profile', value: `"${preset.profileRef}"` },
+        { prop: 'surface', value: `"${preset.surfaceRef}"` },
+        { prop: 'roughness', value: `${preset.roughnessPct}%` },
+        { prop: 'texture_scale', value: null },
+      ];
+      if (typeof preset.clearcoatPct === 'number') {
+        patches.push({ prop: 'clearcoat', value: `${preset.clearcoatPct}%` });
+      }
+      await handlePatchLunarProperties('material', materialName, patches);
+    },
+    [handlePatchLunarProperties],
+  );
 
   const handleChangeBagArrangement = useCallback(
     (mode: BagArrangementPreference) => {
@@ -1222,10 +1292,20 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const designerNumericParams = useMemo(
     () =>
       extractEditableParams(activeSourceText, ir).filter(
-        (p) => p.valueMmOrScalar !== null && p.name !== 'panel_gap',
+        (p) => p.valueMmOrScalar !== null && isDesignerPatternParam(p.name),
       ),
     [activeSourceText, ir],
   );
+  const canGradePatternToBody = useMemo(
+    () =>
+      /\bparam\s+(bust_circ|chest_circ|waist_circ|hip_circ|torso_len)\b/.test(activeSourceText),
+    [activeSourceText],
+  );
+  const hasCustomBodyOverrides = runtime.mannequin?.hasCustomBodyOverrides() ?? false;
+  const focusedMaterialName =
+    activeDesignMaterial && ir?.materials[activeDesignMaterial]
+      ? activeDesignMaterial
+      : (materialNames[0] ?? null);
 
   const techMode = layout.techMode;
   const showBuiltInChat = hostMode === 'standalone';
@@ -1644,36 +1724,510 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               <div className="panel-scroll">
                 {!techMode && ir && (
                   <div className="calm-sidebar-stack">
-                    {/* 1. Calm Fit & Proportion */}
-                    {(designerNumericParams.length > 0 ||
-                      (fitAudit && fitAudit.measurements.length > 0)) && (
-                      <section className="calm-section">
-                        <div className="calm-section-head">
-                          <span>Fit &amp; Proportion</span>
-                        </div>
+                    {/* 1. Materials & Color — Hero Atelier Section */}
+                    {focusedMaterialName && ir.materials[focusedMaterialName] && (() => {
+                      const mName = focusedMaterialName;
+                      const mat = ir.materials[mName];
+                      const hex = linearRgbToHex(mat.appearance.baseColorFactor);
+                      const grainDeg = Math.round((mat.fabrication.grainAngleRad * 180) / Math.PI);
+                      const roughPct = Math.round(mat.appearance.roughnessFactor * 100);
+                      const clearcoatPct = Math.round(
+                        (mat.appearance.clearcoat?.clearcoatFactor ?? 0) * 100,
+                      );
+                      const currentSurfaceRef = mat.appearance.surface?.ref ?? 'scalar-only@1';
+                      const presets = mannequin
+                        ? APPAREL_MATERIAL_PRESETS
+                        : LEATHER_MATERIAL_PRESETS;
+                      const swatches = mannequin
+                        ? APPAREL_COLOR_SWATCHES
+                        : LEATHER_COLOR_SWATCHES;
 
-                        {fitAudit && fitAudit.measurements.length > 0 && (
-                          <div className="calm-fit-pills">
-                            {fitAudit.measurements.map((m) => (
-                              <div
-                                key={m.zone}
-                                className={`calm-fit-pill ${
-                                  m.status === 'negative-ease-tight' ? 'tight' : 'good'
-                                }`}
-                                title={`${humanizeIdentifier(m.zone)}: garment ${m.garmentNetMm.toFixed(0)}mm vs body ${m.mannequinMm.toFixed(0)}mm`}
-                              >
-                                <span className="calm-fit-zone">{humanizeIdentifier(m.zone)}</span>
-                                <strong>
-                                  {m.easeMm >= 0 ? '+' : ''}
-                                  {(m.easeMm / 10).toFixed(1)} cm
-                                </strong>
-                              </div>
-                            ))}
+                      return (
+                        <section className="calm-section">
+                          <div className="calm-section-head">
+                            <span>{mannequin ? 'Fabric & Color' : 'Leather & Color'}</span>
                           </div>
-                        )}
 
-                        {designerNumericParams.length > 0 && (
+                          {materialNames.length > 1 && (
+                            <div className="calm-mat-tabs" role="tablist" aria-label="Select material">
+                              {materialNames.map((name) => {
+                                const mHex = linearRgbToHex(ir.materials[name].appearance.baseColorFactor);
+                                const active = name === mName;
+                                return (
+                                  <button
+                                    key={name}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={active}
+                                    className={`calm-mat-tab ${active ? 'active' : ''}`}
+                                    onClick={() => setActiveDesignMaterial(name)}
+                                  >
+                                    <span
+                                      className="swatch-dot"
+                                      style={{ background: mHex, width: 9, height: 9 }}
+                                    />
+                                    <span>{humanizeIdentifier(name)}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          <div
+                            className={`calm-card material-card ${hoveredMaterialName === mName ? 'hovered' : ''}`}
+                          >
+                            {/* Visual Material Swatch Presets */}
+                            <div className="material-preset-grid" role="group" aria-label="Material presets">
+                              {presets.map((preset) => {
+                                const isActive =
+                                  mat.profileRef === preset.profileRef &&
+                                  currentSurfaceRef === preset.surfaceRef;
+                                return (
+                                  <button
+                                    key={preset.id}
+                                    type="button"
+                                    className={`material-preset-btn ${isActive ? 'active' : ''}`}
+                                    onClick={() => void handleApplyMaterialPreset(mName, preset)}
+                                    title={`${preset.label} (${preset.feel})`}
+                                  >
+                                    <span
+                                      className="swatch-dot"
+                                      style={{ background: preset.swatchHex, width: 10, height: 10 }}
+                                    />
+                                    <span className="material-preset-text">
+                                      <strong>{preset.label}</strong>
+                                      <small>{preset.feel}</small>
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {/* Interactive Color Wheel + Atelier Swatches */}
+                            <ColorWheelPicker
+                              value={hex}
+                              swatches={swatches}
+                              ariaLabel={`${humanizeIdentifier(mName)} color wheel`}
+                              onChange={(nextHex) =>
+                                void handlePatchLunarProperties('material', mName, [
+                                  { prop: 'base_color', value: `"${nextHex}"` },
+                                ])
+                              }
+                            />
+
+                            {/* Finish (Matte <-> Glossy) */}
+                            <div className="control-stack">
+                              <div className="control-row">
+                                <label>Finish</label>
+                                <span className="vfs-meta">
+                                  {roughPct > 75 ? 'Matte' : roughPct > 45 ? 'Satin' : 'Glossy'}
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={15}
+                                max={100}
+                                step={1}
+                                aria-label={`${mName} finish`}
+                                value={roughPct}
+                                onChange={(e) =>
+                                  void handlePatchLunarProperties('material', mName, [
+                                    { prop: 'roughness', value: `${e.target.value}%` },
+                                  ])
+                                }
+                              />
+                            </div>
+
+                            {/* Grain Direction */}
+                            <div className="quick-angle-row">
+                              {[
+                                { label: 'Straight', deg: 0 },
+                                { label: 'Bias 45°', deg: 45 },
+                                { label: 'Cross', deg: 90 },
+                              ].map((preset) => (
+                                <button
+                                  key={preset.deg}
+                                  type="button"
+                                  className={grainDeg === preset.deg ? 'active' : ''}
+                                  onClick={() =>
+                                    void handlePatchLunarProperties('material', mName, [
+                                      { prop: 'grain_angle', value: `${preset.deg}deg` },
+                                    ])
+                                  }
+                                >
+                                  {preset.label}
+                                </button>
+                              ))}
+                            </div>
+
+                            {!mannequin && (
+                              <div className="control-stack">
+                                <div className="control-row">
+                                  <label>Topcoat Sheen</label>
+                                  <span className="mono-val">{clearcoatPct}%</span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={60}
+                                  step={1}
+                                  aria-label={`${mName} topcoat sheen`}
+                                  value={clearcoatPct}
+                                  onChange={(e) =>
+                                    void handlePatchLunarProperties('material', mName, [
+                                      { prop: 'clearcoat', value: `${e.target.value}%` },
+                                    ])
+                                  }
+                                />
+                              </div>
+                            )}
+                          </div>
+                        </section>
+                      );
+                    })()}
+
+                    {/* 2. Craft & Hardware (Closures, Bag Strap, Stuffing) */}
+                    {(compiledClosures.length > 0 ||
+                      (!mannequin && (hasBagStrap || allSupportForms.length > 0))) && (() => {
+                      const isButtonPlacket = compiledClosures.some((c) => c.kind === 'button');
+                      return (
+                        <section className="calm-section">
+                          <div className="calm-section-head">
+                            <span>Craft &amp; Hardware</span>
+                            {compiledClosures.length > 0 && (
+                              <span className="calm-badge-soft">
+                                {isButtonPlacket
+                                  ? closuresEngagedCount > 0
+                                    ? 'Buttoned'
+                                    : 'Open'
+                                  : closuresEngagedCount > 0
+                                    ? 'Closed'
+                                    : 'Open'}
+                              </span>
+                            )}
+                          </div>
                           <div className="calm-card">
+                            {compiledClosures.length > 0 && !isButtonPlacket && (
+                              <div className="control-row">
+                                <label htmlFor="calm-closure-select">Clasp Style</label>
+                                <select
+                                  id="calm-closure-select"
+                                  value={compiledClosures[0].kind}
+                                  onChange={(e) =>
+                                    void handleSwitchAllClosureKind(e.target.value as ClosureKind)
+                                  }
+                                >
+                                  <option value="magnetic_snap">Hidden Magnetic</option>
+                                  <option value="tuck_lock">Brass Tuck-Lock</option>
+                                </select>
+                              </div>
+                            )}
+                            {compiledClosures.length > 0 && (
+                              <button
+                                type="button"
+                                className={closuresEngagedCount > 0 ? '' : 'primary'}
+                                style={{ width: '100%' }}
+                                onClick={handleToggleClosures}
+                              >
+                                {isButtonPlacket
+                                  ? closuresEngagedCount > 0
+                                    ? 'Unbutton Front Placket'
+                                    : 'Button Up Front Placket'
+                                  : closuresEngagedCount > 0
+                                    ? 'Open Clasp'
+                                    : 'Close Clasp'}
+                              </button>
+                            )}
+                            {!mannequin && hasBagStrap && (
+                              <div className="control-row">
+                                <label>Strap Display</label>
+                                <div className="segmented-control">
+                                  <button
+                                    type="button"
+                                    className={strapPosture === 'rest' ? 'active' : ''}
+                                    onClick={() => handleChangeStrapPosture('rest')}
+                                  >
+                                    Rest
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={strapPosture === 'hang' ? 'active' : ''}
+                                    onClick={() => handleChangeStrapPosture('hang')}
+                                  >
+                                    Hang
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                            {!mannequin && allSupportForms.length > 0 && (
+                              <div className="control-row">
+                                <label>Inner Stuffing</label>
+                                <div className="segmented-control">
+                                  <button
+                                    type="button"
+                                    className={supportFormMode === 'dynamic' ? 'active' : ''}
+                                    onClick={() => handleChangeSupportFormMode('dynamic')}
+                                  >
+                                    Dynamic
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={supportFormMode === 'static' ? 'active' : ''}
+                                    onClick={() => handleChangeSupportFormMode('static')}
+                                  >
+                                    Fixed
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={supportFormMode === 'off' ? 'active' : ''}
+                                    onClick={() => handleChangeSupportFormMode('off')}
+                                  >
+                                    Empty
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </section>
+                      );
+                    })()}
+
+                    {/* 3. Body Form (Apparel Only — Adjust Mannequin Independently of Pattern!) */}
+                    {mannequin && (() => {
+                      const curGender: 'female' | 'male' = mannequin.preset.startsWith('male-')
+                        ? 'male'
+                        : 'female';
+                      const curSize = mannequin.preset.replace(/^(female|male)-/, '');
+                      const sizePresets = Object.entries(MANNEQUIN_PRESETS).filter(([id]) =>
+                        id.startsWith(`${curGender}-`),
+                      );
+                      const m = mannequin.measurementsMm;
+                      const bodySliders: Array<{
+                        key: keyof MannequinMeasurementsMm;
+                        label: string;
+                        minMm: number;
+                        maxMm: number;
+                      }> = [
+                        { key: 'bust', label: curGender === 'male' ? 'Chest' : 'Bust', minMm: 740, maxMm: 1180 },
+                        { key: 'waist', label: 'Waist', minMm: 560, maxMm: 1020 },
+                        { key: 'hip', label: 'Hip', minMm: 800, maxMm: 1220 },
+                        { key: 'shoulderWidth', label: 'Shoulder', minMm: 340, maxMm: 520 },
+                        { key: 'height', label: 'Height', minMm: 1520, maxMm: 1940 },
+                      ];
+
+                      return (
+                        <section className="calm-section">
+                          <details className="calm-disclosure">
+                            <summary className="calm-disclosure-summary">
+                              <span>Body Form</span>
+                              <span className="calm-summary-meta">
+                                {curGender === 'male' ? 'Male' : 'Female'} {curSize.toUpperCase()}
+                                {hasCustomBodyOverrides ? ' · Custom' : ''}
+                              </span>
+                            </summary>
+
+                            <div className="calm-card" style={{ marginTop: 7 }}>
+                              <div className="control-row">
+                                <label>Form</label>
+                                <div className="segmented-control">
+                                  <button
+                                    type="button"
+                                    className={curGender === 'female' ? 'active' : ''}
+                                    onClick={() => {
+                                      const cand = `female-${curSize}`;
+                                      handleChangeMannequinPreset(
+                                        MANNEQUIN_PRESETS[cand] ? cand : 'female-m',
+                                      );
+                                    }}
+                                  >
+                                    Female
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={curGender === 'male' ? 'active' : ''}
+                                    onClick={() => {
+                                      const cand = `male-${curSize}`;
+                                      handleChangeMannequinPreset(
+                                        MANNEQUIN_PRESETS[cand] ? cand : 'male-m',
+                                      );
+                                    }}
+                                  >
+                                    Male
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="control-row">
+                                <label htmlFor="calm-body-size">Size Preset</label>
+                                <select
+                                  id="calm-body-size"
+                                  value={mannequin.preset}
+                                  onChange={(e) => handleChangeMannequinPreset(e.target.value)}
+                                >
+                                  {sizePresets.map(([id, p]) => (
+                                    <option key={id} value={id}>
+                                      {p.label.replace(/^ASTM (Female|Male) Size /, '')}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              {bodySliders.map((sl) => (
+                                <div key={sl.key} className="calm-slider-row">
+                                  <div className="control-row">
+                                    <label>{sl.label}</label>
+                                    <span className="mono-val">
+                                      {(m[sl.key] / 10).toFixed(1)} cm
+                                    </span>
+                                  </div>
+                                  <input
+                                    type="range"
+                                    min={sl.minMm}
+                                    max={sl.maxMm}
+                                    step={5}
+                                    aria-label={`Body ${sl.label}`}
+                                    value={Math.round(m[sl.key])}
+                                    onChange={(e) =>
+                                      handleChangeMannequinMeasurements({
+                                        [sl.key]: Number(e.target.value),
+                                      })
+                                    }
+                                  />
+                                </div>
+                              ))}
+
+                              <p className="calm-body-note">
+                                Resizing the body tests fit — your pattern stays at its true size
+                                until you grade it.
+                              </p>
+
+                              <div className="calm-body-actions">
+                                {canGradePatternToBody && (
+                                  <button
+                                    type="button"
+                                    className="primary"
+                                    style={{ flex: 1 }}
+                                    onClick={() => void handleGradePatternToBody()}
+                                    title="Explicitly resize the 2D pattern parameters to match this body form while preserving ease"
+                                  >
+                                    Grade Pattern to Body
+                                  </button>
+                                )}
+                                {hasCustomBodyOverrides && (
+                                  <button
+                                    type="button"
+                                    onClick={handleResetMannequinPreset}
+                                    title="Reset body back to pattern default"
+                                  >
+                                    Reset
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </details>
+                        </section>
+                      );
+                    })()}
+
+                    {/* 4. Pattern Pieces (Color-blocking & Stiffeners) */}
+                    <section className="calm-section">
+                      <div className="calm-section-head">
+                        <span>Pattern Pieces</span>
+                      </div>
+                      <div className="calm-piece-pills">
+                        {panelNames.map((pName) => {
+                          const desc = resolvePanelAppearance(ir, pName);
+                          const hex = linearRgbToHex(desc.baseColorFactor);
+                          const isActive = activePanelName === pName;
+                          const isHovered = hoveredPanel === pName;
+                          return (
+                            <button
+                              key={pName}
+                              type="button"
+                              className={`calm-piece-pill ${isActive ? 'selected' : ''} ${isHovered ? 'hovered' : ''}`}
+                              onClick={() => {
+                                setSelectedPanel(pName);
+                                setActiveDesignMaterial(desc.material);
+                              }}
+                              onMouseEnter={() => setHoveredSidebarPanel(pName)}
+                              onMouseLeave={() => setHoveredSidebarPanel(null)}
+                            >
+                              <span
+                                className="swatch-dot"
+                                style={{ background: hex, width: 9, height: 9 }}
+                              />
+                              <span>{humanizeIdentifier(pName)}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {activePanelAppearance && (materialNames.length > 1 || !mannequin) && (
+                        <div className="calm-card" style={{ marginTop: 6 }}>
+                          <div className="control-row">
+                            <label htmlFor="calm-piece-mat">
+                              {humanizeIdentifier(activePanelAppearance.panel)}
+                            </label>
+                            <select
+                              id="calm-piece-mat"
+                              value={activePanelAppearance.material}
+                              onChange={(e) =>
+                                void handlePatchLunarProperties(
+                                  'panel',
+                                  activePanelAppearance.panel,
+                                  [{ prop: 'material', value: e.target.value }],
+                                )
+                              }
+                            >
+                              {materialNames.map((mName) => (
+                                <option key={mName} value={mName}>
+                                  {humanizeIdentifier(mName)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          {!mannequin && (
+                            <div className="control-row" style={{ marginTop: 6 }}>
+                              <label htmlFor="calm-piece-reinf">Stiffener</label>
+                              <select
+                                id="calm-piece-reinf"
+                                value={
+                                  ir.panels[activePanelAppearance.panel]?.reinforcement?.kind ??
+                                  'none'
+                                }
+                                onChange={(e) => {
+                                  stopAndResetPhysics();
+                                  const val = e.target.value;
+                                  void handlePatchLunarProperties(
+                                    'panel',
+                                    activePanelAppearance.panel,
+                                    [{ prop: 'reinforcement', value: val === 'none' ? null : val }],
+                                  );
+                                }}
+                              >
+                                <option value="none">None (Soft)</option>
+                                <option value="salpa">Salpa 0.8mm</option>
+                                <option value="bontex">Bontex 1.2mm</option>
+                                <option value="texon">Texon 1.0mm</option>
+                                <option value="eva">EVA Foam 2.0mm</option>
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </section>
+
+                    {/* 5. Optional Pattern Tweaks (Collapsed by default, filtered to genuine design levers) */}
+                    {designerNumericParams.length > 0 && (
+                      <section className="calm-section">
+                        <details className="calm-disclosure">
+                          <summary className="calm-disclosure-summary">
+                            <span>Pattern Tweaks</span>
+                            <span className="calm-summary-meta">
+                              {designerNumericParams.length}
+                            </span>
+                          </summary>
+                          <div className="calm-card" style={{ marginTop: 7 }}>
                             {designerNumericParams.slice(0, 6).map((p) => {
                               const baseVal = p.valueMmOrScalar ?? 0;
                               const curVal = sliderDrafts[p.name] ?? baseVal;
@@ -1726,266 +2280,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                               );
                             })}
                           </div>
-                        )}
+                        </details>
                       </section>
                     )}
-
-                    {/* 2. Closures & Fasteners */}
-                    {compiledClosures.length > 0 && (() => {
-                      const isButtonPlacket = compiledClosures.some((c) => c.kind === 'button');
-                      return (
-                        <section className="calm-section">
-                          <div className="calm-section-head">
-                            <span>{isButtonPlacket ? 'Button Placket' : 'Bag Clasp'}</span>
-                            <span className="calm-badge-soft">
-                              {isButtonPlacket
-                                ? closuresEngagedCount > 0
-                                  ? 'Buttoned'
-                                  : 'Open'
-                                : closuresEngagedCount > 0
-                                  ? 'Closed'
-                                  : 'Open'}
-                            </span>
-                          </div>
-                          <div className="calm-card">
-                            {!isButtonPlacket && (
-                              <div className="control-row">
-                                <label htmlFor="calm-closure-select">Hardware Style</label>
-                                <select
-                                  id="calm-closure-select"
-                                  value={compiledClosures[0].kind}
-                                  onChange={(e) =>
-                                    void handleSwitchAllClosureKind(e.target.value as ClosureKind)
-                                  }
-                                >
-                                  <option value="magnetic_snap">Hidden Magnetic</option>
-                                  <option value="tuck_lock">Brass Tuck-Lock</option>
-                                </select>
-                              </div>
-                            )}
-                            <button
-                              type="button"
-                              className={closuresEngagedCount > 0 ? '' : 'primary'}
-                              style={{ width: '100%' }}
-                              onClick={handleToggleClosures}
-                            >
-                              {isButtonPlacket
-                                ? closuresEngagedCount > 0
-                                  ? 'Unbutton Front Placket'
-                                  : 'Button Up Front Placket'
-                                : closuresEngagedCount > 0
-                                  ? 'Open Clasp'
-                                  : 'Close Clasp'}
-                            </button>
-                          </div>
-                        </section>
-                      );
-                    })()}
-
-                    {/* 3. Fabrics & Materials */}
-                    <section className="calm-section">
-                      <div className="calm-section-head">
-                        <span>{mannequin ? 'Fabrics' : 'Leather & Materials'}</span>
-                      </div>
-                      {materialNames.map((mName) => {
-                        const mat = ir.materials[mName];
-                        const hex = linearRgbToHex(mat.appearance.baseColorFactor);
-                        const grainDeg = Math.round((mat.fabrication.grainAngleRad * 180) / Math.PI);
-                        const roughPct = Math.round(mat.appearance.roughnessFactor * 100);
-                        const currentSurfaceRef = mat.appearance.surface?.ref ?? 'scalar-only@1';
-                        const clearcoatPct = Math.round(
-                          (mat.appearance.clearcoat?.clearcoatFactor ?? 0) * 100,
-                        );
-                        return (
-                          <div
-                            key={mName}
-                            className={`calm-card material-card ${hoveredMaterialName === mName ? 'hovered' : ''}`}
-                          >
-                            <div className="plugin-card-head">
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-                                <span className="swatch-dot" style={{ background: hex }} />
-                                <strong style={{ fontSize: 12.5 }}>
-                                  {humanizeIdentifier(mName)}
-                                </strong>
-                              </span>
-                              <input
-                                type="color"
-                                className="calm-color-dot"
-                                aria-label={`${mName} color`}
-                                value={hex}
-                                onChange={(e) =>
-                                  void handlePatchLunarProperties('material', mName, [
-                                    { prop: 'base_color', value: `"${e.target.value.toUpperCase()}"` },
-                                  ])
-                                }
-                              />
-                            </div>
-
-                            <div className="control-row">
-                              <label>Texture</label>
-                              <select
-                                aria-label={`${mName} surface texture`}
-                                value={currentSurfaceRef}
-                                onChange={(e) =>
-                                  void handlePatchLunarProperties('material', mName, [
-                                    { prop: 'surface', value: `"${e.target.value}"` },
-                                    { prop: 'texture_scale', value: null },
-                                  ])
-                                }
-                              >
-                                {(capabilities?.surfaces ?? []).map((s) => (
-                                  <option key={s.ref} value={s.ref}>
-                                    {s.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-
-                            <div className="control-stack">
-                              <div className="control-row">
-                                <label>Finish</label>
-                                <span className="vfs-meta">
-                                  {roughPct > 75 ? 'Matte' : roughPct > 45 ? 'Satin' : 'Glossy'}
-                                </span>
-                              </div>
-                              <input
-                                type="range"
-                                min={15}
-                                max={100}
-                                step={1}
-                                aria-label={`${mName} finish`}
-                                value={roughPct}
-                                onChange={(e) =>
-                                  void handlePatchLunarProperties('material', mName, [
-                                    { prop: 'roughness', value: `${e.target.value}%` },
-                                  ])
-                                }
-                              />
-                            </div>
-
-                            <div className="quick-angle-row">
-                              {[
-                                { label: 'Straight', deg: 0 },
-                                { label: 'Bias 45°', deg: 45 },
-                                { label: 'Cross', deg: 90 },
-                              ].map((preset) => (
-                                <button
-                                  key={preset.deg}
-                                  type="button"
-                                  className={grainDeg === preset.deg ? 'active' : ''}
-                                  onClick={() =>
-                                    void handlePatchLunarProperties('material', mName, [
-                                      { prop: 'grain_angle', value: `${preset.deg}deg` },
-                                    ])
-                                  }
-                                >
-                                  {preset.label}
-                                </button>
-                              ))}
-                            </div>
-
-                            {!mannequin && (
-                              <details className="calm-fine-details">
-                                <summary>Finish sheen</summary>
-                                <div className="control-stack" style={{ marginTop: 6 }}>
-                                  <div className="control-row">
-                                    <label>Topcoat Gloss</label>
-                                    <span className="mono-val">{clearcoatPct}%</span>
-                                  </div>
-                                  <input
-                                    type="range"
-                                    min={0}
-                                    max={60}
-                                    step={1}
-                                    value={clearcoatPct}
-                                    onChange={(e) =>
-                                      void handlePatchLunarProperties('material', mName, [
-                                        { prop: 'clearcoat', value: `${e.target.value}%` },
-                                      ])
-                                    }
-                                  />
-                                </div>
-                              </details>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </section>
-
-                    {/* 4. Pattern Pieces (Compact) */}
-                    <section className="calm-section">
-                      <div className="calm-section-head">
-                        <span>Pattern Pieces</span>
-                      </div>
-                      <div className="calm-piece-pills">
-                        {panelNames.map((pName) => {
-                          const desc = resolvePanelAppearance(ir, pName);
-                          const hex = linearRgbToHex(desc.baseColorFactor);
-                          const isActive = activePanelName === pName;
-                          const isHovered = hoveredPanel === pName;
-                          return (
-                            <button
-                              key={pName}
-                              type="button"
-                              className={`calm-piece-pill ${isActive ? 'selected' : ''} ${isHovered ? 'hovered' : ''}`}
-                              onClick={() => setSelectedPanel(pName)}
-                              onMouseEnter={() => setHoveredSidebarPanel(pName)}
-                              onMouseLeave={() => setHoveredSidebarPanel(null)}
-                            >
-                              <span className="swatch-dot" style={{ background: hex, width: 9, height: 9 }} />
-                              <span>{humanizeIdentifier(pName)}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {activePanelAppearance && (materialNames.length > 1 || !mannequin) && (
-                        <div className="calm-card" style={{ marginTop: 6 }}>
-                          <div className="control-row">
-                            <label htmlFor="calm-piece-mat">
-                              {humanizeIdentifier(activePanelAppearance.panel)}
-                            </label>
-                            <select
-                              id="calm-piece-mat"
-                              value={activePanelAppearance.material}
-                              onChange={(e) =>
-                                void handlePatchLunarProperties('panel', activePanelAppearance.panel, [
-                                  { prop: 'material', value: e.target.value },
-                                ])
-                              }
-                            >
-                              {materialNames.map((mName) => (
-                                <option key={mName} value={mName}>
-                                  {humanizeIdentifier(mName)}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          {!mannequin && (
-                            <div className="control-row" style={{ marginTop: 6 }}>
-                              <label htmlFor="calm-piece-reinf">Stiffener</label>
-                              <select
-                                id="calm-piece-reinf"
-                                value={ir.panels[activePanelAppearance.panel]?.reinforcement?.kind ?? 'none'}
-                                onChange={(e) => {
-                                  stopAndResetPhysics();
-                                  const val = e.target.value;
-                                  void handlePatchLunarProperties('panel', activePanelAppearance.panel, [
-                                    { prop: 'reinforcement', value: val === 'none' ? null : val },
-                                  ]);
-                                }}
-                              >
-                                <option value="none">None (Soft)</option>
-                                <option value="salpa">Salpa 0.8mm</option>
-                                <option value="bontex">Bontex 1.2mm</option>
-                                <option value="texon">Texon 1.0mm</option>
-                                <option value="eva">EVA Foam 2.0mm</option>
-                              </select>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </section>
                   </div>
                 )}
 
@@ -3121,8 +3418,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 strapPosture={strapPosture}
                 panelMeshes={panelMeshes}
                 collisionAudit={collisionAudit}
+                fitAudit={fitAudit}
                 strainFields={strainFields}
                 strainAudit={strainAudit}
+                hasCustomBodyOverrides={hasCustomBodyOverrides}
                 seamAudit={seamAudit}
                 meshQuality={meshQuality}
                 mesherConfig={mesherConfig}

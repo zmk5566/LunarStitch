@@ -285,23 +285,26 @@ export function PatternView2D({
 
   return (
     <div className="viewport-pane pattern-pane">
-      <div className="pane-toolbar">
-        <div className="pane-chip">
-          <strong>{techMode ? '2D Pattern (mm)' : '2D Pattern'}</strong>
-          {hoveredSurface ? (
-            techMode ? (
-              <span className="mono-val" style={{ color: '#38bdf8' }}>
-                {hoveredSurface.panelName} · ({hoveredSurface.localXMm.toFixed(0)},{' '}
-                {hoveredSurface.localYMm.toFixed(0)})mm · σ₁ {hoveredSurface.stretchMax.toFixed(2)}×
-              </span>
-            ) : (
-              <span style={{ color: '#38bdf8' }}>{displayPanelLabel(hoveredSurface.panelName)}</span>
-            )
-          ) : activeLabelPanel ? (
-            <span>{displayPanelLabel(activeLabelPanel)}</span>
-          ) : null}
+      {/* Solid docked top bar — never overlaps the 2D pattern sheet */}
+      <div className="viewport-bar top">
+        <div className="viewport-bar-group">
+          <div className="bar-chip">
+            <strong>{techMode ? '2D Pattern (mm)' : '2D Pattern'}</strong>
+            {hoveredSurface ? (
+              techMode ? (
+                <span className="mono-val" style={{ color: '#38bdf8' }}>
+                  {hoveredSurface.panelName} · ({hoveredSurface.localXMm.toFixed(0)},{' '}
+                  {hoveredSurface.localYMm.toFixed(0)})mm · σ₁ {hoveredSurface.stretchMax.toFixed(2)}×
+                </span>
+              ) : (
+                <span style={{ color: '#38bdf8' }}>{displayPanelLabel(hoveredSurface.panelName)}</span>
+              )
+            ) : activeLabelPanel ? (
+              <span>{displayPanelLabel(activeLabelPanel)}</span>
+            ) : null}
+          </div>
         </div>
-        <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="viewport-bar-group">
           {techMode ? (
             presentLayers.map((id) => {
               const hidden = hiddenLayers.has(id);

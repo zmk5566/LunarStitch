@@ -390,6 +390,57 @@ function sampleOffsetMannequinPoint(
 }
 
 /**
+ * Computes the physical half-circumference (meters) of the front (isBack=false)
+ * or back (isBack=true) half of a mannequin slice at the given radial offset.
+ */
+function halfSlicePerimeterM(
+  slice: MannequinColliderSlice,
+  isBack: boolean,
+  offsetM: number,
+): number {
+  const centerTheta = isBack ? Math.PI : 0;
+  const steps = 12;
+  let total = 0;
+  let prev = sampleOffsetMannequinPoint(slice, centerTheta - Math.PI / 2, offsetM);
+  for (let i = 1; i <= steps; i += 1) {
+    const theta = centerTheta - Math.PI / 2 + (i / steps) * Math.PI;
+    const cur = sampleOffsetMannequinPoint(slice, theta, offsetM);
+    total += Math.hypot(cur[0] - prev[0], cur[2] - prev[2]);
+    prev = cur;
+  }
+  return Math.max(0.08, total);
+}
+
+/**
+ * Estimates total horizontal dart cutout width (mm) intersecting horizontal row `pyMm`
+ * on a panel so un-stitched 2D dart width does not count as false excess ease.
+ */
+function panelDartWidthAtY(
+  ir: LunarIr,
+  panelName: string,
+  pyMm: number,
+): number {
+  const darts = Object.values(
+    (ir.extensions.apparel?.darts as
+      | Record<string, { panel: string; base: Point2D; apex: Point2D; widthMm: number }>
+      | undefined) ?? {},
+  );
+  let total = 0;
+  for (const d of darts) {
+    if (d.panel !== panelName) continue;
+    const y0 = d.base.y;
+    const y1 = d.apex.y;
+    const lo = Math.min(y0, y1);
+    const hi = Math.max(y0, y1);
+    if (pyMm < lo || pyMm > hi) continue;
+    const span = Math.max(1e-3, Math.abs(y1 - y0));
+    const tFromApex = Math.max(0, Math.min(1, Math.abs(pyMm - y1) / span));
+    total += d.widthMm * tFromApex;
+  }
+  return total;
+}
+
+/**
  * Generates collision-free, boundary-exact static 3D preview meshes for every
  * panel in the compiled IR.
  */
@@ -552,7 +603,7 @@ export function buildScenePanelMeshes(
         const halfWaistMm = (meta.waistWidth ?? panel.width * 0.62) / 2;
         const halfHipMm = (meta.hipWidth ?? Math.max(halfWaistMm * 2.48, panel.width * 0.82)) / 2;
         const hipV = Math.max(0.15, Math.min(0.85, 1 - 195 / Math.max(250, panel.height)));
-        const raw = buildMesh(44, 24, (_u, v, pxMm) => {
+        const raw = buildMesh(44, 24, (_u, v, pxMm, pyMm) => {
           const y = yBottom + v * heightM;
           const slice = sliceAtY(slices, Math.max(yHip - 0.14, y));
           // Smooth monotone skirt half-width across hem -> hip -> waist (immune to curved hem/waist smile dips!)
@@ -560,12 +611,23 @@ export function buildScenePanelMeshes(
             v <= hipV
               ? panelHalfW + (halfHipMm - panelHalfW) * smoothstep(v / hipV)
               : halfHipMm + (halfWaistMm - halfHipMm) * smoothstep((v - hipV) / (1 - hipV));
+          const dartIntakeMm = panelDartWidthAtY(ir, panel.name, pyMm);
+          const panelArcM = Math.max(0.05, (smoothHalfW * 2 - dartIntakeMm) * 0.001);
+          const bodyHalfCircM = halfSlicePerimeterM(slice, isBack, offsetM);
+          const coverage = panelArcM / bodyHalfCircM;
+          const effectiveHalfRad =
+            coverage < 0.97 ? maxSideRad * Math.max(0.35, coverage) : maxSideRad;
+          const extraEaseRadialM =
+            coverage > 1.03
+              ? Math.min(0.085, ((panelArcM - bodyHalfCircM * 1.03) / Math.PI) * 0.72)
+              : 0;
+
           const normX = Math.max(-1, Math.min(1, (pxMm - panelCenterX) / Math.max(1e-3, smoothHalfW)));
           const flareRatio = Math.max(0, (smoothHalfW - halfWaistMm) * 0.001);
-          const skirtFlare = Math.max(0, (1 - v) * 0.045 + flareRatio * 0.35);
-          // Turning the back panel 180° around Y: centerTheta + normX * maxSideRad maps
+          const skirtFlare = Math.max(0, (1 - v) * 0.045 + flareRatio * 0.35 + extraEaseRadialM);
+          // Turning the back panel 180° around Y: centerTheta + normX * effectiveHalfRad maps
           // back.left (normX = -1) -> +X (meeting front.right!) and back.right -> -X (meeting front.left!)
-          const theta = centerTheta + normX * maxSideRad;
+          const theta = centerTheta + normX * effectiveHalfRad;
           const [wx, _sy, wz] = sampleOffsetMannequinPoint(slice, theta, offsetM + skirtFlare);
           return [wx, y, wz];
         });
@@ -585,9 +647,9 @@ export function buildScenePanelMeshes(
       const placketOverlapMm =
         typeof meta.placketOverlapMm === 'number' ? meta.placketOverlapMm : 0;
       const bodiceTopY = yNeckBase + 0.008;
-      const torsoSpanY = Math.max(0.25, bodiceTopY - yWaist);
-      // Respect authored bodice length (longer inner shirts extend below waist; cropped outer vests end higher)
-      const effectiveSpanY = torsoSpanY * (heightM / Math.max(0.35, torsoSpanY + 0.025));
+      // Preserve true physical 2D garment vertical length across mannequin sizes!
+      // (~28mm goes into arching over the neck/shoulder dome, independent of mannequin torso length)
+      const effectiveSpanY = Math.max(0.18, heightM - 0.028);
       const armholeDepthMm =
         (typeof meta.armholeDepth === 'number' ? meta.armholeDepth : undefined) ??
         panel.height * 0.46;
@@ -624,8 +686,15 @@ export function buildScenePanelMeshes(
             : panelHalfW;
 
       const shoulderSlice = sliceAtY(slices, yShoulder);
-      const shoulderHalfM = shoulderSlice.rx;
-      const collarRadiusX = neckHalfWidth + offsetM * 1.1;
+      const bodyShoulderHalfM = shoulderSlice.rx;
+      // Preserve honest garment shoulder half-width rather than rubber-banding to arbitrary mannequin size
+      // (clamped softly so very small collars still clear the neck cylinder cleanly)
+      const panelShoulderHalfM = halfShoulderMm * 0.001;
+      const collarRadiusX = Math.max(neckHalfWidth + offsetM * 0.85, halfNeckMm * 0.001);
+      const effectiveShoulderHalfM = Math.max(
+        collarRadiusX + 0.04,
+        Math.min(bodyShoulderHalfM + 0.055, panelShoulderHalfM + offsetM * 0.45),
+      );
 
       const raw = buildMesh(56, 28, (_u, v, pxMm, pyMm, rowSpan) => {
         const rowHalfW =
@@ -642,15 +711,34 @@ export function buildScenePanelMeshes(
         const worldSignX = isBack ? -signX : signX;
         const yRaw = bodiceTopY - (1 - v) * effectiveSpanY;
 
-        // Base cylindrical wrap from waist through bust/underarm (placket overlap smoothly crosses CF theta=0!)
-        const normX =
-          v <= armholeV
-            ? Math.max(-1, Math.min(1, dxMm / rowHalfW))
-            : Math.max(-1, Math.min(1, dxMm / fullHalfWMm));
-        const theta = centerTheta + normX * sideHalfRad;
-        const baseSliceY = Math.max(yWaist - 0.01, Math.min(yShoulder, yRaw));
+        // Honest physical-arc cylindrical wrap:
+        // - If the garment pattern is narrower than the mannequin half-circumference (e.g. M garment on XL body),
+        //   wrap only to its real physical arc (`effectiveHalfRad < PI/2`), showing an honest gap at the side seams!
+        // - If the garment pattern is wider than the mannequin (e.g. M garment on XS body, or roomy ease),
+        //   bloom the excess circumference radially outward so it hangs visibly loose instead of shrinking like spandex!
+        const baseSliceY = Math.max(yWaist - 0.08, Math.min(yShoulder, yRaw));
         const baseSlice = sliceAtY(slices, baseSliceY);
-        let [wx, _sy, wz] = sampleOffsetMannequinPoint(baseSlice, theta, offsetM);
+        const bodyHalfCircM = halfSlicePerimeterM(baseSlice, isBack, offsetM);
+        const dartIntakeMm = panelDartWidthAtY(ir, panel.name, pyMm);
+        const activeRowHalfW = v <= armholeV ? rowHalfW : fullHalfWMm;
+        const netPanelArcM = splitSide
+          ? Math.max(0.04, (activeRowHalfW - dartIntakeMm) * 0.001)
+          : Math.max(0.08, (activeRowHalfW * 2 - dartIntakeMm) * 0.001);
+        const targetBodyArcM = splitSide ? bodyHalfCircM * 0.5 : bodyHalfCircM;
+        const coverage = netPanelArcM / Math.max(0.05, targetBodyArcM);
+        // Allow up to ~3% natural pre-wrap snap tolerance on matching size so exact-fit side seams still meet cleanly
+        const effectiveHalfRad =
+          coverage < 0.97 ? sideHalfRad * Math.max(0.35, coverage) : sideHalfRad;
+        // Extra radial stand-off for roomy / oversized garments (tapers to 0 near shoulder ridge)
+        const shoulderPinFade = 1 - smoothstep((v - armholeV) / Math.max(0.15, 1 - armholeV));
+        const excessArcM = Math.max(0, netPanelArcM - targetBodyArcM * 1.03);
+        const radialEaseM =
+          Math.min(0.055, (excessArcM / (splitSide ? Math.PI * 0.5 : Math.PI)) * 0.78) *
+          shoulderPinFade;
+
+        const normX = Math.max(-1, Math.min(1, dxMm / activeRowHalfW));
+        const theta = centerTheta + normX * effectiveHalfRad;
+        let [wx, _sy, wz] = sampleOffsetMannequinPoint(baseSlice, theta, offsetM + radialEaseM);
         let wy = yRaw;
 
         if (v > armholeV) {
@@ -662,12 +750,11 @@ export function buildScenePanelMeshes(
           const yShoulderLineMm = yTopMm - shoulderT * shoulderDropMm;
           const distBelowShoulderMm = Math.max(0, yShoulderLineMm - pyMm);
 
-          // Near-isometric piecewise-linear coronal x mapping (slope ~1.0x across both neck & shoulder,
-          // no zero-derivative pinch at absDxMm === halfNeckMm!)
+          // Near-isometric piecewise-linear coronal x mapping preserving garment shoulder width
           const targetAbsX =
             absDxMm <= halfNeckMm
               ? (absDxMm / Math.max(1, halfNeckMm)) * collarRadiusX
-              : collarRadiusX + shoulderT * (shoulderHalfM + offsetM * 0.6 - collarRadiusX);
+              : collarRadiusX + shoulderT * (effectiveShoulderHalfM - collarRadiusX);
           const coronalX = worldSignX * targetAbsX;
           const coronalBlend = smoothstep((v - (armholeV + 0.06)) / (1 - (armholeV + 0.06)));
           wx = wx * (1 - coronalBlend) + coronalX * coronalBlend;

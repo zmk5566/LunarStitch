@@ -208,12 +208,13 @@ export class MannequinService extends Service {
   private strapPostureOverride: StrapPosture | null = null;
   private supportFormModeOverride: SupportFormMode | null = null;
   private presetOverride: string | null = null;
+  private measurementOverrides: Partial<MannequinMeasurementsMm> = {};
   private customStlForm: CompiledSupportForm | null = null;
   private externalArrangement: ExternalArrangementSpec | null = null;
   private stateVersion = 0;
 
   private cachedOverriddenIr: unknown = null;
-  private cachedOverriddenPreset: string | null = null;
+  private cachedOverriddenKey = '';
   private cachedOverriddenBodies: Record<string, CompiledMannequin> | null = null;
 
   private cachedAuditIr: unknown = null;
@@ -710,15 +711,53 @@ export class MannequinService extends Service {
     const normalized = preset && MANNEQUIN_PRESETS[preset] ? preset : null;
     const defaultPreset = this.getDefaultPreset();
     const effective = normalized && normalized === defaultPreset ? null : normalized;
-    if (this.presetOverride === effective) return;
+    const hadMeasOverrides = Object.keys(this.measurementOverrides).length > 0;
+    if (this.presetOverride === effective && !hadMeasOverrides) return;
     this.presetOverride = effective;
+    this.measurementOverrides = {};
     this.cachedOverriddenBodies = null;
+    this.cachedOverriddenKey = '';
     this.stateVersion += 1;
     this.invalidateCaches();
   }
 
   resetPresetOverride(): void {
     this.setPresetOverride(null);
+  }
+
+  getMeasurementOverrides(): Partial<MannequinMeasurementsMm> {
+    return { ...this.measurementOverrides };
+  }
+
+  setMeasurementOverrides(patch: Partial<MannequinMeasurementsMm>): void {
+    const next: Partial<MannequinMeasurementsMm> = { ...this.measurementOverrides };
+    for (const [k, v] of Object.entries(patch) as Array<[keyof MannequinMeasurementsMm, number | undefined]>) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        next[k] = v;
+      } else {
+        delete next[k];
+      }
+    }
+    this.measurementOverrides = next;
+    this.cachedOverriddenBodies = null;
+    this.cachedOverriddenKey = '';
+    this.stateVersion += 1;
+    this.invalidateCaches();
+  }
+
+  resetMeasurementOverrides(): void {
+    if (Object.keys(this.measurementOverrides).length === 0) return;
+    this.measurementOverrides = {};
+    this.cachedOverriddenBodies = null;
+    this.cachedOverriddenKey = '';
+    this.stateVersion += 1;
+    this.invalidateCaches();
+  }
+
+  hasCustomBodyOverrides(): boolean {
+    return (
+      this.presetOverride !== null || Object.keys(this.measurementOverrides).length > 0
+    );
   }
 
   listPresets() {
@@ -734,28 +773,31 @@ export class MannequinService extends Service {
     if (!ir) return {};
     const compiled =
       (ir.extensions.mannequin?.bodies as Record<string, CompiledMannequin> | undefined) ?? {};
-    if (!this.presetOverride || Object.keys(compiled).length === 0) {
+    const hasMeasOverrides = Object.keys(this.measurementOverrides).length > 0;
+    if ((!this.presetOverride && !hasMeasOverrides) || Object.keys(compiled).length === 0) {
       return compiled;
     }
+    const cacheKey = `${this.presetOverride ?? '__default__'}|${JSON.stringify(this.measurementOverrides)}`;
     if (
       this.cachedOverriddenIr === ir &&
-      this.cachedOverriddenPreset === this.presetOverride &&
+      this.cachedOverriddenKey === cacheKey &&
       this.cachedOverriddenBodies
     ) {
       return this.cachedOverriddenBodies;
     }
     const overridden: Record<string, CompiledMannequin> = {};
     for (const [bodyName, base] of Object.entries(compiled)) {
+      const targetPreset = this.presetOverride ?? base.preset;
       overridden[bodyName] = generateParametricMannequin({
         name: base.name,
-        preset: this.presetOverride,
-        overrides: {},
+        preset: targetPreset,
+        overrides: this.measurementOverrides,
         externalAsset: base.externalAsset,
         arms: Boolean(base.colliderProxy.arms && base.colliderProxy.arms.length > 0),
       });
     }
     this.cachedOverriddenIr = ir;
-    this.cachedOverriddenPreset = this.presetOverride;
+    this.cachedOverriddenKey = cacheKey;
     this.cachedOverriddenBodies = overridden;
     return overridden;
   }

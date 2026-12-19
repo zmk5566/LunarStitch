@@ -18,6 +18,7 @@ import {
   type MannequinMeshData,
   type PanelStrainField,
   type SceneCollisionAudit,
+  type SceneFitAudit,
   type SceneStrainAudit,
   type StrapPosture,
   type SupportFormMode,
@@ -96,8 +97,10 @@ interface Viewport3DProps {
   strapPosture: StrapPosture;
   panelMeshes: PanelMesh3D[];
   collisionAudit: SceneCollisionAudit | null;
+  fitAudit?: SceneFitAudit | null;
   strainFields: Record<string, PanelStrainField>;
   strainAudit: SceneStrainAudit | null;
+  hasCustomBodyOverrides?: boolean;
   seamAudit: SceneSeamAudit | null;
   meshQuality: SceneMeshQualityAudit | null;
   mesherConfig: MesherConfig | null;
@@ -299,8 +302,10 @@ export function Viewport3D({
   strapPosture,
   panelMeshes,
   collisionAudit,
+  fitAudit = null,
   strainFields,
   strainAudit,
+  hasCustomBodyOverrides = false,
   seamAudit,
   meshQuality,
   mesherConfig,
@@ -1808,10 +1813,11 @@ export function Viewport3D({
       : null;
 
   return (
-    <div className="viewport-pane">
-      <div className="pane-toolbar">
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-          <div className="pane-chip">
+    <div className="viewport-pane viewport-3d-pane">
+      {/* Solid docked top bar — never floats over the 3D canvas */}
+      <div className="viewport-bar top">
+        <div className="viewport-bar-group">
+          <div className="bar-chip">
             <strong>3D</strong>
             {mannequin ? (() => {
               const curGender: 'female' | 'male' = mannequin.preset.startsWith('male-')
@@ -1822,6 +1828,7 @@ export function Viewport3D({
                 id.startsWith(`${curGender}-`),
               );
               const isOverridden =
+                hasCustomBodyOverrides ||
                 (defaultMannequinPreset !== null && mannequin.preset !== defaultMannequinPreset) ||
                 armDisplayMode !== mannequin.defaultArmMode;
               return (
@@ -1932,7 +1939,7 @@ export function Viewport3D({
           )}
         </div>
 
-        <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="viewport-bar-group">
           {displayMode === 'material' && (
             <button
               className={showStitches ? 'primary' : ''}
@@ -2033,7 +2040,7 @@ export function Viewport3D({
           )}
           {techMode && seamAudit && seamAudit.totalSeams > 0 && arrangementMode !== 'flat-sheet' && (
             <span
-              className="pane-chip"
+              className="bar-chip"
               title={`Stage A pre-stitch residual across ${seamAudit.totalSeams} seams (max ${seamAudit.globalMaxGapMm.toFixed(1)}mm)`}
             >
               Seams: {seamAudit.globalMeanGapMm.toFixed(1)}mm
@@ -2041,7 +2048,7 @@ export function Viewport3D({
           )}
           {techMode && collisionAudit && (
             <span
-              className={`pane-chip ${collisionAudit.collisionFree ? 'status-pill ok' : 'status-pill err'}`}
+              className={`bar-chip ${collisionAudit.collisionFree ? 'status-pill ok' : 'status-pill err'}`}
               title={`Penetrating vertices: ${collisionAudit.totalPenetratingVertices}, intersecting triangles: ${collisionAudit.totalIntersectingTriangles}`}
             >
               {collisionAudit.collisionFree
@@ -2078,75 +2085,195 @@ export function Viewport3D({
         </div>
       </div>
 
-      {hoveredSurface && hoveredAppearance && (
-        <div className="hover-surface-hud" role="status" aria-live="polite">
-          <span
-            className="swatch-dot"
-            style={{ background: linearRgbToHex(hoveredAppearance.baseColorFactor) }}
-          />
-          <strong>
-            {techMode
-              ? hoveredSurface.panelName
-              : hoveredSurface.panelName
-                  .split('_')
-                  .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-                  .join(' ')}
-          </strong>
-          <span className="hud-sep">·</span>
-          <span className="hud-mat">
-            {techMode
-              ? hoveredAppearance.material
-              : hoveredAppearance.material
-                  .split('_')
-                  .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-                  .join(' ')}
-          </span>
-          {(techMode || displayMode === 'strain') && (
-            <>
-              {techMode && (
-                <>
-                  <span className="hud-sep">·</span>
-                  <span className="hud-coord">
-                    2D ({hoveredSurface.localXMm.toFixed(0)}, {hoveredSurface.localYMm.toFixed(0)}) mm
-                  </span>
-                </>
-              )}
-              <span className="hud-sep">·</span>
-              <span className="hud-strain">
-                <span
-                  className="swatch-dot"
-                  style={{
-                    width: 8,
-                    height: 8,
-                    background: strainColorHex(hoveredSurface.stretchMax, hoveredSurface.stretchMin),
-                  }}
-                />
-                {techMode
-                  ? `σ₁ ${hoveredSurface.stretchMax.toFixed(2)}×`
-                  : hoveredSurface.stretchMax > 1.25
-                    ? 'Tight'
-                    : hoveredSurface.stretchMax > 1.08
-                      ? 'Snug'
-                      : 'Balanced'}
-              </span>
-            </>
-          )}
-        </div>
-      )}
+      {/* Pure unobstructed WebGL canvas area */}
+      <div className="viewport-canvas-wrap">
+        {hoveredSurface && hoveredAppearance && (
+          <div className="hover-surface-hud" role="status" aria-live="polite">
+            <span
+              className="swatch-dot"
+              style={{ background: linearRgbToHex(hoveredAppearance.baseColorFactor) }}
+            />
+            <strong>
+              {techMode
+                ? hoveredSurface.panelName
+                : hoveredSurface.panelName
+                    .split('_')
+                    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+                    .join(' ')}
+            </strong>
+            <span className="hud-sep">·</span>
+            <span className="hud-mat">
+              {techMode
+                ? hoveredAppearance.material
+                : hoveredAppearance.material
+                    .split('_')
+                    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+                    .join(' ')}
+            </span>
+            {(techMode || displayMode === 'strain') && (
+              <>
+                {techMode && (
+                  <>
+                    <span className="hud-sep">·</span>
+                    <span className="hud-coord">
+                      2D ({hoveredSurface.localXMm.toFixed(0)}, {hoveredSurface.localYMm.toFixed(0)}) mm
+                    </span>
+                  </>
+                )}
+                <span className="hud-sep">·</span>
+                <span className="hud-strain">
+                  <span
+                    className="swatch-dot"
+                    style={{
+                      width: 8,
+                      height: 8,
+                      background: strainColorHex(hoveredSurface.stretchMax, hoveredSurface.stretchMin),
+                    }}
+                  />
+                  {techMode
+                    ? `σ₁ ${hoveredSurface.stretchMax.toFixed(2)}×`
+                    : hoveredSurface.stretchMax > 1.25
+                      ? 'Tight'
+                      : hoveredSurface.stretchMax > 1.08
+                        ? 'Snug'
+                        : 'Balanced'}
+                </span>
+              </>
+            )}
+          </div>
+        )}
 
-      {techMode && displayMode === 'material' && (
-        <div className="viewport-bottom-left">
-          <span className="pane-chip" title="Active 3D material surface status">
-            {pbrSurfaceSummary}
-          </span>
+        {proSolving && proProgress && (
+          <div
+            className="pro-solving-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Settling Drape"
+          >
+            <div className="pro-solving-card">
+              <div className="pro-solving-head">
+                <span className="pro-solving-title">
+                  <span className="pro-spinner" aria-hidden="true" />
+                  <span>{techMode ? 'Solving Pro Equilibrium' : 'Settling Natural Drape'}</span>
+                </span>
+                <span className="pro-solving-pct">{proProgress.percent}%</span>
+              </div>
+
+              <div
+                className="pro-progress-track"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={proProgress.percent}
+              >
+                <div
+                  className="pro-progress-fill"
+                  style={{ width: `${proProgress.percent}%` }}
+                />
+              </div>
+
+              <div className="pro-solving-meta">
+                <span>
+                  {techMode
+                    ? proProgress.phase
+                    : proProgress.percent < 45
+                      ? 'Closing seams & darts…'
+                      : 'Relaxing folds naturally…'}
+                </span>
+                {techMode && (
+                  <span className="mono-val">
+                    Frame {proProgress.frame} / {proProgress.maxFrames}
+                  </span>
+                )}
+              </div>
+
+              {techMode && (
+                <div className="pro-solving-stats">
+                  <span>maxV {(proProgress.maxVelocityMs * 1000).toFixed(0)} mm/s</span>
+                  <span>Seams {proProgress.seamMeanMm.toFixed(1)} mm</span>
+                  <span>KE {proProgress.kineticEnergyJ} J</span>
+                </div>
+              )}
+
+              <div className="pro-solving-actions">
+                <span className="pro-solving-hint">
+                  {techMode ? 'Interaction locked until equilibrium settles' : 'Settling…'}
+                </span>
+                <button className="danger" onClick={onCancelProSolve}>
+                  ⏹ Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+      </div>
+
+      {/* Dedicated solid sub-bar for Fit Tension Map OR Mesh inspector — NEVER overlaps bottom toolbar */}
+      {displayMode === 'strain' && strainAudit && (
+        <div className="viewport-subbar" role="region" aria-label="Fit tension legend">
+          <div className="subbar-strain-wrap">
+            <strong className="subbar-title">
+              {techMode ? 'Strain (σ₁/σ₂)' : 'Fit Tension'}
+            </strong>
+            <div className="subbar-strain-scale">
+              <div className="strain-bar" />
+              <div className="strain-ticks">
+                {techMode ? (
+                  <>
+                    <span>0.75×</span>
+                    <span>1.00× iso</span>
+                    <span>1.30×</span>
+                    <span>1.70×</span>
+                    <span>2.30×+</span>
+                  </>
+                ) : (
+                  <>
+                    <span>Loose</span>
+                    <span>Balanced</span>
+                    <span>Snug</span>
+                    <span>Tight</span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="subbar-metrics">
+            {fitAudit && fitAudit.measurements.length > 0 && (
+              <div className="subbar-ease-list">
+                {fitAudit.measurements.map((m) => (
+                  <span
+                    key={m.zone}
+                    className={`status-pill ${m.status === 'negative-ease-tight' ? 'err' : 'ok'}`}
+                    title={`${m.zone}: garment ${m.garmentNetMm.toFixed(0)}mm vs body ${m.mannequinMm.toFixed(0)}mm`}
+                  >
+                    {m.zone.charAt(0).toUpperCase() + m.zone.slice(1)}{' '}
+                    {m.easeMm >= 0 ? '+' : ''}
+                    {(m.easeMm / 10).toFixed(1)} cm
+                  </span>
+                ))}
+              </div>
+            )}
+            {techMode && (
+              <span className="mono-val" style={{ color: 'var(--muted)' }}>
+                max {strainAudit.globalMaxStretch.toFixed(2)}× · mean{' '}
+                {strainAudit.globalMeanStretch.toFixed(2)}× · &gt;15%:{' '}
+                {Math.round(strainAudit.globalFractionOver15Pct * 100)}%
+              </span>
+            )}
+          </div>
         </div>
       )}
 
       {techMode && displayMode === 'mesh' && (
-        <div className="mesher-hud">
-          <div className="mesher-hud-head">
-            <strong>{meshQuality ? 'CDT 2D Mesher' : 'Scanline Fallback'}</strong>
-            <span className="mono-val">
+        <div className="viewport-subbar" role="region" aria-label="CDT 2D Mesher controls">
+          <div className="viewport-bar-group">
+            <strong className="subbar-title">
+              {meshQuality ? 'CDT 2D Mesher' : 'Scanline Fallback'}
+            </strong>
+            <span className="mono-val" style={{ color: 'var(--muted)' }}>
               {meshQuality
                 ? `${meshQuality.totalTriangles} tris · min ${meshQuality.globalMinAngleDeg.toFixed(1)}° · ${meshQuality.totalDartSlits} darts`
                 : `${panelMeshes.reduce((s, m) => s + m.indices.length / 3, 0)} tris · plugin-mesher off`}
@@ -2155,7 +2282,10 @@ export function Viewport3D({
           {mesherConfig && (
             <div className="mesher-hud-controls">
               <label>
-                Spacing <span className="mono-val">{meshQuality?.targetSpacingMm ?? mesherConfig.targetSpacingMm}mm</span>
+                Spacing{' '}
+                <span className="mono-val">
+                  {meshQuality?.targetSpacingMm ?? mesherConfig.targetSpacingMm}mm
+                </span>
               </label>
               <input
                 type="range"
@@ -2180,13 +2310,21 @@ export function Viewport3D({
         </div>
       )}
 
-      <div className="viewport-bottom-right">
-        <div className="segmented-control" role="group" aria-label="Camera views">
-          <button onClick={() => applyCameraPreset('3/4')}>3/4</button>
-          <button onClick={() => applyCameraPreset('front')}>Front</button>
-          <button onClick={() => applyCameraPreset('side')}>Side</button>
-          <button onClick={() => applyCameraPreset('back')}>Back</button>
-          {techMode && <button onClick={() => applyCameraPreset('top')}>Top</button>}
+      {/* Solid docked bottom bar — camera presets on left, drape transport on right */}
+      <div className="viewport-bar bottom">
+        <div className="viewport-bar-group">
+          <div className="segmented-control" role="group" aria-label="Camera views">
+            <button onClick={() => applyCameraPreset('3/4')}>3/4</button>
+            <button onClick={() => applyCameraPreset('front')}>Front</button>
+            <button onClick={() => applyCameraPreset('side')}>Side</button>
+            <button onClick={() => applyCameraPreset('back')}>Back</button>
+            {techMode && <button onClick={() => applyCameraPreset('top')}>Top</button>}
+          </div>
+          {techMode && displayMode === 'material' && (
+            <span className="bar-chip bar-chip-muted" title="Active 3D material surface status">
+              {pbrSurfaceSummary}
+            </span>
+          )}
         </div>
 
         <div className="physics-transport" role="group" aria-label="Drape simulation controls">
@@ -2255,7 +2393,7 @@ export function Viewport3D({
           )}
           {techMode && (
             <span
-              className={`pane-chip ${physicsActive ? 'status-pill ok' : 'todo-badge'}`}
+              className={`bar-chip ${physicsActive ? 'status-pill ok' : 'todo-badge'}`}
               title={
                 physicsSnapshot
                   ? `${physicsSnapshot.mode === 'pro' ? 'Pro' : 'Interactive'} AVBD · Tick ${physicsSnapshot.tick} · maxV ${physicsSnapshot.maxVelocityMs.toFixed(3)}m/s · KE ${physicsSnapshot.kineticEnergyJ}J · Dart gap ${physicsSnapshot.dartGapSummary.meanGapMm.toFixed(2)}mm`
@@ -2275,106 +2413,6 @@ export function Viewport3D({
           )}
         </div>
       </div>
-
-      {displayMode === 'strain' && strainAudit && (
-        <div className="strain-legend">
-          <div className="strain-legend-head">
-            <strong>{techMode ? 'Strain (σ₁/σ₂)' : 'Fit Tension Map'}</strong>
-            <span>
-              {techMode
-                ? `max ${strainAudit.globalMaxStretch.toFixed(2)}× · mean ${strainAudit.globalMeanStretch.toFixed(2)}× · >15%: ${Math.round(strainAudit.globalFractionOver15Pct * 100)}%`
-                : strainAudit.globalMaxStretch > 1.35
-                  ? 'Tight spots highlighted in warm red'
-                  : 'Even, relaxed drape across panels'}
-            </span>
-          </div>
-          <div className="strain-bar" />
-          <div className="strain-ticks">
-            {techMode ? (
-              <>
-                <span>0.75×</span>
-                <span>1.00× iso</span>
-                <span>1.30×</span>
-                <span>1.70×</span>
-                <span>2.30×+</span>
-              </>
-            ) : (
-              <>
-                <span>Loose</span>
-                <span>Balanced</span>
-                <span>Snug</span>
-                <span>Tight</span>
-              </>
-            )}
-          </div>
-        </div>
-      )}
-
-      {proSolving && proProgress && (
-        <div
-          className="pro-solving-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Settling Drape"
-        >
-          <div className="pro-solving-card">
-            <div className="pro-solving-head">
-              <span className="pro-solving-title">
-                <span className="pro-spinner" aria-hidden="true" />
-                <span>{techMode ? 'Solving Pro Equilibrium' : 'Settling Natural Drape'}</span>
-              </span>
-              <span className="pro-solving-pct">{proProgress.percent}%</span>
-            </div>
-
-            <div
-              className="pro-progress-track"
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={proProgress.percent}
-            >
-              <div
-                className="pro-progress-fill"
-                style={{ width: `${proProgress.percent}%` }}
-              />
-            </div>
-
-            <div className="pro-solving-meta">
-              <span>
-                {techMode
-                  ? proProgress.phase
-                  : proProgress.percent < 45
-                    ? 'Closing seams & darts…'
-                    : 'Relaxing folds naturally…'}
-              </span>
-              {techMode && (
-                <span className="mono-val">
-                  Frame {proProgress.frame} / {proProgress.maxFrames}
-                </span>
-              )}
-            </div>
-
-            {techMode && (
-              <div className="pro-solving-stats">
-                <span>maxV {(proProgress.maxVelocityMs * 1000).toFixed(0)} mm/s</span>
-                <span>Seams {proProgress.seamMeanMm.toFixed(1)} mm</span>
-                <span>KE {proProgress.kineticEnergyJ} J</span>
-              </div>
-            )}
-
-            <div className="pro-solving-actions">
-              <span className="pro-solving-hint">
-                {techMode ? 'Interaction locked until equilibrium settles' : 'Settling…'}
-              </span>
-              <button className="danger" onClick={onCancelProSolve}>
-                ⏹ Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
     </div>
   );
 }

@@ -16,7 +16,7 @@ export interface WorkspaceLayoutState {
 }
 
 export const LAYOUT_LIMITS = {
-  leftMin: 220,
+  leftMin: 248,
   leftMax: 440,
   rightMin: 280,
   rightMax: 540,
@@ -28,7 +28,7 @@ export const LAYOUT_LIMITS = {
 
 export const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayoutState = {
   leftOpen: true,
-  leftWidth: 276,
+  leftWidth: 292,
   rightOpen: true,
   rightWidth: 348,
   inspectorWidth: 360,
