@@ -1,6 +1,6 @@
 import type React from 'react';
 
-export type CenterViewMode = 'split' | '3d' | '2d';
+export type CenterViewMode = 'split' | '3d' | '2d' | 'draft';
 export type SplitDirection = 'vertical' | 'horizontal';
 
 export interface WorkspaceLayoutState {
@@ -52,7 +52,10 @@ export function loadWorkspaceLayout(): WorkspaceLayoutState {
     if (!raw) return { ...DEFAULT_WORKSPACE_LAYOUT };
     const parsed = JSON.parse(raw) as Partial<WorkspaceLayoutState>;
     const centerView: CenterViewMode =
-      parsed.centerView === '3d' || parsed.centerView === '2d' || parsed.centerView === 'split'
+      parsed.centerView === '3d' ||
+      parsed.centerView === '2d' ||
+      parsed.centerView === 'split' ||
+      parsed.centerView === 'draft'
         ? parsed.centerView
         : DEFAULT_WORKSPACE_LAYOUT.centerView;
     const splitDirection: SplitDirection =

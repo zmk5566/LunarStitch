@@ -1,0 +1,164 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { polylineMetrics } from '@lunarstitch/core';
+import { createLunarRuntime, patchLunarParam } from '@lunarstitch/plugin-dsh';
+import {
+  setAnchorNodePosition,
+  setDartGeometryEdit,
+  setSegmentHandlePosition,
+} from '@lunarstitch/plugin-pattern-editor';
+
+test('plugin-pattern-editor extracts points/Bézier curves/darts, applies symmetric overrides, tracks Walk Seam, and hot-unloads cleanly', async () => {
+  const bodiceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'examples/apparel/tailored-bodice-block.lunar'),
+    'utf8',
+  );
+  const runtime = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': bodiceSrc },
+    autoCompile: false,
+  });
+  await runtime.ready;
+  const baseRes = await runtime.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(baseRes.ok, true);
+  assert.ok(runtime.patternEditor, 'PatternEditorService should be active');
+
+  // Verify VFS /draft mount exposes all 3 virtual documents
+  assert.equal(await runtime.vfs.exists('/draft/editable-contours.json'), true);
+  assert.equal(await runtime.vfs.exists('/draft/overrides.json'), true);
+  assert.equal(await runtime.vfs.exists('/draft/seam-walk.json'), true);
+
+  const baseContour = runtime.patternEditor.getBaseContour('front_bodice')!;
+  assert.equal(baseContour.symmetric, true);
+  assert.equal(baseContour.nodes.length, 8);
+  assert.equal(baseContour.segments.length, 8);
+  assert.equal(baseContour.darts.length, 2);
+
+  const origNeckLen = polylineMetrics(baseRes.ir!.panels.front_bodice.namedEdges!.neckline).length;
+  const origSideLen = polylineMetrics(baseRes.ir!.panels.front_bodice.namedEdges!.side_right).length;
+  const baseSeamWalk = runtime.patternEditor.getSeamWalkAudit()!;
+  assert.ok(baseSeamWalk.totalSeams >= 4);
+  assert.equal(baseSeamWalk.mismatchCount, 0);
+
+  // 1. Deepen neckline via Cubic Bézier C1 handle with Mirror L/R ON -> both handles mirror symmetrically
+  const neckSeg = baseContour.segments.find((s) => s.id === 'neckline')!;
+  let ov = setSegmentHandlePosition(
+    baseContour,
+    runtime.patternEditor.getOverrides(),
+    'neckline',
+    'c1',
+    neckSeg.c1.x,
+    neckSeg.c1.y - 45,
+    true,
+  );
+  assert.equal(ov.panels.front_bodice.segments.neckline.dc1y, -45);
+  assert.equal(ov.panels.front_bodice.segments.neckline.dc2y, -45);
+
+  // 2. Raise Underarm Right node (n2) by +25mm symmetrically -> lengthens both side seams & flags Walk Seam delta!
+  const underarmR = baseContour.nodes.find((n) => n.id === 'n2')!;
+  ov = setAnchorNodePosition(baseContour, ov, 'n2', underarmR.x + 12, underarmR.y + 25, true);
+  assert.equal(ov.panels.front_bodice.nodes.n2.dx, 12);
+  assert.equal(ov.panels.front_bodice.nodes.n7.dx, -12); // mirrored Underarm Left!
+
+  // 3. Edit dart apex & width on front_waist_left -> mirrors front_waist_right automatically
+  const leftDart = baseContour.darts.find((d) => d.name === 'front_waist_left')!;
+  ov = setDartGeometryEdit(
+    baseContour,
+    ov,
+    'front_waist_left',
+    { targetApexY: leftDart.apexY + 20, targetWidthMm: leftDart.widthMm + 8 },
+    true,
+  );
+
+  runtime.patternEditor.setOverrides(ov);
+  const editedRes = await runtime.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(editedRes.ok, true);
+
+  const newNeckLen = polylineMetrics(editedRes.ir!.panels.front_bodice.namedEdges!.neckline).length;
+  const newSideLen = polylineMetrics(editedRes.ir!.panels.front_bodice.namedEdges!.side_right).length;
+  assert.ok(newNeckLen > origNeckLen + 15, `Neckline should lengthen after deep Bézier pull (${origNeckLen} -> ${newNeckLen})`);
+  assert.ok(newSideLen > origSideLen + 15, `Side seam should lengthen after moving underarm up (${origSideLen} -> ${newSideLen})`);
+
+  // Walk Seam audit immediately detects the side-seam delta against back_bodice!
+  const editedWalk = runtime.patternEditor.getSeamWalkAudit()!;
+  assert.ok(editedWalk.maxAbsDeltaMm > 15, `Expected Walk Seam delta > 15mm, got ${editedWalk.maxAbsDeltaMm}`);
+
+  // 3D CDT mesh + 3D mannequin wrap compile cleanly on the hand-drafted curves & darts
+  const meshes = runtime.mesher!.getActiveMeshes();
+  assert.ok(meshes.front_bodice.indices.length > 30);
+  const panelMeshes3D = runtime.mannequin!.getPanelMeshes();
+  assert.ok(panelMeshes3D.some((p) => p.panelName === 'front_bodice'));
+
+  // 4. Non-destructive composition: parametric bust_ease edit preserves the hand-sculpted neckline delta!
+  const widerSrc = patchLunarParam(bodiceSrc, 'bust_ease', '88mm');
+  await runtime.vfs.writeText('/src/project.lunar', widerSrc);
+  const composedRes = await runtime.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(composedRes.ok, true);
+  assert.ok(
+    composedRes.ir!.panels.front_bodice.width > editedRes.ir!.panels.front_bodice.width + 10,
+    'Parametric bust_ease should compose cleanly with non-destructive draft overrides',
+  );
+  assert.equal(runtime.patternEditor.hasOverrides('front_bodice'), true);
+
+  // 5. Cordis hot-unload cleanly removes /draft VFS mount and restores pure parametric compilation
+  await runtime.togglePlugin('patternEditor', false);
+  assert.equal(runtime.patternEditor, undefined);
+  assert.equal(await runtime.vfs.exists('/draft/overrides.json'), false);
+
+  await runtime.vfs.writeText('/src/project.lunar', bodiceSrc);
+  const unloadedRes = await runtime.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(unloadedRes.ok, true);
+  const restoredNeckLen = polylineMetrics(unloadedRes.ir!.panels.front_bodice.namedEdges!.neckline).length;
+  assert.ok(
+    Math.abs(restoredNeckLen - origNeckLen) < 0.2,
+    `Unloading plugin-pattern-editor should restore pure base neckline (${origNeckLen} vs ${restoredNeckLen})`,
+  );
+
+  await runtime.dispose();
+});
+
+test('plugin-pattern-editor extracts & reshapes skirt, sleeve, work-shirt, and leather satchel contours cleanly', async () => {
+  const cases = [
+    { file: 'examples/apparel/a-line-skirt.lunar', panel: 'skirt_front', edge: 'hem', minNodes: 4 },
+    { file: 'examples/apparel/mens-short-sleeve-work-shirt.lunar', panel: 'sleeve_left', edge: 'cap_right', minNodes: 5 },
+    { file: 'examples/apparel/mens-short-sleeve-work-shirt.lunar', panel: 'front_left', edge: 'neckline', minNodes: 6 },
+    { file: 'examples/leather/lunar-mini-satchel-220.lunar', panel: 'flap', edge: 'top', minNodes: 4 },
+    { file: 'examples/leather/lunar-accordion-zip-bag.lunar', panel: 'front_wall', edge: 'top', minNodes: 4 },
+  ];
+
+  for (const c of cases) {
+    const src = fs.readFileSync(path.resolve(process.cwd(), c.file), 'utf8');
+    const runtime = createLunarRuntime({
+      initialFiles: { '/src/project.lunar': src },
+      autoCompile: false,
+    });
+    await runtime.ready;
+    const before = await runtime.lunar.compileFromVfs('/src/project.lunar');
+    assert.equal(before.ok, true);
+
+    const contour = runtime.patternEditor!.getBaseContour(c.panel)!;
+    assert.ok(contour, `${c.file}:${c.panel} should yield a valid draft contour`);
+    assert.ok(contour.nodes.length >= c.minNodes);
+
+    const seg = contour.segments.find((s) => s.id === c.edge)!;
+    assert.ok(seg, `${c.file}:${c.panel} should include segment '${c.edge}'`);
+
+    // Pull segment C1 handle outward by 22mm and verify clean compilation + SVG export
+    const ov = setSegmentHandlePosition(
+      contour,
+      runtime.patternEditor!.getOverrides(),
+      c.edge,
+      'c1',
+      seg.c1.x,
+      seg.c1.y + 22,
+      contour.symmetric,
+    );
+    runtime.patternEditor!.setOverrides(ov);
+    const after = await runtime.lunar.compileFromVfs('/src/project.lunar');
+    assert.equal(after.ok, true, `${c.file} should compile cleanly after curve draft edit`);
+    assert.equal(await runtime.vfs.exists('/out/project.svg'), true);
+
+    await runtime.dispose();
+  }
+});

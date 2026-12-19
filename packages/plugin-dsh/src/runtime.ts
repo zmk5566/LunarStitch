@@ -10,6 +10,8 @@ import * as mannequinPlugin from '@lunarstitch/plugin-mannequin';
 import type { MannequinService } from '@lunarstitch/plugin-mannequin';
 import * as mesherPlugin from '@lunarstitch/plugin-mesher';
 import type { MesherService } from '@lunarstitch/plugin-mesher';
+import * as patternEditorPlugin from '@lunarstitch/plugin-pattern-editor';
+import type { PatternEditorService } from '@lunarstitch/plugin-pattern-editor';
 import * as physicsPlugin from '@lunarstitch/plugin-physics';
 import type { PhysicsService } from '@lunarstitch/plugin-physics';
 import * as vfsPlugin from '@lunarstitch/vfs';
@@ -22,6 +24,7 @@ export interface LunarPluginFlags {
   mannequin?: boolean;
   fabrication?: boolean;
   physics?: boolean;
+  patternEditor?: boolean;
 }
 
 export interface CreateLunarRuntimeOptions {
@@ -40,6 +43,7 @@ export interface LunarRuntimeHandle {
   readonly mannequin: MannequinService | undefined;
   readonly fabrication: FabricationService | undefined;
   readonly physics: PhysicsService | undefined;
+  readonly patternEditor: PatternEditorService | undefined;
   forks: Record<string, Fiber>;
   togglePlugin(pluginId: keyof LunarPluginFlags, enabled: boolean): Promise<boolean>;
   isPluginEnabled(pluginId: keyof LunarPluginFlags): boolean;
@@ -53,6 +57,7 @@ const OPTIONAL_PLUGINS = {
   mannequin: mannequinPlugin,
   fabrication: fabricationPlugin,
   physics: physicsPlugin,
+  patternEditor: patternEditorPlugin,
 } as const;
 
 /**
@@ -71,6 +76,7 @@ export function createLunarRuntime(options: CreateLunarRuntimeOptions = {}): Lun
     mannequin: options.plugins?.mannequin ?? true,
     fabrication: options.plugins?.fabrication ?? true,
     physics: options.plugins?.physics ?? true,
+    patternEditor: options.plugins?.patternEditor ?? true,
   };
 
   const forks: Record<string, Fiber> = {};
@@ -132,6 +138,9 @@ export function createLunarRuntime(options: CreateLunarRuntimeOptions = {}): Lun
     },
     get physics(): PhysicsService | undefined {
       return ctx.get('physics');
+    },
+    get patternEditor(): PatternEditorService | undefined {
+      return ctx.get('patternEditor');
     },
     forks,
     togglePlugin,

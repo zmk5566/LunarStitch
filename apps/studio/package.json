@@ -18,6 +18,7 @@
     "@lunarstitch/plugin-mesher": "0.1.0",
     "@lunarstitch/plugin-mannequin": "0.1.0",
     "@lunarstitch/plugin-fabrication": "0.1.0",
+    "@lunarstitch/plugin-pattern-editor": "0.1.0",
     "@lunarstitch/plugin-physics": "0.1.0",
     "@lunarstitch/plugin-dsh": "0.1.0",
     "react": "^19.0.0",

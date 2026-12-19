@@ -140,6 +140,15 @@ export interface PhysicsSolverPlugin {
   step?: (dtSeconds: number) => void;
 }
 
+export interface IrTransformer {
+  id: string;
+  label: string;
+  domain: string;
+  /** Lower priority runs earlier (default 10). */
+  priority?: number;
+  transform: (ir: LunarIr) => void;
+}
+
 export interface ArrangementStrategyContext {
   ir: LunarIr;
   simMeshes: Record<string, SimMesh2D> | null;
@@ -236,6 +245,7 @@ export class LunarService extends Service {
   private readonly meshers = new Map<string, PanelMesherPlugin>();
   private readonly arrangementStrategies = new Map<string, ArrangementStrategy>();
   private readonly solvers = new Map<string, PhysicsSolverPlugin>();
+  private readonly irTransformers = new Map<string, IrTransformer>();
 
   private lastResult: CompileResult | null = null;
   private activeSourcePath = '/src/project.lunar';
@@ -644,6 +654,16 @@ export class LunarService extends Service {
     return this.solvers.values().next().value;
   }
 
+  registerIrTransformer(transformer: IrTransformer, ownerCtx?: Context): () => void {
+    return this.registerMapEntry(this.irTransformers, transformer.id, transformer, ownerCtx);
+  }
+
+  listIrTransformers(): IrTransformer[] {
+    return [...this.irTransformers.values()].sort(
+      (a, b) => (a.priority ?? 10) - (b.priority ?? 10) || a.id.localeCompare(b.id),
+    );
+  }
+
   setActiveSourcePath(path: string): void {
     this.activeSourcePath = path;
   }
@@ -686,6 +706,9 @@ export class LunarService extends Service {
 
     try {
       const ir = compiler(source, this);
+      for (const transformer of this.listIrTransformers()) {
+        transformer.transform(ir);
+      }
       const result: CompileResult = {
         ok: true,
         sourcePath: options.sourcePath,

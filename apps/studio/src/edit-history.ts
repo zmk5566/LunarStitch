@@ -2,6 +2,12 @@ import type {
   MannequinArmMode,
   MannequinMeasurementsMm,
 } from '@lunarstitch/plugin-mannequin';
+import {
+  cloneDraftOverrides,
+  createEmptyDraftOverrides,
+  draftOverridesEqual,
+  type PatternDraftOverrides,
+} from '@lunarstitch/plugin-pattern-editor';
 
 export type HistoryOrigin = 'user' | 'assistant';
 
@@ -10,6 +16,7 @@ export interface StudioSnapshot {
   mannequinPreset: string | null;
   mannequinMeasurements: Partial<MannequinMeasurementsMm>;
   armDisplayMode: MannequinArmMode;
+  patternDraftOverrides?: PatternDraftOverrides;
 }
 
 export interface HistoryEntry {
@@ -28,6 +35,9 @@ function cloneSnapshot(snap: StudioSnapshot): StudioSnapshot {
     mannequinPreset: snap.mannequinPreset,
     mannequinMeasurements: { ...snap.mannequinMeasurements },
     armDisplayMode: snap.armDisplayMode,
+    patternDraftOverrides: snap.patternDraftOverrides
+      ? cloneDraftOverrides(snap.patternDraftOverrides)
+      : createEmptyDraftOverrides(),
   };
 }
 
@@ -35,6 +45,9 @@ export function snapshotsEqual(a: StudioSnapshot, b: StudioSnapshot): boolean {
   if (a.source !== b.source) return false;
   if (a.mannequinPreset !== b.mannequinPreset) return false;
   if (a.armDisplayMode !== b.armDisplayMode) return false;
+  const ovA = a.patternDraftOverrides ?? createEmptyDraftOverrides();
+  const ovB = b.patternDraftOverrides ?? createEmptyDraftOverrides();
+  if (!draftOverridesEqual(ovA, ovB)) return false;
   const keysA = Object.keys(a.mannequinMeasurements) as Array<keyof MannequinMeasurementsMm>;
   const keysB = Object.keys(b.mannequinMeasurements) as Array<keyof MannequinMeasurementsMm>;
   if (keysA.length !== keysB.length) return false;

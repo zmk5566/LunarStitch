@@ -26,6 +26,11 @@ import {
 } from '@lunarstitch/plugin-mannequin';
 import type { MesherConfig } from '@lunarstitch/plugin-mesher';
 import {
+  createEmptyDraftOverrides,
+  hasAnyDraftOverrides,
+  type PatternDraftOverrides,
+} from '@lunarstitch/plugin-pattern-editor';
+import {
   AvbdWorkerClient,
   type PhysicsFrameSnapshot,
   type ProBridgeResultPayload,
@@ -61,10 +66,7 @@ import {
   subscribeDshHostHandshake,
   type StudioHostMode,
 } from './host-mode.ts';
-import {
-  applyPattern2DHandleValue,
-  type Pattern2DHandle,
-} from './pattern-2d-handles.ts';
+import { PatternDraftPanel } from './PatternDraftPanel.tsx';
 import { PatternView2D } from './PatternView2D.tsx';
 import {
   forkMaterialForPanelIfShared,
@@ -134,6 +136,11 @@ const PLUGIN_CATALOG: Array<{
     title: '@lunarstitch/plugin-physics',
     desc: 'Unified SIGGRAPH AVBD thin-shell solver (Interactive 60fps + Pro deterministic equilibrium + Warp/C-IPC bridge, /physics mount).',
   },
+  {
+    id: 'patternEditor',
+    title: '@lunarstitch/plugin-pattern-editor',
+    desc: 'Dedicated 2D Point + Cubic Bézier + Dart drafting table, non-destructive geometric overrides, Walk-Seam length audit, /draft VFS mount.',
+  },
 ];
 
 export function App({ hostMode: explicitHostMode }: AppProps = {}) {
@@ -151,8 +158,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     new StudioHistory({ maxEntries: 80, coalesceWindowMs: 1100 }),
   );
   const [historyRev, setHistoryRev] = useState(0);
-  const drag2DBaselineRef = useRef<StudioSnapshot | null>(null);
-  const drag2DSeqRef = useRef(0);
+  const [draftRev, setDraftRev] = useState(0);
+  const [draftShow3D, setDraftShow3D] = useState(true);
+  const draftBaselineRef = useRef<StudioSnapshot | null>(null);
+  const draftSeqRef = useRef(0);
   const centerStageRef = useRef<HTMLElement | null>(null);
   const capture3DRef = useRef<(() => string | null) | null>(null);
 
@@ -234,6 +243,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     mannequin: true,
     fabrication: true,
     physics: true,
+    patternEditor: true,
   });
   const [mesherRev, setMesherRev] = useState(0);
   const [sceneRev, setSceneRev] = useState(0);
@@ -392,6 +402,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         override?.mannequinMeasurements ??
         (runtime.mannequin?.getMeasurementOverrides() ?? {}),
       armDisplayMode: override?.armDisplayMode ?? armDisplayModeRef.current,
+      patternDraftOverrides:
+        override?.patternDraftOverrides ??
+        (runtime.patternEditor?.getOverrides() ?? createEmptyDraftOverrides()),
     }),
     [runtime],
   );
@@ -415,7 +428,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     async (snap: StudioSnapshot) => {
       await runtime.ready;
       stopAndResetPhysics();
-      drag2DBaselineRef.current = null;
+      draftBaselineRef.current = null;
       await runtime.vfs.writeText('/src/project.lunar', snap.source);
       setActiveSourceText(snap.source);
       await persistActiveProjectToOpfs(exampleId, snap.source);
@@ -424,6 +437,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       if (Object.keys(snap.mannequinMeasurements).length > 0) {
         runtime.mannequin?.setMeasurementOverrides(snap.mannequinMeasurements);
       }
+      runtime.patternEditor?.setOverrides(
+        snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
+      );
+      setDraftRev((r) => r + 1);
       setArmDisplayMode(snap.armDisplayMode);
       setSceneRev((r) => r + 1);
       await refreshAll('/src/project.lunar');
@@ -505,49 +522,64 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     [captureSnapshot, recordHistory],
   );
 
-  const handleApply2DHandleEdit = useCallback(
-    async (handle: Pattern2DHandle, nextValueMm: number, options: { commit: boolean }) => {
-      if (!drag2DBaselineRef.current) {
-        drag2DBaselineRef.current = captureSnapshot();
+  const handleUpdateDraftOverrides = useCallback(
+    async (
+      nextOverrides: PatternDraftOverrides,
+      options: { commit: boolean; label: string },
+    ) => {
+      if (!runtime.patternEditor) return;
+      if (!draftBaselineRef.current) {
+        draftBaselineRef.current = captureSnapshot();
       }
-      const baseline = drag2DBaselineRef.current;
-      const seq = ++drag2DSeqRef.current;
-      const clamped = Math.round(Math.max(handle.minMm, Math.min(handle.maxMm, nextValueMm)));
-      const nextSource = applyPattern2DHandleValue(baseline.source, handle, clamped);
+      const baseline = draftBaselineRef.current;
+      const seq = ++draftSeqRef.current;
+
+      runtime.patternEditor.setOverrides(nextOverrides);
+      setDraftRev((r) => r + 1);
 
       await runtime.ready;
-      if (seq !== drag2DSeqRef.current && !options.commit) return;
+      if (seq !== draftSeqRef.current && !options.commit) return;
 
       stopAndResetPhysics();
-      await runtime.vfs.writeText('/src/project.lunar', nextSource);
-      setActiveSourceText(nextSource);
       const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
-      if (seq !== drag2DSeqRef.current && !options.commit) return;
+      if (seq !== draftSeqRef.current && !options.commit) return;
 
       setCompileResult(compiled);
+      setSceneRev((r) => r + 1);
       if (await runtime.vfs.exists('/out/project.svg')) {
         setSvgText(await runtime.vfs.readText('/out/project.svg'));
       }
 
       if (options.commit) {
-        drag2DBaselineRef.current = null;
-        await persistActiveProjectToOpfs(exampleId, nextSource);
+        draftBaselineRef.current = null;
         setVfsFiles(await runtime.vfs.walk('/'));
         if (await runtime.vfs.exists(selectedVfsPathRef.current)) {
           setViewerContent(await runtime.vfs.readText(selectedVfsPathRef.current));
         }
-        const after = captureSnapshot({ source: nextSource });
-        recordHistory(baseline, after, `2D ${handle.label} → ${clamped}mm`, 'user');
+        const after = captureSnapshot({ patternDraftOverrides: nextOverrides });
+        recordHistory(baseline, after, options.label, 'user');
       }
     },
-    [
-      captureSnapshot,
-      runtime,
-      stopAndResetPhysics,
-      persistActiveProjectToOpfs,
-      exampleId,
-      recordHistory,
-    ],
+    [runtime, captureSnapshot, stopAndResetPhysics, recordHistory],
+  );
+
+  const handleResetDraftPanel = useCallback(
+    async (panelName: string) => {
+      if (!runtime.patternEditor?.hasOverrides(panelName)) return;
+      const before = captureSnapshot();
+      runtime.patternEditor.clearPanelOverride(panelName);
+      setDraftRev((r) => r + 1);
+      stopAndResetPhysics();
+      await refreshAll('/src/project.lunar');
+      setSceneRev((r) => r + 1);
+      recordHistory(
+        before,
+        captureSnapshot(),
+        `Reset Draft: ${humanizeIdentifier(panelName)}`,
+        'user',
+      );
+    },
+    [runtime, captureSnapshot, stopAndResetPhysics, refreshAll, recordHistory],
   );
 
   // 60fps interactive AVBD animation loop OR off-main-thread Web Worker Pro equilibrium solve
@@ -832,7 +864,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     if (!example) return;
     stopAndResetPhysics();
     historyRef.current.reset();
-    drag2DBaselineRef.current = null;
+    draftBaselineRef.current = null;
+    runtime.patternEditor?.clearAllOverrides();
+    setDraftRev((r) => r + 1);
     setHistoryRev((r) => r + 1);
     setInfoOpen(false);
     setHistoryOpen(false);
@@ -888,7 +922,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     setHasSavedOverride(false);
     stopAndResetPhysics();
     historyRef.current.reset();
-    drag2DBaselineRef.current = null;
+    draftBaselineRef.current = null;
+    runtime.patternEditor?.clearAllOverrides();
+    setDraftRev((r) => r + 1);
     setHistoryRev((r) => r + 1);
     await runtime.vfs.writeText('/src/project.lunar', example.source);
     await refreshAll('/src/project.lunar');
@@ -1037,7 +1073,11 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     const nextEnabled = !pluginState[id];
     await runtime.togglePlugin(id, nextEnabled);
     setPluginState((prev) => ({ ...prev, [id]: nextEnabled }));
+    if (id === 'patternEditor' && !nextEnabled && layout.centerView === 'draft') {
+      updateLayout({ centerView: 'split' });
+    }
     setMesherRev((r) => r + 1);
+    setDraftRev((r) => r + 1);
     await refreshAll();
   };
 
@@ -1744,6 +1784,22 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     null;
   const activePanelName =
     selectedPanel && ir?.panels[selectedPanel] ? selectedPanel : (panelNames[0] ?? null);
+  void draftRev;
+  const patternEditorActive = Boolean(pluginState.patternEditor && runtime.patternEditor);
+  const draftOverrides =
+    runtime.patternEditor?.getOverrides() ?? createEmptyDraftOverrides();
+  const hasDraftEdits = hasAnyDraftOverrides(draftOverrides);
+  const draftBaseContour =
+    patternEditorActive && activePanelName
+      ? (runtime.patternEditor?.getBaseContour(activePanelName) ?? null)
+      : null;
+  const draftActiveContour =
+    patternEditorActive && activePanelName
+      ? (runtime.patternEditor?.getEditableContour(activePanelName) ?? null)
+      : null;
+  const seamWalkAudit = patternEditorActive
+    ? (runtime.patternEditor?.getSeamWalkAudit() ?? null)
+    : null;
   const activePanelAppearance =
     ir && activePanelName ? resolvePanelAppearance(ir, activePanelName) : null;
   const activePanelStrain = activePanelName ? strainFields[activePanelName] : undefined;
@@ -2019,8 +2075,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 </div>
                 {historyEntries.length === 0 ? (
                   <p className="history-empty">
-                    No edits yet. Changes to materials, colors, body form, 2D drag handles, or
-                    Co-Designer proposals appear here.
+                    No edits yet. Changes to materials, colors, body form, Pattern Draft curves &amp;
+                    darts, or Co-Designer proposals appear here.
                   </p>
                 ) : (
                   <div className="history-list">
@@ -2106,10 +2162,20 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               type="button"
               className={layout.centerView === '2d' ? 'active' : ''}
               onClick={() => setCenterView('2d')}
-              title="Focus on 2D pattern only"
+              title="Focus on 2D pattern inspection view"
             >
               2D
             </button>
+            {patternEditorActive && (
+              <button
+                type="button"
+                className={layout.centerView === 'draft' ? 'active' : ''}
+                onClick={() => setCenterView('draft')}
+                title="Open dedicated 2D Pattern Drafting Table plugin (points, Bézier curves, darts & walk seam)"
+              >
+                Draft{hasDraftEdits ? ' •' : ''}
+              </button>
+            )}
           </div>
           {layout.centerView === 'split' && (
             <button
@@ -4228,127 +4294,226 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
 
         <main
           ref={centerStageRef}
-          className={`center-stage split-${layout.splitDirection} view-${layout.centerView}`}
+          className={`center-stage ${
+            layout.centerView === 'draft'
+              ? 'split-horizontal view-draft'
+              : `split-${layout.splitDirection} view-${layout.centerView}`
+          }`}
         >
-          {layout.centerView !== '2d' && (
-            <div
-              className="center-pane-slot"
-              style={
-                layout.centerView === 'split'
-                  ? { flex: `${layout.splitRatio} 1 0%` }
-                  : { flex: '1 1 0%' }
-              }
-            >
-              <Viewport3D
-                ir={ir}
-                projectKey={exampleId}
-                mannequin={mannequin}
-                defaultMannequinPreset={defaultMannequinPreset}
-                supportForms={supportForms}
-                hasAnySupportForms={allSupportForms.length > 0}
-                supportFormMode={supportFormMode}
-                hasClosures={closuresTotalCount > 0}
-                closuresEngagedCount={closuresEngagedCount}
-                closuresTotalCount={closuresTotalCount}
-                arrangementMode={arrangementMode}
-                bagArrangement={bagArrangement}
-                hasBagStrap={hasBagStrap}
-                strapPosture={strapPosture}
-                panelMeshes={panelMeshes}
-                collisionAudit={collisionAudit}
-                fitAudit={fitAudit}
-                strainFields={strainFields}
-                strainAudit={strainAudit}
-                hasCustomBodyOverrides={hasCustomBodyOverrides}
-                seamAudit={seamAudit}
-                meshQuality={meshQuality}
-                mesherConfig={mesherConfig}
-                physicsActive={Boolean(physicsSnapshot)}
-                solverMode={solverMode}
-                simRunning={simRunning || proSolving}
-                proSolving={proSolving}
-                proProgress={proProgress}
-                physicsSnapshot={physicsSnapshot}
-                grabMode={grabMode}
-                selectedPanel={selectedPanel}
-                hoveredPanel={hoveredPanel}
-                hoveredSurface={hoveredSurface}
-                onSelectPanel={handleSelectPanelInteractive}
-                onHoverSurface={setHoveredSurface}
-                onUpdateMesherConfig={handleUpdateMesherConfig}
-                onChangeMannequinPreset={handleChangeMannequinPreset}
-                onResetMannequinPreset={handleResetMannequinPreset}
-                onChangeBagArrangement={handleChangeBagArrangement}
-                onChangeStrapPosture={handleChangeStrapPosture}
-                onChangeSupportFormMode={handleChangeSupportFormMode}
-                onToggleClosures={handleToggleClosures}
-                onLoadStlFile={handleLoadStlFile}
-                onChangeSolverMode={handleChangeSolverMode}
-                onToggleSimRunning={handleToggleSimRunning}
-                onCancelProSolve={handleCancelProSolve}
-                onResetSim={handleResetSim}
-                onToggleGrabMode={handleToggleGrabMode}
-                onBeginGrab={handleBeginGrab}
-                onMoveGrab={handleMoveGrab}
-                onEndGrab={handleEndGrab}
-                techMode={techMode}
-                armDisplayMode={armDisplayMode}
-                onChangeArmDisplayMode={handleChangeArmDisplayMode}
-                captureSnapshotRef={capture3DRef}
-                isMaximized={layout.centerView === '3d'}
-                onToggleMaximize={() =>
-                  setCenterView(layout.centerView === '3d' ? 'split' : '3d')
-                }
-                onCollapsePane={() => setCenterView('2d')}
-              />
-            </div>
-          )}
+          {layout.centerView === 'draft' && patternEditorActive ? (
+            <>
+              <div
+                className="center-pane-slot"
+                style={draftShow3D ? { flex: '0.62 1 0%' } : { flex: '1 1 0%' }}
+              >
+                <PatternDraftPanel
+                  ir={ir}
+                  panelNames={panelNames}
+                  activePanelName={activePanelName}
+                  baseContour={draftBaseContour}
+                  activeContour={draftActiveContour}
+                  overrides={draftOverrides}
+                  seamWalk={seamWalkAudit}
+                  show3DPreview={draftShow3D}
+                  onSelectPanel={(pName) => handleSelectPanelInteractive(pName)}
+                  onUpdateOverrides={(nextOv, opts) => {
+                    void handleUpdateDraftOverrides(nextOv, opts);
+                  }}
+                  onResetPanel={(pName) => {
+                    void handleResetDraftPanel(pName);
+                  }}
+                  onToggle3DPreview={() => setDraftShow3D((v) => !v)}
+                  onCloseDraft={() => setCenterView('split')}
+                />
+              </div>
+              {draftShow3D && (
+                <div className="center-pane-slot draft-3d-companion" style={{ flex: '0.38 1 0%' }}>
+                  <Viewport3D
+                    ir={ir}
+                    projectKey={exampleId}
+                    mannequin={mannequin}
+                    defaultMannequinPreset={defaultMannequinPreset}
+                    supportForms={supportForms}
+                    hasAnySupportForms={allSupportForms.length > 0}
+                    supportFormMode={supportFormMode}
+                    hasClosures={closuresTotalCount > 0}
+                    closuresEngagedCount={closuresEngagedCount}
+                    closuresTotalCount={closuresTotalCount}
+                    arrangementMode={arrangementMode}
+                    bagArrangement={bagArrangement}
+                    hasBagStrap={hasBagStrap}
+                    strapPosture={strapPosture}
+                    panelMeshes={panelMeshes}
+                    collisionAudit={collisionAudit}
+                    fitAudit={fitAudit}
+                    strainFields={strainFields}
+                    strainAudit={strainAudit}
+                    hasCustomBodyOverrides={hasCustomBodyOverrides}
+                    seamAudit={seamAudit}
+                    meshQuality={meshQuality}
+                    mesherConfig={mesherConfig}
+                    physicsActive={Boolean(physicsSnapshot)}
+                    solverMode={solverMode}
+                    simRunning={simRunning || proSolving}
+                    proSolving={proSolving}
+                    proProgress={proProgress}
+                    physicsSnapshot={physicsSnapshot}
+                    grabMode={grabMode}
+                    selectedPanel={selectedPanel}
+                    hoveredPanel={hoveredPanel}
+                    hoveredSurface={hoveredSurface}
+                    onSelectPanel={handleSelectPanelInteractive}
+                    onHoverSurface={setHoveredSurface}
+                    onUpdateMesherConfig={handleUpdateMesherConfig}
+                    onChangeMannequinPreset={handleChangeMannequinPreset}
+                    onResetMannequinPreset={handleResetMannequinPreset}
+                    onChangeBagArrangement={handleChangeBagArrangement}
+                    onChangeStrapPosture={handleChangeStrapPosture}
+                    onChangeSupportFormMode={handleChangeSupportFormMode}
+                    onToggleClosures={handleToggleClosures}
+                    onLoadStlFile={handleLoadStlFile}
+                    onChangeSolverMode={handleChangeSolverMode}
+                    onToggleSimRunning={handleToggleSimRunning}
+                    onCancelProSolve={handleCancelProSolve}
+                    onResetSim={handleResetSim}
+                    onToggleGrabMode={handleToggleGrabMode}
+                    onBeginGrab={handleBeginGrab}
+                    onMoveGrab={handleMoveGrab}
+                    onEndGrab={handleEndGrab}
+                    techMode={techMode}
+                    armDisplayMode={armDisplayMode}
+                    onChangeArmDisplayMode={handleChangeArmDisplayMode}
+                    captureSnapshotRef={capture3DRef}
+                    isMaximized={false}
+                    onToggleMaximize={() => setCenterView('3d')}
+                    onCollapsePane={() => setDraftShow3D(false)}
+                  />
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {layout.centerView !== '2d' && (
+                <div
+                  className="center-pane-slot"
+                  style={
+                    layout.centerView === 'split'
+                      ? { flex: `${layout.splitRatio} 1 0%` }
+                      : { flex: '1 1 0%' }
+                  }
+                >
+                  <Viewport3D
+                    ir={ir}
+                    projectKey={exampleId}
+                    mannequin={mannequin}
+                    defaultMannequinPreset={defaultMannequinPreset}
+                    supportForms={supportForms}
+                    hasAnySupportForms={allSupportForms.length > 0}
+                    supportFormMode={supportFormMode}
+                    hasClosures={closuresTotalCount > 0}
+                    closuresEngagedCount={closuresEngagedCount}
+                    closuresTotalCount={closuresTotalCount}
+                    arrangementMode={arrangementMode}
+                    bagArrangement={bagArrangement}
+                    hasBagStrap={hasBagStrap}
+                    strapPosture={strapPosture}
+                    panelMeshes={panelMeshes}
+                    collisionAudit={collisionAudit}
+                    fitAudit={fitAudit}
+                    strainFields={strainFields}
+                    strainAudit={strainAudit}
+                    hasCustomBodyOverrides={hasCustomBodyOverrides}
+                    seamAudit={seamAudit}
+                    meshQuality={meshQuality}
+                    mesherConfig={mesherConfig}
+                    physicsActive={Boolean(physicsSnapshot)}
+                    solverMode={solverMode}
+                    simRunning={simRunning || proSolving}
+                    proSolving={proSolving}
+                    proProgress={proProgress}
+                    physicsSnapshot={physicsSnapshot}
+                    grabMode={grabMode}
+                    selectedPanel={selectedPanel}
+                    hoveredPanel={hoveredPanel}
+                    hoveredSurface={hoveredSurface}
+                    onSelectPanel={handleSelectPanelInteractive}
+                    onHoverSurface={setHoveredSurface}
+                    onUpdateMesherConfig={handleUpdateMesherConfig}
+                    onChangeMannequinPreset={handleChangeMannequinPreset}
+                    onResetMannequinPreset={handleResetMannequinPreset}
+                    onChangeBagArrangement={handleChangeBagArrangement}
+                    onChangeStrapPosture={handleChangeStrapPosture}
+                    onChangeSupportFormMode={handleChangeSupportFormMode}
+                    onToggleClosures={handleToggleClosures}
+                    onLoadStlFile={handleLoadStlFile}
+                    onChangeSolverMode={handleChangeSolverMode}
+                    onToggleSimRunning={handleToggleSimRunning}
+                    onCancelProSolve={handleCancelProSolve}
+                    onResetSim={handleResetSim}
+                    onToggleGrabMode={handleToggleGrabMode}
+                    onBeginGrab={handleBeginGrab}
+                    onMoveGrab={handleMoveGrab}
+                    onEndGrab={handleEndGrab}
+                    techMode={techMode}
+                    armDisplayMode={armDisplayMode}
+                    onChangeArmDisplayMode={handleChangeArmDisplayMode}
+                    captureSnapshotRef={capture3DRef}
+                    isMaximized={layout.centerView === '3d'}
+                    onToggleMaximize={() =>
+                      setCenterView(layout.centerView === '3d' ? 'split' : '3d')
+                    }
+                    onCollapsePane={() => setCenterView('2d')}
+                  />
+                </div>
+              )}
 
-          {layout.centerView === 'split' && (
-            <div
-              className={`resize-handle ${layout.splitDirection === 'vertical' ? 'horizontal' : 'vertical'}`}
-              role="separator"
-              aria-orientation={layout.splitDirection === 'vertical' ? 'horizontal' : 'vertical'}
-              aria-label="Resize 3D and 2D viewports"
-              title="Drag to resize · Double-click to reset"
-              onPointerDown={handleStartCenterSplitResize}
-              onDoubleClick={() =>
-                updateLayout({ splitRatio: DEFAULT_WORKSPACE_LAYOUT.splitRatio })
-              }
-            />
-          )}
+              {layout.centerView === 'split' && (
+                <div
+                  className={`resize-handle ${layout.splitDirection === 'vertical' ? 'horizontal' : 'vertical'}`}
+                  role="separator"
+                  aria-orientation={layout.splitDirection === 'vertical' ? 'horizontal' : 'vertical'}
+                  aria-label="Resize 3D and 2D viewports"
+                  title="Drag to resize · Double-click to reset"
+                  onPointerDown={handleStartCenterSplitResize}
+                  onDoubleClick={() =>
+                    updateLayout({ splitRatio: DEFAULT_WORKSPACE_LAYOUT.splitRatio })
+                  }
+                />
+              )}
 
-          {layout.centerView !== '3d' && (
-            <div
-              className="center-pane-slot"
-              style={
-                layout.centerView === 'split'
-                  ? { flex: `${1 - layout.splitRatio} 1 0%` }
-                  : { flex: '1 1 0%' }
-              }
-            >
-              <PatternView2D
-                svgText={svgText}
-                activeSourceText={activeSourceText}
-                ir={ir}
-                panelMeshes={panelMeshes}
-                strainFields={strainFields}
-                selectedPanel={selectedPanel}
-                hoveredPanel={hoveredPanel}
-                hoveredSurface={hoveredSurface}
-                onSelectPanel={handleSelectPanelInteractive}
-                onHoverSurface={setHoveredSurface}
-                onApply2DHandleEdit={(handle, nextValueMm, options) => {
-                  void handleApply2DHandleEdit(handle, nextValueMm, options);
-                }}
-                techMode={techMode}
-                isMaximized={layout.centerView === '2d'}
-                onToggleMaximize={() =>
-                  setCenterView(layout.centerView === '2d' ? 'split' : '2d')
-                }
-                onCollapsePane={() => setCenterView('3d')}
-              />
-            </div>
+              {layout.centerView !== '3d' && (
+                <div
+                  className="center-pane-slot"
+                  style={
+                    layout.centerView === 'split'
+                      ? { flex: `${1 - layout.splitRatio} 1 0%` }
+                      : { flex: '1 1 0%' }
+                  }
+                >
+                  <PatternView2D
+                    svgText={svgText}
+                    ir={ir}
+                    panelMeshes={panelMeshes}
+                    strainFields={strainFields}
+                    selectedPanel={selectedPanel}
+                    hoveredPanel={hoveredPanel}
+                    hoveredSurface={hoveredSurface}
+                    onSelectPanel={handleSelectPanelInteractive}
+                    onHoverSurface={setHoveredSurface}
+                    onOpenDraftEditor={
+                      patternEditorActive ? () => setCenterView('draft') : undefined
+                    }
+                    hasDraftEdits={hasDraftEdits}
+                    techMode={techMode}
+                    isMaximized={layout.centerView === '2d'}
+                    onToggleMaximize={() =>
+                      setCenterView(layout.centerView === '2d' ? 'split' : '2d')
+                    }
+                    onCollapsePane={() => setCenterView('3d')}
+                  />
+                </div>
+              )}
+            </>
           )}
         </main>
 

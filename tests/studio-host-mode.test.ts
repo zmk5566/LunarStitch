@@ -17,9 +17,9 @@ import {
 } from '../apps/studio/src/workspace-layout.ts';
 import { StudioHistory, type StudioSnapshot } from '../apps/studio/src/edit-history.ts';
 import {
-  applyPattern2DHandleValue,
-  computePattern2DHandles,
-} from '../apps/studio/src/pattern-2d-handles.ts';
+  createEmptyDraftOverrides,
+  type PatternDraftOverrides,
+} from '@lunarstitch/plugin-pattern-editor';
 
 test('detectStudioHostMode selects standalone vs dsh-plugin across URL, iframe, and global signals', () => {
   // Default desktop browser standalone session
@@ -288,107 +288,43 @@ test('StudioHistory supports undo, redo, branch truncation, rapid coalescing, an
   assert.equal(hist.canRedo(), true);
 });
 
-test('computePattern2DHandles and applyPattern2DHandleValue reshape apparel and leather patterns cleanly', async () => {
-  const cases: Array<{
-    file: string;
-    panel: string;
-    expectedLabels: string[];
-    dragLabel: string;
-    deltaMm: number;
-    checkDim: 'width' | 'height' | 'source';
-  }> = [
-    {
-      file: 'examples/apparel/tailored-bodice-block.lunar',
-      panel: 'front_bodice',
-      expectedLabels: ['Bust Ease', 'Garment Length', 'Neckline Drop'],
-      dragLabel: 'Bust Ease',
-      deltaMm: 24,
-      checkDim: 'width',
+test('StudioHistory tracks non-destructive PatternDraftOverrides cleanly across undo/redo', () => {
+  const hist = new StudioHistory();
+  const baseOv = createEmptyDraftOverrides();
+  const editedOv: PatternDraftOverrides = {
+    schemaVersion: 'lunarstitch.pattern-draft/1',
+    panels: {
+      front_bodice: {
+        panelName: 'front_bodice',
+        nodes: { n3: { dx: 8, dy: -4 } },
+        segments: {
+          neckline: { dc1x: 0, dc1y: -25, dc2x: 0, dc2y: -25, curved: true },
+        },
+        darts: {},
+      },
     },
-    {
-      file: 'examples/apparel/mens-short-sleeve-work-shirt.lunar',
-      panel: 'front_left',
-      expectedLabels: ['Chest Ease', 'Shirt Length'],
-      dragLabel: 'Shirt Length',
-      deltaMm: 30,
-      checkDim: 'height',
-    },
-    {
-      file: 'examples/apparel/mens-short-sleeve-work-shirt.lunar',
-      panel: 'sleeve_left',
-      expectedLabels: ['Sleeve Width', 'Cuff Width', 'Sleeve Length'],
-      dragLabel: 'Sleeve Length',
-      deltaMm: 40,
-      checkDim: 'height',
-    },
-    {
-      file: 'examples/apparel/a-line-skirt.lunar',
-      panel: 'skirt_front',
-      expectedLabels: ['Hem Sweep', 'Skirt Length'],
-      dragLabel: 'Skirt Length',
-      deltaMm: 60,
-      checkDim: 'height',
-    },
-    {
-      file: 'examples/apparel/dis-fit-study-vest.lunar',
-      panel: 'front_bodice',
-      expectedLabels: ['Bust Ease', 'Garment Length', 'Neckline Drop'],
-      dragLabel: 'Bust Ease',
-      deltaMm: 36,
-      checkDim: 'width',
-    },
-    {
-      file: 'examples/leather/lunar-mini-satchel-220.lunar',
-      panel: 'front',
-      expectedLabels: ['Bag Width', 'Bag Height'],
-      dragLabel: 'Bag Width',
-      deltaMm: 24,
-      checkDim: 'width',
-    },
-  ];
+  };
+  const s0: StudioSnapshot = {
+    source: 'v0',
+    mannequinPreset: null,
+    mannequinMeasurements: {},
+    armDisplayMode: 'off',
+    patternDraftOverrides: baseOv,
+  };
+  const s1: StudioSnapshot = {
+    ...s0,
+    patternDraftOverrides: editedOv,
+  };
 
-  for (const c of cases) {
-    const src = fs.readFileSync(path.resolve(process.cwd(), c.file), 'utf8');
-    const runtime = createLunarRuntime({
-      initialFiles: { '/src/project.lunar': src },
-      autoCompile: false,
-    });
-    await runtime.ready;
-    const before = await runtime.lunar.compileFromVfs('/src/project.lunar');
-    assert.equal(before.ok, true, `${c.file} should compile`);
-
-    const handles = computePattern2DHandles(before.ir!, src, c.panel);
-    const labels = handles.map((h) => h.label);
-    for (const expected of c.expectedLabels) {
-      assert.ok(
-        labels.includes(expected),
-        `${c.file}:${c.panel} expected handle "${expected}", got [${labels.join(', ')}]`,
-      );
-    }
-
-    const targetHandle = handles.find((h) => h.label === c.dragLabel)!;
-    const nextVal = targetHandle.currentValueMm + c.deltaMm;
-    const patched = applyPattern2DHandleValue(src, targetHandle, nextVal);
-    assert.notEqual(patched, src, `${c.file}:${c.dragLabel} should modify .lunar source`);
-
-    await runtime.vfs.writeText('/src/project.lunar', patched);
-    const after = await runtime.lunar.compileFromVfs('/src/project.lunar');
-    assert.equal(after.ok, true, `${c.file} should compile cleanly after dragging ${c.dragLabel}`);
-
-    if (c.checkDim === 'width') {
-      assert.ok(
-        after.ir!.panels[c.panel].width > before.ir!.panels[c.panel].width + 2,
-        `${c.file}:${c.panel} width should increase after +${c.deltaMm}mm drag on ${c.dragLabel}`,
-      );
-    } else if (c.checkDim === 'height') {
-      assert.ok(
-        after.ir!.panels[c.panel].height > before.ir!.panels[c.panel].height + 5,
-        `${c.file}:${c.panel} height should increase after +${c.deltaMm}mm drag on ${c.dragLabel}`,
-      );
-    }
-
-    await runtime.dispose();
-  }
+  assert.equal(hist.push(s0, s1, 'Draft Front Bodice: Neckline curve', 'user'), true);
+  assert.equal(hist.canUndo(), true);
+  const undone = hist.undo();
+  assert.equal(Object.keys(undone!.snapshot.patternDraftOverrides!.panels).length, 0);
+  const redone = hist.redo();
+  assert.equal(
+    redone!.snapshot.patternDraftOverrides!.panels.front_bodice.segments.neckline.dc1y,
+    -25,
+  );
 });
 
 test('Tailored Studio Waistcoat rename and designer descriptions exist for all studio examples', () => {
