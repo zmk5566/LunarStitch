@@ -1,5 +1,7 @@
 export {
+  cloneLunarMaterialBlock,
   extractEditableParams,
+  forkMaterialForPanelIfShared,
   formatAdjustedParamValue,
   patchLunarBlockProperty,
   patchLunarParam,

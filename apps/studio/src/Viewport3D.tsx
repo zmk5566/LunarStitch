@@ -799,9 +799,10 @@ export function Viewport3D({
     )
     .join('|');
   const materialKey = ir
-    ? Object.values(ir.materials)
-        .map((m) => m.snapshotHash)
-        .join('|')
+    ? [
+        ...Object.values(ir.materials).map((m) => `${m.name}:${m.snapshotHash}`),
+        ...Object.values(ir.panels).map((p) => `${p.name}=${p.material}`),
+      ].join('|')
     : '';
   const supportFormsKey = supportForms
     .map(

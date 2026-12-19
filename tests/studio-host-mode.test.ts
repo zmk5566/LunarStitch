@@ -2,9 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createLunarRuntime } from '@lunarstitch/plugin-dsh';
+import { createLunarRuntime, forkMaterialForPanelIfShared, patchLunarBlockProperty } from '@lunarstitch/plugin-dsh';
 import { detectStudioHostMode } from '../apps/studio/src/host-mode.ts';
-import { isDesignerPatternParam } from '../apps/studio/src/atelier-presets.ts';
+import {
+  computeParamSliderBounds,
+  findMatchingMaterialPreset,
+  isDesignerPatternParam,
+  isParamReferencedInSource,
+} from '../apps/studio/src/atelier-presets.ts';
 import {
   clampNumber,
   DEFAULT_WORKSPACE_LAYOUT,
@@ -140,4 +145,76 @@ test('resizing mannequin body preserves true 2D garment dimensions and shows hon
   assert.equal(runtime.lunar.getActiveIr()!.panels.front_bodice.width, patternWidthM);
 
   await runtime.dispose();
+});
+
+test('forkMaterialForPanelIfShared isolates single-panel edits without changing sibling panels across garments and leather', async () => {
+  const cases = [
+    { file: 'examples/apparel/tailored-bodice-block.lunar', target: 'front_bodice', sibling: 'back_bodice' },
+    { file: 'examples/apparel/tailored-short-sleeve-top.lunar', target: 'sleeve_left', sibling: 'front_bodice' },
+    { file: 'examples/apparel/mens-short-sleeve-work-shirt.lunar', target: 'front_left', sibling: 'front_right' },
+    { file: 'examples/apparel/layered-shirt-vest-ensemble.lunar', target: 'vest_front', sibling: 'vest_back' },
+    { file: 'examples/apparel/a-line-skirt.lunar', target: 'skirt_front', sibling: 'skirt_back' },
+    { file: 'examples/apparel/draped-collar-capelet.lunar', target: 'capelet_front', sibling: 'capelet_back' },
+    { file: 'examples/leather/macbook-13-sleeve.lunar', target: 'front', sibling: 'back' },
+    { file: 'examples/leather/lunar-mini-satchel-220.lunar', target: 'flap', sibling: 'front' },
+    { file: 'examples/leather/lunar-accordion-zip-bag.lunar', target: 'front_wall', sibling: 'back_wall' },
+  ];
+
+  for (const c of cases) {
+    const src = fs.readFileSync(path.resolve(process.cwd(), c.file), 'utf8');
+    const runtime = createLunarRuntime({
+      initialFiles: { '/src/project.lunar': src },
+      autoCompile: false,
+    });
+    await runtime.ready;
+    const before = await runtime.lunar.compileFromVfs('/src/project.lunar');
+    assert.equal(before.ok, true, `${c.file} should compile initially`);
+    const origMat = before.ir!.panels[c.target].material;
+    assert.equal(before.ir!.panels[c.sibling].material, origMat);
+
+    // Fork ONLY the selected panel's material and tint it terracotta
+    const forked = forkMaterialForPanelIfShared(src, before.ir!, c.target);
+    assert.equal(forked.forked, true, `${c.file}:${c.target} should fork from shared material`);
+    assert.notEqual(forked.materialName, origMat);
+
+    const patched = patchLunarBlockProperty(
+      forked.source,
+      'material',
+      forked.materialName,
+      'base_color',
+      '"#A5553C"',
+    );
+    await runtime.vfs.writeText('/src/project.lunar', patched);
+    const after = await runtime.lunar.compileFromVfs('/src/project.lunar');
+    assert.equal(after.ok, true, `${c.file} should compile cleanly after per-panel material fork`);
+
+    assert.equal(after.ir!.panels[c.target].material, forked.materialName);
+    assert.equal(after.ir!.panels[c.sibling].material, origMat, `${c.sibling} must stay untouched`);
+
+    // Second edit on the already-isolated panel must NOT fork again
+    const second = forkMaterialForPanelIfShared(patched, after.ir!, c.target);
+    assert.equal(second.forked, false);
+    assert.equal(second.materialName, forked.materialName);
+
+    await runtime.dispose();
+  }
+});
+
+test('negative ease slider bounds, unused param filtering, and material preset matching work across garments', () => {
+  // DIS Fit-Study Studio Vest has bust_ease = -24mm (previously caused min=1 > max=-31!)
+  const negBounds = computeParamSliderBounds('bust_ease', -24);
+  assert.ok(negBounds.min < -24 && negBounds.max > 50, `Expected valid range around -24, got ${JSON.stringify(negBounds)}`);
+
+  // Draped Circular Capelet declares unused constant params that should not show dead sliders
+  const capeSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'examples/apparel/draped-collar-capelet.lunar'),
+    'utf8',
+  );
+  assert.equal(isParamReferencedInSource(capeSrc, 'cape_neck_radius'), false);
+  assert.equal(isParamReferencedInSource(capeSrc, 'seam_allowance'), true);
+
+  // Material preset lookup identifies Leather Suede accurately regardless of block identifier
+  const suede = findMatchingMaterialPreset('leather.soft@1', 'scalar-only@1');
+  assert.equal(suede?.label, 'Suede');
+  assert.equal(suede?.domain, 'leather');
 });

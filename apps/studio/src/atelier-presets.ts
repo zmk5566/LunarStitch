@@ -218,3 +218,50 @@ const INTERNAL_OR_BODY_PARAM_RE =
 export function isDesignerPatternParam(paramName: string): boolean {
   return !INTERNAL_OR_BODY_PARAM_RE.test(paramName.toLowerCase());
 }
+
+/**
+ * Checks whether a declared `param <name>` is actually referenced elsewhere in the `.lunar`
+ * file (prevents showing dead/unused documentation constants as sliders, e.g. on fixed-polygon capes).
+ */
+export function isParamReferencedInSource(source: string, paramName: string): boolean {
+  const escaped = paramName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matches = source.match(new RegExp(`\\b${escaped}\\b`, 'g'));
+  return Boolean(matches && matches.length >= 2);
+}
+
+/**
+ * Safe slider range calculation for both positive dimensions and negative ease params
+ * (e.g. `DIS Fit-Study Studio Vest` starts at `bust_ease = -24mm`).
+ */
+export function computeParamSliderBounds(
+  paramName: string,
+  baseVal: number,
+): { min: number; max: number; step: number } {
+  const isEase = /ease/i.test(paramName) || baseVal <= 0;
+  if (isEase) {
+    const step = 2;
+    const min = Math.min(-40, Math.round(baseVal - 30));
+    const max = Math.max(140, Math.round(baseVal + 90));
+    return { min, max, step };
+  }
+  const step = baseVal < 25 ? 2 : baseVal < 120 ? 4 : 10;
+  const min = Math.max(1, Math.round(baseVal * 0.65));
+  const max = Math.max(min + step * 4, Math.round(baseVal * 1.45 + step * 2));
+  return { min, max, step };
+}
+
+/**
+ * Finds the matching Atelier Material Preset across both Fabrics and Leather libraries
+ * so the Material banner always shows the real active material name & library category.
+ */
+export function findMatchingMaterialPreset(
+  profileRef: string,
+  surfaceRef: string,
+): AtelierMaterialPreset | null {
+  const all = [...APPAREL_MATERIAL_PRESETS, ...LEATHER_MATERIAL_PRESETS];
+  return (
+    all.find((p) => p.profileRef === profileRef && p.surfaceRef === surfaceRef) ??
+    all.find((p) => p.profileRef === profileRef) ??
+    null
+  );
+}

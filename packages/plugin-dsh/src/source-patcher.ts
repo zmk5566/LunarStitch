@@ -101,6 +101,90 @@ export function patchLunarBlockProperty(
 }
 
 /**
+ * Clones an existing `material <fromName> { ... }` block into a new independent
+ * `material <newName> { ... }` block inserted right after the source block,
+ * preserving comments and formatting. Used when a designer edits a single panel
+ * that previously shared a material with other panels (color-blocking / patchwork).
+ */
+export function cloneLunarMaterialBlock(
+  source: string,
+  fromMaterialName: string,
+  newMaterialName: string,
+): string {
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(newMaterialName)) {
+    throw new Error(`Invalid material identifier '${newMaterialName}'`);
+  }
+  const existingTarget = new RegExp(`\\bmaterial\\s+${escapeRegex(newMaterialName)}\\s*\\{`);
+  if (existingTarget.test(source)) {
+    return source;
+  }
+
+  const headerRegex = new RegExp(`(^|\\n)([ \\t]*)material\\s+${escapeRegex(fromMaterialName)}\\s*\\{`);
+  const match = headerRegex.exec(source);
+  if (!match) {
+    throw new Error(`Could not find material '${fromMaterialName}' in source`);
+  }
+
+  const indent = match[2] ?? '  ';
+  const openBraceIdx = match.index + match[0].length - 1;
+  let depth = 0;
+  let closeBraceIdx = -1;
+  for (let i = openBraceIdx; i < source.length; i += 1) {
+    if (source[i] === '{') depth += 1;
+    else if (source[i] === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        closeBraceIdx = i;
+        break;
+      }
+    }
+  }
+  if (closeBraceIdx === -1) {
+    throw new Error(`Unterminated material '${fromMaterialName}' block`);
+  }
+
+  const body = source.slice(openBraceIdx + 1, closeBraceIdx);
+  const clonedBlock = `\n\n${indent}material ${newMaterialName} {${body}}`;
+  return source.slice(0, closeBraceIdx + 1) + clonedBlock + source.slice(closeBraceIdx + 1);
+}
+
+/**
+ * Ensures `panelName` has its own unshared material block in `.lunar` source.
+ * If other panels currently share the same material, clones a private material
+ * block `<panelName>_mat` and rebinds `panel <panelName>.material` cleanly.
+ */
+export function forkMaterialForPanelIfShared(
+  source: string,
+  ir: LunarIr,
+  panelName: string,
+): { source: string; materialName: string; forked: boolean } {
+  const panel = ir.panels[panelName];
+  if (!panel) {
+    throw new Error(`Unknown panel '${panelName}'`);
+  }
+  const currentMat = panel.material;
+  const sharers = Object.values(ir.panels).filter((p) => p.material === currentMat);
+  if (sharers.length <= 1) {
+    return { source, materialName: currentMat, forked: false };
+  }
+
+  const baseCandidate = `${panelName}_mat`;
+  let candidate = baseCandidate;
+  let suffix = 2;
+  while (
+    candidate in ir.materials ||
+    new RegExp(`\\bmaterial\\s+${escapeRegex(candidate)}\\s*\\{`).test(source)
+  ) {
+    candidate = `${baseCandidate}_${suffix}`;
+    suffix += 1;
+  }
+
+  let nextSource = cloneLunarMaterialBlock(source, currentMat, candidate);
+  nextSource = patchLunarBlockProperty(nextSource, 'panel', panelName, 'material', candidate);
+  return { source: nextSource, materialName: candidate, forked: true };
+}
+
+/**
  * Extracts all declared top-level `param` entries with parsed numeric value, unit, and comments
  * so cybernetic diagnostic and grading tools can inspect and adjust real authored knobs.
  */

@@ -41,7 +41,10 @@ import { STUDIO_EXAMPLES } from './examples.ts';
 import {
   APPAREL_COLOR_SWATCHES,
   APPAREL_MATERIAL_PRESETS,
+  computeParamSliderBounds,
+  findMatchingMaterialPreset,
   isDesignerPatternParam,
+  isParamReferencedInSource,
   LEATHER_COLOR_SWATCHES,
   LEATHER_MATERIAL_PRESETS,
   type AtelierMaterialPreset,
@@ -54,7 +57,11 @@ import {
   type StudioHostMode,
 } from './host-mode.ts';
 import { PatternView2D } from './PatternView2D.tsx';
-import { linearRgbToHex, patchLunarBlockProperty } from './source-patcher.ts';
+import {
+  forkMaterialForPanelIfShared,
+  linearRgbToHex,
+  patchLunarBlockProperty,
+} from './source-patcher.ts';
 import type { LinkedSurfacePoint } from './surface-correspondence.ts';
 import { Viewport3D } from './Viewport3D.tsx';
 import {
@@ -163,6 +170,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('materials');
   const [calmTab, setCalmTab] = useState<CalmSidebarTab>('material');
   const [materialCategory, setMaterialCategory] = useState<'apparel' | 'leather'>('apparel');
+  const [materialScope, setMaterialScope] = useState<'panel' | 'shared'>('shared');
   const [keepMaterialColor, setKeepMaterialColor] = useState(false);
   const [armDisplayMode, setArmDisplayMode] = useState<MannequinArmMode>('off');
   const [inspectorOpen, setInspectorOpen] = useState(false);
@@ -842,8 +850,58 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     await refreshAll('/src/project.lunar');
   }, [runtime, stopAndResetPhysics, persistActiveProjectToOpfs, exampleId, refreshAll]);
 
+  const handlePatchActiveMaterial = useCallback(
+    async (
+      materialName: string,
+      patches: Array<{ prop: string; value: string | null }>,
+      isolatePanelName?: string | null,
+    ) => {
+      await runtime.ready;
+      let nextSource = await runtime.vfs.readText('/src/project.lunar');
+      let targetMatName = materialName;
+      const curIr = compileResult?.ok ? compileResult.ir : null;
+
+      if (isolatePanelName && curIr?.panels[isolatePanelName]) {
+        const res = forkMaterialForPanelIfShared(nextSource, curIr, isolatePanelName);
+        nextSource = res.source;
+        targetMatName = res.materialName;
+        if (res.forked) {
+          setActiveDesignMaterial(targetMatName);
+        }
+      }
+
+      for (const patch of patches) {
+        nextSource = patchLunarBlockProperty(
+          nextSource,
+          'material',
+          targetMatName,
+          patch.prop,
+          patch.value,
+        );
+      }
+      await runtime.vfs.writeText('/src/project.lunar', nextSource);
+      setActiveSourceText(nextSource);
+      await persistActiveProjectToOpfs(exampleId, nextSource);
+      const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
+      setCompileResult(compiled);
+      setVfsFiles(await runtime.vfs.walk('/'));
+      if (await runtime.vfs.exists('/out/project.svg')) {
+        setSvgText(await runtime.vfs.readText('/out/project.svg'));
+      }
+      if (await runtime.vfs.exists(selectedVfsPath)) {
+        setViewerContent(await runtime.vfs.readText(selectedVfsPath));
+      }
+    },
+    [compileResult, runtime, selectedVfsPath, persistActiveProjectToOpfs, exampleId],
+  );
+
   const handleApplyMaterialPreset = useCallback(
-    async (materialName: string, preset: AtelierMaterialPreset, applySwatchColor: boolean) => {
+    async (
+      materialName: string,
+      preset: AtelierMaterialPreset,
+      applySwatchColor: boolean,
+      isolatePanelName?: string | null,
+    ) => {
       const patches: Array<{ prop: string; value: string | null }> = [
         { prop: 'profile', value: `"${preset.profileRef}"` },
         { prop: 'surface', value: `"${preset.surfaceRef}"` },
@@ -865,9 +923,31 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       if (applySwatchColor) {
         patches.push({ prop: 'base_color', value: `"${preset.swatchHex}"` });
       }
-      await handlePatchLunarProperties('material', materialName, patches);
+      await handlePatchActiveMaterial(materialName, patches, isolatePanelName);
     },
-    [handlePatchLunarProperties],
+    [handlePatchActiveMaterial],
+  );
+
+  const handleSelectPanelInteractive = useCallback(
+    (panelName: string | null) => {
+      setSelectedPanel(panelName);
+      if (panelName && compileResult?.ok && compileResult.ir?.panels[panelName]) {
+        const panelMatName = compileResult.ir.panels[panelName].material;
+        setActiveDesignMaterial(panelMatName);
+        setMaterialScope('panel');
+        const panelMat = compileResult.ir.materials[panelMatName];
+        if (panelMat) {
+          const matched = findMatchingMaterialPreset(
+            panelMat.profileRef,
+            panelMat.appearance.surface?.ref ?? 'scalar-only@1',
+          );
+          if (matched) setMaterialCategory(matched.domain);
+        }
+      } else {
+        setMaterialScope('shared');
+      }
+    },
+    [compileResult],
   );
 
   const handleChangeBagArrangement = useCallback(
@@ -1312,7 +1392,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const designerNumericParams = useMemo(
     () =>
       extractEditableParams(activeSourceText, ir).filter(
-        (p) => p.valueMmOrScalar !== null && isDesignerPatternParam(p.name),
+        (p) =>
+          p.valueMmOrScalar !== null &&
+          isDesignerPatternParam(p.name) &&
+          isParamReferencedInSource(activeSourceText, p.name),
       ),
     [activeSourceText, ir],
   );
@@ -1334,6 +1417,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
 
   useEffect(() => {
     setMaterialCategory(currentExample.domain === 'leather' ? 'leather' : 'apparel');
+    setMaterialScope('shared');
+    setActiveDesignMaterial(null);
     if (currentExample.domain === 'leather' && calmTab === 'body') {
       setCalmTab('material');
     }
@@ -1781,8 +1866,15 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               <div className="panel-scroll">
                 {/* ============ CALM TAB 1: MATERIAL & COLOR ============ */}
                 {!techMode && calmTab === 'material' && ir && focusedMaterialName && ir.materials[focusedMaterialName] && (() => {
-                  const mName = focusedMaterialName;
+                  const selectedPanelObj = selectedPanel ? ir.panels[selectedPanel] : null;
+                  const mName =
+                    selectedPanelObj && ir.materials[selectedPanelObj.material]
+                      ? selectedPanelObj.material
+                      : focusedMaterialName;
                   const mat = ir.materials[mName];
+                  const sharers = panelNames.filter((p) => ir.panels[p].material === mName);
+                  const isolateTarget =
+                    materialScope === 'panel' && selectedPanelObj ? selectedPanelObj.name : null;
                   const hex = linearRgbToHex(mat.appearance.baseColorFactor);
                   const grainDeg = Math.round((mat.fabrication.grainAngleRad * 180) / Math.PI);
                   const roughPct = Math.round(mat.appearance.roughnessFactor * 100);
@@ -1790,6 +1882,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     (mat.appearance.clearcoat?.clearcoatFactor ?? 0) * 100,
                   );
                   const currentSurfaceRef = mat.appearance.surface?.ref ?? 'scalar-only@1';
+                  const matchedPreset = findMatchingMaterialPreset(mat.profileRef, currentSurfaceRef);
                   const presets =
                     materialCategory === 'leather'
                       ? LEATHER_MATERIAL_PRESETS
@@ -1802,13 +1895,59 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     mat.arealDensity !== null && mat.arealDensity > 0
                       ? `${Math.round(mat.arealDensity * 1000)}g`
                       : null;
+                  const activeTitle = matchedPreset ? matchedPreset.label : humanizeIdentifier(mName);
 
                   return (
                     <div className="calm-sidebar-stack">
-                      {materialNames.length > 1 ? (
+                      {/* Target Scope Bar: makes single-piece vs shared-material crystal clear! */}
+                      {selectedPanelObj ? (
+                        <div className="calm-section">
+                          <div className="calm-section-head">
+                            <span>Applying To</span>
+                            <button
+                              type="button"
+                              className="scope-clear-btn"
+                              onClick={() => handleSelectPanelInteractive(null)}
+                              title="Clear piece selection to edit all pieces together"
+                            >
+                              Clear
+                            </button>
+                          </div>
+                          <div className="scope-toggle-row" role="group" aria-label="Material edit scope">
+                            <button
+                              type="button"
+                              className={`scope-btn ${materialScope === 'panel' ? 'active' : ''}`}
+                              onClick={() => setMaterialScope('panel')}
+                              title={`Edit only ${humanizeIdentifier(selectedPanelObj.name)} (automatically separates from other pieces)`}
+                            >
+                              Only {humanizeIdentifier(selectedPanelObj.name)}
+                            </button>
+                            {sharers.length > 1 && (
+                              <button
+                                type="button"
+                                className={`scope-btn ${materialScope === 'shared' ? 'active' : ''}`}
+                                onClick={() => setMaterialScope('shared')}
+                                title={`Edit all ${sharers.length} pieces currently sharing this material (${sharers.map(humanizeIdentifier).join(', ')})`}
+                              >
+                                Shared ({sharers.length})
+                              </button>
+                            )}
+                          </div>
+                          <div className="mat-active-banner">
+                            <span className="swatch-dot" style={{ background: hex }} />
+                            <strong>{activeTitle}</strong>
+                            <span className="mat-active-spec">
+                              {mat.thickness.toFixed(2)}mm{gsm ? ` · ${gsm}` : ''}
+                            </span>
+                          </div>
+                        </div>
+                      ) : materialNames.length > 1 ? (
                         <div className="calm-section">
                           <div className="calm-section-head">
                             <span>Part Material</span>
+                            <span className="calm-summary-meta">
+                              {sharers.length} {sharers.length === 1 ? 'piece' : 'pieces'}
+                            </span>
                           </div>
                           <div className="calm-mat-tabs" role="tablist" aria-label="Select part material">
                             {materialNames.map((name) => {
@@ -1816,6 +1955,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                 ir.materials[name].appearance.baseColorFactor,
                               );
                               const active = name === mName;
+                              const count = panelNames.filter((p) => ir.panels[p].material === name).length;
+                              if (count === 0) return null;
                               return (
                                 <button
                                   key={name}
@@ -1823,25 +1964,43 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                   role="tab"
                                   aria-selected={active}
                                   className={`calm-mat-tab ${active ? 'active' : ''}`}
-                                  onClick={() => setActiveDesignMaterial(name)}
+                                  onClick={() => {
+                                    setActiveDesignMaterial(name);
+                                    const target = ir.materials[name];
+                                    const match = findMatchingMaterialPreset(
+                                      target.profileRef,
+                                      target.appearance.surface?.ref ?? 'scalar-only@1',
+                                    );
+                                    if (match) setMaterialCategory(match.domain);
+                                  }}
                                 >
                                   <span
                                     className="swatch-dot"
                                     style={{ background: mHex, width: 9, height: 9 }}
                                   />
                                   <span>{humanizeIdentifier(name)}</span>
+                                  <span className="calm-mat-count">{count}</span>
                                 </button>
                               );
                             })}
                           </div>
+                          <div className="mat-active-banner">
+                            <span className="swatch-dot" style={{ background: hex }} />
+                            <strong>{activeTitle}</strong>
+                            <span className="mat-active-spec">
+                              {mat.thickness.toFixed(2)}mm{gsm ? ` · ${gsm}` : ''}
+                            </span>
+                          </div>
                         </div>
                       ) : (
-                        <div className="mat-active-banner">
-                          <span className="swatch-dot" style={{ background: hex }} />
-                          <strong>{humanizeIdentifier(mName)}</strong>
-                          <span className="mat-active-spec">
-                            {mat.thickness.toFixed(2)}mm{gsm ? ` · ${gsm}` : ''}
-                          </span>
+                        <div className="calm-section">
+                          <div className="mat-active-banner" title="Click any piece in 3D or 2D to style just that single piece">
+                            <span className="swatch-dot" style={{ background: hex }} />
+                            <strong>{activeTitle}</strong>
+                            <span className="mat-active-spec">
+                              All {panelNames.length} · {mat.thickness.toFixed(2)}mm{gsm ? ` · ${gsm}` : ''}
+                            </span>
+                          </div>
                         </div>
                       )}
 
@@ -1855,6 +2014,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                               onClick={() => setMaterialCategory('apparel')}
                             >
                               Fabrics
+                              {matchedPreset?.domain === 'apparel' && materialCategory !== 'apparel'
+                                ? ' •'
+                                : ''}
                             </button>
                             <button
                               type="button"
@@ -1862,6 +2024,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                               onClick={() => setMaterialCategory('leather')}
                             >
                               Leather
+                              {matchedPreset?.domain === 'leather' && materialCategory !== 'leather'
+                                ? ' •'
+                                : ''}
                             </button>
                           </div>
                           <button
@@ -1889,7 +2054,12 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                 type="button"
                                 className={`material-preset-btn ${isActive ? 'active' : ''}`}
                                 onClick={() =>
-                                  void handleApplyMaterialPreset(mName, preset, !keepMaterialColor)
+                                  void handleApplyMaterialPreset(
+                                    mName,
+                                    preset,
+                                    !keepMaterialColor,
+                                    isolateTarget,
+                                  )
                                 }
                                 title={`Apply ${preset.label} (${preset.feel})`}
                               >
@@ -1918,9 +2088,11 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                           swatches={swatches}
                           ariaLabel={`${humanizeIdentifier(mName)} color wheel`}
                           onChange={(nextHex) =>
-                            void handlePatchLunarProperties('material', mName, [
-                              { prop: 'base_color', value: `"${nextHex}"` },
-                            ])
+                            void handlePatchActiveMaterial(
+                              mName,
+                              [{ prop: 'base_color', value: `"${nextHex}"` }],
+                              isolateTarget,
+                            )
                           }
                         />
                       </section>
@@ -1943,9 +2115,11 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                               aria-label={`${mName} finish`}
                               value={roughPct}
                               onChange={(e) =>
-                                void handlePatchLunarProperties('material', mName, [
-                                  { prop: 'roughness', value: `${e.target.value}%` },
-                                ])
+                                void handlePatchActiveMaterial(
+                                  mName,
+                                  [{ prop: 'roughness', value: `${e.target.value}%` }],
+                                  isolateTarget,
+                                )
                               }
                             />
                           </div>
@@ -1961,9 +2135,11 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                 type="button"
                                 className={grainDeg === preset.deg ? 'active' : ''}
                                 onClick={() =>
-                                  void handlePatchLunarProperties('material', mName, [
-                                    { prop: 'grain_angle', value: `${preset.deg}deg` },
-                                  ])
+                                  void handlePatchActiveMaterial(
+                                    mName,
+                                    [{ prop: 'grain_angle', value: `${preset.deg}deg` }],
+                                    isolateTarget,
+                                  )
                                 }
                               >
                                 {preset.label}
@@ -1985,9 +2161,11 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                 aria-label={`${mName} topcoat sheen`}
                                 value={clearcoatPct}
                                 onChange={(e) =>
-                                  void handlePatchLunarProperties('material', mName, [
-                                    { prop: 'clearcoat', value: `${e.target.value}%` },
-                                  ])
+                                  void handlePatchActiveMaterial(
+                                    mName,
+                                    [{ prop: 'clearcoat', value: `${e.target.value}%` }],
+                                    isolateTarget,
+                                  )
                                 }
                               />
                             </div>
@@ -2294,10 +2472,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                               key={pName}
                               type="button"
                               className={`calm-piece-pill ${isActive ? 'selected' : ''} ${isHovered ? 'hovered' : ''}`}
-                              onClick={() => {
-                                setSelectedPanel(pName);
-                                setActiveDesignMaterial(desc.material);
-                              }}
+                              onClick={() => handleSelectPanelInteractive(pName)}
                               onMouseEnter={() => setHoveredSidebarPanel(pName)}
                               onMouseLeave={() => setHoveredSidebarPanel(null)}
                             >
@@ -2375,9 +2550,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                           {designerNumericParams.slice(0, 6).map((p) => {
                             const baseVal = p.valueMmOrScalar ?? 0;
                             const curVal = sliderDrafts[p.name] ?? baseVal;
-                            const step = baseVal < 25 ? 2 : baseVal < 120 ? 4 : 10;
-                            const minV = Math.max(1, Math.round(baseVal * 0.65));
-                            const maxV = Math.round(baseVal * 1.45 + step * 2);
+                            const { min: minV, max: maxV, step } = computeParamSliderBounds(
+                              p.name,
+                              baseVal,
+                            );
                             const unit = p.unit ?? '';
                             const dirty = Math.abs(curVal - baseVal) > 1e-4;
                             const label = humanizeIdentifier(p.name);
@@ -3177,9 +3353,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                       {numericParams.slice(0, 4).map((p) => {
                         const baseVal = p.valueMmOrScalar ?? 0;
                         const curVal = sliderDrafts[p.name] ?? baseVal;
-                        const step = baseVal < 25 ? 2 : baseVal < 120 ? 4 : 10;
-                        const minV = Math.max(1, Math.round(baseVal * 0.65));
-                        const maxV = Math.round(baseVal * 1.45 + step * 2);
+                        const { min: minV, max: maxV, step } = computeParamSliderBounds(
+                          p.name,
+                          baseVal,
+                        );
                         const unit = p.unit ?? '';
                         const dirty = Math.abs(curVal - baseVal) > 1e-4;
                         return (
@@ -3578,7 +3755,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 selectedPanel={selectedPanel}
                 hoveredPanel={hoveredPanel}
                 hoveredSurface={hoveredSurface}
-                onSelectPanel={setSelectedPanel}
+                onSelectPanel={handleSelectPanelInteractive}
                 onHoverSurface={setHoveredSurface}
                 onUpdateMesherConfig={handleUpdateMesherConfig}
                 onChangeMannequinPreset={handleChangeMannequinPreset}
@@ -3640,7 +3817,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 selectedPanel={selectedPanel}
                 hoveredPanel={hoveredPanel}
                 hoveredSurface={hoveredSurface}
-                onSelectPanel={setSelectedPanel}
+                onSelectPanel={handleSelectPanelInteractive}
                 onHoverSurface={setHoveredSurface}
                 techMode={techMode}
                 isMaximized={layout.centerView === '2d'}
