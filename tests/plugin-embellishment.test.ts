@@ -330,7 +330,7 @@ test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu for
     panel: 'coat_body',
     presetId: 'shiba_badge',
     localXMm: 108,
-    localYMm: 295,
+    localYMm: 285,
     sizeMm: 36,
     rotationDeg: -90,
     massGrams: 14,

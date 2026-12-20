@@ -15,8 +15,10 @@ project "Atelier Shiba Dog Coat" {
   param back_len = 410mm;
 
   param coat_width = 404mm;
-  param coat_length = 416mm;
-  param collar_depth = 62mm;
+  param coat_length = 406mm;
+  param front_wrap_len = 128mm;
+  param front_wrap_width = 56mm;
+  param collar_depth = 60mm;
   param belly_strap_len = 188mm;
   param belly_strap_w = 58mm;
   param sa = 10mm;
@@ -76,12 +78,14 @@ project "Atelier Shiba Dog Coat" {
     material = coat_twill;
     width = coat_width;
     height = coat_length;
-    neck_width = 192mm;
+    neck_width = 204mm;
     neck_drop = 36mm;
-    rump_width = 330mm;
+    rump_width = 304mm;
     front_width = 336mm;
+    front_wrap_len = front_wrap_len;
+    front_wrap_width = front_wrap_width;
     strap_width = 50mm;
-    strap_y = 287mm;
+    strap_y = 277mm;
     seam_allowance = sa;
     edge_finish = turned_hem;
     origin_x = 0mm;
@@ -96,7 +100,7 @@ project "Atelier Shiba Dog Coat" {
     shape = dog_collar;
     part = collar_unit;
     material = collar_trim;
-    width = 204mm;
+    width = 214mm;
     height = collar_depth;
     curve_rise = 15mm;
     outer_flare = 7mm;
@@ -186,6 +190,20 @@ project "Atelier Shiba Dog Coat" {
     pitch = 3.2mm;
   }
 
+  // Interactive antique-brass snap fastening the integrated Barbour front chest wrap at center-front sternum!
+  closure chest_clasp {
+    kind = magnetic_snap;
+    panel_a = coat_body;
+    x_a = coat_width / 2 - 102mm - front_wrap_width / 2;
+    y_a = coat_length + front_wrap_len - 20mm;
+    panel_b = coat_body;
+    x_b = coat_width / 2 + 102mm + front_wrap_width / 2;
+    y_b = coat_length + front_wrap_len - 20mm;
+    diameter = 14mm;
+    holding_force = 18N;
+    finish = antique_brass;
+  }
+
   // Interactive antique-brass snap fastening the deep-chest girth belt flat onto the right flank
   closure belly_clasp {
     kind = magnetic_snap;
@@ -194,7 +212,7 @@ project "Atelier Shiba Dog Coat" {
     y_a = belly_strap_w / 2;
     panel_b = coat_body;
     x_b = coat_width - 24mm;
-    y_b = 287mm;
+    y_b = 277mm;
     diameter = 14mm;
     holding_force = 18N;
     finish = antique_brass;

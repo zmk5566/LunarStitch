@@ -151,14 +151,14 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
     label: 'Atelier Shiba Dog Coat',
     domain: 'apparel',
     description:
-      'Gender-neutral quadruped studio showcase: a classic three-piece Barbour-style British-olive twill dog coat with a contrasting oatmeal turn-down collar, structured under-belly girth belt with antique-brass snap, dorsal cast-brass leash D-ring, and a sculpted Shiba Inu medallion badge mounted on a parametric Shiba Inu studio form.',
+      'Gender-neutral quadruped studio showcase: a classic three-piece Barbour-style British-olive twill dog coat with integrated front-chest wrap lobes fastening at center front, a contrasting oatmeal turn-down collar, matching olive deep-chest girth belt, dorsal cast-brass leash D-ring, and a sculpted Shiba Inu medallion badge mounted on a parametric Shiba Inu studio form.',
     highlights: [
       'Parametric Shiba Inu studio form (linen torso + Stockman wood head, ears, legs & curled tail)',
-      'Classic 3-piece Barbour pattern: dorsal saddle, folded contrast collar & structured belly girth belt',
-      'Interactive brass belly clasp, cast-brass leash D-ring & pre-pinned Shiba Badge',
+      'Classic 3-piece Barbour pattern: dorsal saddle with integrated front chest wrap, contrast collar & girth belt',
+      'Interactive front-chest & belly brass clasps, dorsal leash D-ring & pre-pinned Shiba Badge',
     ],
     craftNote:
-      'Switch between Small / Shiba M / Large in the 3D bar, click Open Clasp to unfasten the belly strap, or customize the Shiba Badge in Details.',
+      'Switch between Small / Shiba M / Large in the 3D bar, click Open Clasp to unfasten the front chest & belly wraps, or customize the Shiba Badge in Details.',
     source: shibaDogCoatSource,
     defaultOrnaments: [
       {
@@ -168,7 +168,7 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
         presetId: 'shiba_badge',
         panel: 'coat_body',
         localXMm: 108,
-        localYMm: 295,
+        localYMm: 285,
         sizeMm: 36,
         rotationDeg: -90,
         liftMm: 0.5,

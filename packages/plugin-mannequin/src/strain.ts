@@ -264,7 +264,8 @@ export function auditMannequinFit(
       status: classify(chestEase),
     });
 
-    const backGarment = coat.height;
+    const coatMeta = (coat.metadata ?? {}) as Record<string, number | undefined>;
+    const backGarment = coatMeta.bodyHeight ?? coat.height;
     const backBody = mannequin.measurementsMm.torsoLength;
     const backEase = backGarment - backBody;
     measurements.push({
@@ -278,7 +279,10 @@ export function auditMannequinFit(
     });
 
     if (collar) {
-      const neckGarment = collar.width * 1.45;
+      const neckGarment =
+        (coatMeta.frontWrapLen ?? 0) > 10
+          ? collar.width + (coatMeta.frontWrapLen ?? 0) * 1.45
+          : collar.width * 1.45;
       const neckBody = mannequin.measurementsMm.neck;
       const neckEase = neckGarment - neckBody;
       measurements.push({

@@ -513,14 +513,15 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     const panelB = panels[panelBName];
     if (!panelA) throw new Error(`closure ${block.name}.panel_a references unknown '${panelAName}'`);
     if (!panelB) throw new Error(`closure ${block.name}.panel_b references unknown '${panelBName}'`);
-    if (panelA.name === panelB.name) {
-      throw new Error(`closure '${block.name}' must connect two distinct panels`);
-    }
-
     const lxA = lengthMm(props.x_a, `closure ${block.name}.x_a`);
     const lyA = lengthMm(props.y_a, `closure ${block.name}.y_a`);
     const lxB = lengthMm(props.x_b, `closure ${block.name}.x_b`);
     const lyB = lengthMm(props.y_b, `closure ${block.name}.y_b`);
+    if (panelA.name === panelB.name && Math.hypot(lxA - lxB, lyA - lyB) < 8) {
+      throw new Error(
+        `closure '${block.name}' on single panel '${panelA.name}' must connect two distinct overlap points (>= 8mm apart)`,
+      );
+    }
     const pointA = { x: panelA.x + lxA, y: panelA.y + lyA };
     const pointB = { x: panelB.x + lxB, y: panelB.y + lyB };
 

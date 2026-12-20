@@ -599,13 +599,17 @@ export function buildScenePanelMeshes(
         const coatBounds = coatPanel ? boundsOfPointSets([coatPanel.sewOutline ?? coatPanel.outline]) : null;
         const panelSewBounds = boundsOfPointSets([panel.sewOutline ?? panel.outline]);
         const coatMinY = coatBounds ? coatBounds.minY : 0;
-        const coatMaxY = coatBounds ? coatBounds.maxY : backSpanM * 1000;
+        const coatMeta = (coatPanel?.metadata ?? {}) as Record<string, number | undefined>;
+        const coatBodyHeightMm =
+          coatMeta.bodyHeight ?? (coatBounds ? coatBounds.maxY - coatBounds.minY : backSpanM * 1000);
+        const coatNeckTopY = coatMinY + coatBodyHeightMm;
         const coatCenterX = coatBounds ? (coatBounds.minX + coatBounds.maxX) * 0.5 : 0;
-        const coatHeightM = coatBounds ? (coatMaxY - coatMinY) * 0.001 : backSpanM;
+        const coatHeightM = coatBodyHeightMm * 0.001;
         const coatHalfWM = coatBounds ? (coatBounds.maxX - coatBounds.minX) * 0.0005 : 0.178;
         const coatOffM = (coatPanel?.bodyPlacement?.offsetMm ?? 10) * 0.001;
-        const coatMeta = (coatPanel?.metadata ?? {}) as Record<string, number | undefined>;
         const coatStrapCenterY = coatMeta.strapCenterY ?? coatHeightM * 560;
+        const hasCoatFrontWrap = (coatMeta.frontWrapLen ?? 0) > 10;
+        const coatShoulderYAbs = coatMinY + (coatMeta.shoulderY ?? coatBodyHeightMm - 18);
         // Coat front cradles cleanly around the neck-withers junction so the collar wraps naturally
         // and the full coat length covers smoothly all the way to the tail root.
         const zBackFront = zWithers + 0.010;
@@ -613,8 +617,10 @@ export function buildScenePanelMeshes(
         const zBellyExact = zBackRear + coatStrapCenterY * 0.001;
         const zSafeMax = zWithers - 0.006;
         const zSafeMin = cSlices[0].z + 0.018;
+        const zBrisketApex = cSlices[cSlices.length - 1].z;
+        const withersYRef = mannequin.landmarks.withers?.position.y ?? 0.395;
 
-        const mapCoatBackPoint = (
+        const mapTorsoOnly = (
           pxCoatMm: number,
           pyCoatMm: number,
           extraOffM = 0,
@@ -628,6 +634,77 @@ export function buildScenePanelMeshes(
           const theta = thetaForCanineArc(sl, Math.abs(dxMm) * 0.001, dir, effOff);
           const [wx, wy] = sampleCanineOffset(sl, theta, effOff);
           return [wx, wy, z];
+        };
+
+        // Helper: march exact isometric arc length `sM` along horizontal brisket ellipse `[dir*rx*cos(a), z0+rz*sin(a)]`
+        const marchFrontWrapEllipse = (
+          dir: 1 | -1,
+          rx: number,
+          z0: number,
+          rz: number,
+          sM: number,
+        ): { x: number; z: number; angle: number } => {
+          const segs = 48;
+          const maxAng = Math.PI * 0.92;
+          let acc = 0;
+          let prevX = dir * rx;
+          let prevZ = z0;
+          for (let i = 1; i <= segs; i += 1) {
+            const a = (i / segs) * maxAng;
+            const cx = dir * rx * Math.cos(a);
+            const cz = z0 + rz * Math.sin(a);
+            const seg = Math.hypot(cx - prevX, cz - prevZ);
+            if (acc + seg >= sM) {
+              const f = (sM - acc) / Math.max(1e-8, seg);
+              const prevA = ((i - 1) / segs) * maxAng;
+              return {
+                x: prevX + (cx - prevX) * f,
+                z: prevZ + (cz - prevZ) * f,
+                angle: prevA + (a - prevA) * f,
+              };
+            }
+            acc += seg;
+            prevX = cx;
+            prevZ = cz;
+          }
+          return { x: prevX, z: prevZ, angle: maxAng };
+        };
+
+        const mapCoatBackPoint = (
+          pxCoatMm: number,
+          pyCoatMm: number,
+          extraOffM = 0,
+        ): [number, number, number] => {
+          if (!hasCoatFrontWrap || pyCoatMm <= coatShoulderYAbs) {
+            return mapTorsoOnly(pxCoatMm, pyCoatMm, extraOffM);
+          }
+          // Integrated Barbour front chest wrap lobes: sweep isometrically forward from the shoulders
+          // around the Shiba's front neck & sternum, with left lobe overlapping cleanly +4.5mm over right!
+          const dxMm = pxCoatMm - coatCenterX;
+          const dir: 1 | -1 = dxMm <= 0 ? 1 : -1;
+          const base = mapTorsoOnly(pxCoatMm, coatShoulderYAbs, extraOffM);
+          const rx = Math.max(0.044, Math.abs(base[0]));
+          const yBase = base[1];
+          const z0 = base[2];
+          // Match the Shiba's front sternum curve cleanly while staying outside the neck-chest throat crease
+          const yNorm = Math.max(0, Math.min(1, (yBase - (withersYRef - 0.13)) / 0.09));
+          const zFrontPeak = zBrisketApex + coatOffM + 0.010 - yNorm * 0.005;
+          const rz = Math.max(0.048, zFrontPeak - z0);
+          const fwdM = (pyCoatMm - coatShoulderYAbs) * 0.001;
+          const res = marchFrontWrapEllipse(dir, rx, z0, rz, fwdM);
+          // Smoothly lift left front chest lobe (+4.5mm) outside right lobe at center-front overlap!
+          const overlapT = Math.max(0, Math.min(1, (res.angle - Math.PI * 0.25) / (Math.PI * 0.25)));
+          const layerLift = dir > 0 ? overlapT * 0.0045 : 0;
+          const nxOut = dir * Math.cos(res.angle);
+          const nzOut = Math.sin(res.angle);
+          const nLen = Math.hypot(nxOut, nzOut) || 1;
+          // Keep front chest wrap sitting proudly across the mid/upper sternum (never drooping under brisket)
+          const chestDropY = -0.008 * Math.sin(Math.min(res.angle, Math.PI * 0.5));
+          return [
+            res.x + (nxOut / nLen) * layerLift,
+            yBase + chestDropY,
+            res.z + (nzOut / nLen) * layerLift,
+          ];
         };
 
         if (bp.zone === 'dog_collar') {
@@ -652,7 +729,7 @@ export function buildScenePanelMeshes(
 
             // Exact matching anchor on `coat_body.neck` Bézier curve
             const dxCoatMm = sNorm * coatHalfNeckMm;
-            const yNeckMm = coatMaxY - 3 * uBez * (1 - uBez) * coatNeckDropMm;
+            const yNeckMm = coatNeckTopY - 3 * uBez * (1 - uBez) * coatNeckDropMm;
 
             const standFrac = 0.28;
             const standHeightM = Math.min(0.015, collarDepthM * standFrac * 0.9);

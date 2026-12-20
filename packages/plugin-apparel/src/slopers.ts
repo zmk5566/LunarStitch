@@ -577,22 +577,28 @@ export function buildDogCoatBack(
   const strapWidth = optLength(props, 'strap_width', 68, panelName);
   const strapCenterY = optLength(props, 'strap_y', height * 0.54, panelName);
   const chestTabHeight = optLength(props, 'chest_tab_height', 0, panelName);
+  const frontWrapLen = optLength(props, 'front_wrap_len', 0, panelName);
+  const frontWrapWidth = optLength(props, 'front_wrap_width', 66, panelName);
   const seamAllowanceMm = optSeamAllowance(props, panelName, 10);
 
   const cx = x + width / 2;
   const halfW = width / 2;
   const halfRump = rumpWidth / 2;
-  const halfFront = frontShoulderWidth / 2;
-  const halfNeck = Math.min(halfFront - 28, neckWidth / 2);
+  const hasFrontWrap = frontWrapLen > 10;
+  const halfNeck = Math.min(halfW - 36, neckWidth / 2);
+  const effWrapW = hasFrontWrap ? Math.min(frontWrapWidth, Math.max(36, halfW - halfNeck - 10)) : 0;
+  const halfFront = hasFrontWrap ? halfNeck + effWrapW : frontShoulderWidth / 2;
 
   const yRump = y;
   const yRumpCorner = y + Math.min(height * 0.22, 82);
   const yStrapBot = y + Math.max(yRumpCorner - y + 12, strapCenterY - strapWidth * 0.5);
   const yStrapTop = yStrapBot + strapWidth;
-  const hasChestTab = chestTabHeight > 1;
-  const yFrontTop = hasChestTab
-    ? y + height - Math.min(height * 0.05, 16)
-    : y + height - Math.min(height * 0.14, 52);
+  const hasChestTab = !hasFrontWrap && chestTabHeight > 1;
+  const yFrontTop = hasFrontWrap
+    ? y + height - 18
+    : hasChestTab
+      ? y + height - Math.min(height * 0.05, 16)
+      : y + height - Math.min(height * 0.14, 52);
   const yTop = y + height;
   const maxChestTab = Math.max(24, halfFront - halfNeck - 16);
   const effChestTab = hasChestTab ? Math.min(chestTabHeight, maxChestTab) : 0;
@@ -647,30 +653,66 @@ export function buildDogCoatBack(
     ...sideRightFront.slice(1),
   ]);
 
-  // Right front shoulder curve (silky Barbour curve when 3-piece, or straight chest tab when 4-piece)
+  // Right front shoulder / integrated Barbour front chest wrap lobe
   const chestRight: Point2D[] = hasChestTab ? [pFrontTopR, pChestTopR] : [pFrontTopR, pNeckR];
-  const frontRight = hasChestTab
-    ? dedupeAdjacent([
-        ...chestRight,
-        ...sampleCubicBezier(
-          {
-            p0: pChestTopR,
-            c1: { x: cx + halfFront - effChestTab - 10, y: yTop - 2 },
-            c2: { x: cx + halfNeck + 14, y: yTop },
-            p3: pNeckR,
-          },
-          8,
-        ).slice(1),
-      ])
-    : sampleCubicBezier(
+  let frontRight: Point2D[];
+  if (hasFrontWrap) {
+    const yTip = yTop + frontWrapLen;
+    const tipR = Math.min(effWrapW * 0.46, frontWrapLen * 0.4);
+    const pOutMidR: Point2D = { x: cx + halfFront, y: yTip - tipR };
+    const pInMidR: Point2D = { x: cx + halfNeck + 3, y: yTip - tipR };
+    const outRise = sampleCubicBezier(
+      {
+        p0: pFrontTopR,
+        c1: { x: cx + halfFront, y: yFrontTop + (pOutMidR.y - yFrontTop) * 0.35 },
+        c2: { x: cx + halfFront, y: yFrontTop + (pOutMidR.y - yFrontTop) * 0.7 },
+        p3: pOutMidR,
+      },
+      7,
+    );
+    const tipCurve = sampleCubicBezier(
+      {
+        p0: pOutMidR,
+        c1: { x: cx + halfFront, y: yTip + 4 },
+        c2: { x: cx + halfNeck + 3, y: yTip + 4 },
+        p3: pInMidR,
+      },
+      10,
+    );
+    const inDrop = sampleCubicBezier(
+      {
+        p0: pInMidR,
+        c1: { x: cx + halfNeck + 3, y: yTop + (pInMidR.y - yTop) * 0.65 },
+        c2: { x: cx + halfNeck + 1, y: yTop + (pInMidR.y - yTop) * 0.3 },
+        p3: pNeckR,
+      },
+      6,
+    );
+    frontRight = dedupeAdjacent([...outRise, ...tipCurve.slice(1), ...inDrop.slice(1)]);
+  } else if (hasChestTab) {
+    frontRight = dedupeAdjacent([
+      ...chestRight,
+      ...sampleCubicBezier(
         {
-          p0: pFrontTopR,
-          c1: { x: cx + halfFront - 6, y: yTop - 8 },
-          c2: { x: cx + halfNeck + 26, y: yTop + 2 },
+          p0: pChestTopR,
+          c1: { x: cx + halfFront - effChestTab - 10, y: yTop - 2 },
+          c2: { x: cx + halfNeck + 14, y: yTop },
           p3: pNeckR,
         },
-        12,
-      );
+        8,
+      ).slice(1),
+    ]);
+  } else {
+    frontRight = sampleCubicBezier(
+      {
+        p0: pFrontTopR,
+        c1: { x: cx + halfFront - 6, y: yTop - 8 },
+        c2: { x: cx + halfNeck + 26, y: yTop + 2 },
+        p3: pNeckR,
+      },
+      12,
+    );
+  }
 
   // Concave curved collar neckline (right -> left)
   const neck = sampleCubicBezier(
@@ -683,30 +725,66 @@ export function buildDogCoatBack(
     14,
   );
 
-  // Left front shoulder curve
+  // Left front shoulder / integrated Barbour front chest wrap lobe
   const chestLeft: Point2D[] = hasChestTab ? [pChestTopL, pFrontTopL] : [pNeckL, pFrontTopL];
-  const frontLeft = hasChestTab
-    ? dedupeAdjacent([
-        ...sampleCubicBezier(
-          {
-            p0: pNeckL,
-            c1: { x: cx - halfNeck - 14, y: yTop },
-            c2: { x: cx - halfFront + effChestTab + 10, y: yTop - 2 },
-            p3: pChestTopL,
-          },
-          8,
-        ),
-        ...chestLeft.slice(1),
-      ])
-    : sampleCubicBezier(
+  let frontLeft: Point2D[];
+  if (hasFrontWrap) {
+    const yTip = yTop + frontWrapLen;
+    const tipR = Math.min(effWrapW * 0.46, frontWrapLen * 0.4);
+    const pInMidL: Point2D = { x: cx - halfNeck - 3, y: yTip - tipR };
+    const pOutMidL: Point2D = { x: cx - halfFront, y: yTip - tipR };
+    const inRise = sampleCubicBezier(
+      {
+        p0: pNeckL,
+        c1: { x: cx - halfNeck - 1, y: yTop + (pInMidL.y - yTop) * 0.3 },
+        c2: { x: cx - halfNeck - 3, y: yTop + (pInMidL.y - yTop) * 0.65 },
+        p3: pInMidL,
+      },
+      6,
+    );
+    const tipCurve = sampleCubicBezier(
+      {
+        p0: pInMidL,
+        c1: { x: cx - halfNeck - 3, y: yTip + 4 },
+        c2: { x: cx - halfFront, y: yTip + 4 },
+        p3: pOutMidL,
+      },
+      10,
+    );
+    const outDrop = sampleCubicBezier(
+      {
+        p0: pOutMidL,
+        c1: { x: cx - halfFront, y: yFrontTop + (pOutMidL.y - yFrontTop) * 0.7 },
+        c2: { x: cx - halfFront, y: yFrontTop + (pOutMidL.y - yFrontTop) * 0.35 },
+        p3: pFrontTopL,
+      },
+      7,
+    );
+    frontLeft = dedupeAdjacent([...inRise, ...tipCurve.slice(1), ...outDrop.slice(1)]);
+  } else if (hasChestTab) {
+    frontLeft = dedupeAdjacent([
+      ...sampleCubicBezier(
         {
           p0: pNeckL,
-          c1: { x: cx - halfNeck - 26, y: yTop + 2 },
-          c2: { x: cx - halfFront + 6, y: yTop - 8 },
-          p3: pFrontTopL,
+          c1: { x: cx - halfNeck - 14, y: yTop },
+          c2: { x: cx - halfFront + effChestTab + 10, y: yTop - 2 },
+          p3: pChestTopL,
         },
-        12,
-      );
+        8,
+      ),
+      ...chestLeft.slice(1),
+    ]);
+  } else {
+    frontLeft = sampleCubicBezier(
+      {
+        p0: pNeckL,
+        c1: { x: cx - halfNeck - 26, y: yTop + 2 },
+        c2: { x: cx - halfFront + 6, y: yTop - 8 },
+        p3: pFrontTopL,
+      },
+      12,
+    );
+  }
 
   // Left flank (front -> strap -> rear in CCW outline)
   const sideLeftFront = sampleCubicBezier(
@@ -746,7 +824,7 @@ export function buildDogCoatBack(
 
   return {
     width,
-    height,
+    height: hasFrontWrap ? height + frontWrapLen : height,
     outline,
     sewOutline,
     seamAllowanceMm,
@@ -766,14 +844,18 @@ export function buildDogCoatBack(
     },
     metadata: {
       sloper: 'dog_coat_back',
+      bodyHeight: height,
       neckWidth,
       neckDrop,
       rumpWidth,
-      frontShoulderWidth,
+      frontShoulderWidth: halfFront * 2,
       strapWidth,
       strapCenterY,
       chestTabHeight: effChestTab,
       chestTabY: yFrontTop - y,
+      shoulderY: yFrontTop - y,
+      frontWrapLen: hasFrontWrap ? frontWrapLen : 0,
+      frontWrapWidth: effWrapW,
     },
   };
 }
