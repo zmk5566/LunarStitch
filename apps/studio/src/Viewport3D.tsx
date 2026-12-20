@@ -164,7 +164,12 @@ interface Viewport3DProps {
   onSelectOrnament?: (id: string | null) => void;
   selectedClosureName?: string | null;
   onSelectClosure?: (closureName: string | null) => void;
-  onAdjustClosure?: (closureName: string, offsetMm: number, stackThicknessMm?: number) => void;
+  onAdjustClosure?: (
+    closureName: string,
+    offsetMm: number,
+    stackThicknessMm?: number,
+    commit?: boolean,
+  ) => void;
   onToggleClosureEngaged?: (closureName: string, engaged: boolean) => void;
   onSaveClosureAdjustments?: () => void;
 }
@@ -421,11 +426,6 @@ export function Viewport3D({
     }
   }, [projectKey, defaultArmMode, onChangeArmDisplayMode]);
 
-  useEffect(() => {
-    if (!techMode && displayMode === 'mesh') {
-      setDisplayMode('material');
-    }
-  }, [techMode, displayMode]);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const textureLibRef = useRef<StudioSurfaceTextureLibrary | null>(null);
@@ -3011,7 +3011,7 @@ export function Viewport3D({
                           type="button"
                           className={Math.abs(curOff - p.off) < 1.2 ? 'active' : ''}
                           style={{ padding: '2px 7px', fontSize: 11 }}
-                          onClick={() => onAdjustClosure(cl.name, p.off)}
+                          onClick={() => onAdjustClosure(cl.name, p.off, undefined, true)}
                         >
                           {p.label}
                         </button>
@@ -3025,7 +3025,25 @@ export function Viewport3D({
                         max={halfRange}
                         step={0.5}
                         value={curOff}
-                        onChange={(e) => onAdjustClosure(cl.name, Number(e.target.value))}
+                        onChange={(e) =>
+                          onAdjustClosure(cl.name, Number(e.target.value), undefined, false)
+                        }
+                        onPointerUp={(e) =>
+                          onAdjustClosure(
+                            cl.name,
+                            Number((e.currentTarget as HTMLInputElement).value),
+                            undefined,
+                            true,
+                          )
+                        }
+                        onKeyUp={(e) =>
+                          onAdjustClosure(
+                            cl.name,
+                            Number((e.currentTarget as HTMLInputElement).value),
+                            undefined,
+                            true,
+                          )
+                        }
                         style={{ width: '100%', minWidth: 0 }}
                       />
                     </div>
@@ -3105,44 +3123,89 @@ export function Viewport3D({
         </div>
       )}
 
-      {techMode && displayMode === 'mesh' && (
-        <div className="viewport-subbar" role="region" aria-label="CDT 2D Mesher controls">
+      {displayMode === 'mesh' && (
+        <div className="viewport-subbar" role="region" aria-label="Cloth mesh density controls">
           <div className="viewport-bar-group">
             <strong className="subbar-title">
-              {meshQuality ? 'CDT 2D Mesher' : 'Scanline Fallback'}
+              {techMode
+                ? meshQuality
+                  ? 'CDT 2D Mesher'
+                  : 'Scanline Fallback'
+                : 'Cloth Mesh'}
             </strong>
             <span className="mono-val" style={{ color: 'var(--muted)' }}>
-              {meshQuality
-                ? `${meshQuality.totalTriangles} tris · min ${meshQuality.globalMinAngleDeg.toFixed(1)}° · ${meshQuality.totalDartSlits} darts`
-                : `${panelMeshes.reduce((s, m) => s + m.indices.length / 3, 0)} tris · plugin-mesher off`}
+              {techMode
+                ? meshQuality
+                  ? `${meshQuality.totalTriangles} tris · min ${meshQuality.globalMinAngleDeg.toFixed(1)}° · ${meshQuality.totalDartSlits} darts`
+                  : `${panelMeshes.reduce((s, m) => s + m.indices.length / 3, 0)} tris · plugin-mesher off`
+                : `${meshQuality?.totalTriangles ?? panelMeshes.reduce((s, m) => s + m.indices.length / 3, 0)} faces`}
             </span>
           </div>
           {mesherConfig && (
             <div className="mesher-hud-controls">
-              <label>
-                Spacing{' '}
-                <span className="mono-val">
-                  {meshQuality?.targetSpacingMm ?? mesherConfig.targetSpacingMm}mm
-                </span>
-              </label>
-              <input
-                type="range"
-                min={10}
-                max={38}
-                step={2}
-                aria-label="CDT mesh target spacing"
-                value={meshQuality?.targetSpacingMm ?? mesherConfig.targetSpacingMm}
-                onChange={(e) =>
-                  onUpdateMesherConfig({ targetSpacingMm: Number(e.target.value) })
-                }
-              />
-              <button
-                className={mesherConfig.cutDarts ? 'active-chip' : ''}
-                onClick={() => onUpdateMesherConfig({ cutDarts: !mesherConfig.cutDarts })}
-                title="Physically cut open dart V-slits in the 2D CDT mesh"
-              >
-                Dart Slits: {mesherConfig.cutDarts ? 'ON' : 'OFF'}
-              </button>
+              {techMode ? (
+                <>
+                  <label>
+                    Spacing{' '}
+                    <span className="mono-val">
+                      {meshQuality?.targetSpacingMm ?? mesherConfig.targetSpacingMm}mm
+                    </span>
+                  </label>
+                  <input
+                    type="range"
+                    min={10}
+                    max={38}
+                    step={2}
+                    aria-label="CDT mesh target spacing"
+                    value={meshQuality?.targetSpacingMm ?? mesherConfig.targetSpacingMm}
+                    onChange={(e) =>
+                      onUpdateMesherConfig({ targetSpacingMm: Number(e.target.value) })
+                    }
+                  />
+                  <button
+                    className={mesherConfig.cutDarts ? 'active-chip' : ''}
+                    onClick={() => onUpdateMesherConfig({ cutDarts: !mesherConfig.cutDarts })}
+                    title="Physically cut open dart V-slits in the 2D CDT mesh"
+                  >
+                    Dart Slits: {mesherConfig.cutDarts ? 'ON' : 'OFF'}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="segmented-control" role="group" aria-label="Cloth mesh density">
+                    {[
+                      { label: 'Draft (28mm)', mm: 28 },
+                      { label: 'Standard (22mm)', mm: 22 },
+                      { label: 'Fine (14mm)', mm: 14 },
+                      { label: 'Ultra (10mm)', mm: 10 },
+                    ].map((preset) => {
+                      const curMm = meshQuality?.targetSpacingMm ?? mesherConfig.targetSpacingMm;
+                      const active =
+                        (preset.mm === 28 && curMm >= 25) ||
+                        (preset.mm === 22 && curMm >= 18 && curMm < 25) ||
+                        (preset.mm === 14 && curMm >= 12 && curMm < 18) ||
+                        (preset.mm === 10 && curMm < 12);
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          className={active ? 'active' : ''}
+                          onClick={() => onUpdateMesherConfig({ targetSpacingMm: preset.mm })}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDisplayMode('material')}
+                    title="Return to shaded fabric drape view"
+                  >
+                    Done
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -3182,6 +3245,69 @@ export function Viewport3D({
               {techMode ? 'Pro' : 'Settle'}
             </button>
           </div>
+          {mesherConfig && (() => {
+            const curMm = meshQuality?.targetSpacingMm ?? mesherConfig.targetSpacingMm;
+            const curBucket =
+              curMm === 28
+                ? '28'
+                : curMm === 22
+                  ? '22'
+                  : curMm === 14
+                    ? '14'
+                    : curMm === 10
+                      ? '10'
+                      : String(curMm);
+            return (
+              <div
+                className="bar-chip"
+                style={{ gap: 4, padding: '2px 5px 2px 7px' }}
+                title="Adjust cloth mesh slicing density (Draft 28mm · Std 22mm · Fine 14mm · Ultra 10mm) or preview triangle mesh"
+              >
+                <select
+                  className="pane-chip-select"
+                  aria-label="Simulation mesh detail"
+                  value={curBucket}
+                  onChange={(e) =>
+                    onUpdateMesherConfig({ targetSpacingMm: Number(e.target.value) })
+                  }
+                >
+                  <option value="28">Mesh: Draft</option>
+                  <option value="22">Mesh: Std</option>
+                  <option value="14">Mesh: Fine</option>
+                  <option value="10">Mesh: Ultra</option>
+                  {curBucket !== '28' &&
+                    curBucket !== '22' &&
+                    curBucket !== '14' &&
+                    curBucket !== '10' && <option value={curBucket}>Mesh: {curMm}mm</option>}
+                </select>
+                <button
+                  type="button"
+                  aria-label="Toggle mesh wireframe"
+                  aria-pressed={displayMode === 'mesh'}
+                  className={displayMode === 'mesh' ? 'active-chip' : ''}
+                  style={{
+                    padding: '1px 5px',
+                    fontSize: 11,
+                    lineHeight: 1.2,
+                    border: 'none',
+                    background: displayMode === 'mesh' ? 'var(--accent-dim)' : 'transparent',
+                    color: displayMode === 'mesh' ? 'var(--accent)' : 'var(--muted)',
+                    borderRadius: 4,
+                  }}
+                  onClick={() =>
+                    setDisplayMode((prev) => (prev === 'mesh' ? 'material' : 'mesh'))
+                  }
+                  title={
+                    displayMode === 'mesh'
+                      ? 'Hide triangle mesh overlay'
+                      : 'Show triangle mesh slicing overlay'
+                  }
+                >
+                  ▦
+                </button>
+              </div>
+            );
+          })()}
           <button
             className={simRunning ? 'sim-running' : 'primary'}
             onClick={onToggleSimRunning}

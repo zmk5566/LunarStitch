@@ -92,6 +92,7 @@ export class PhysicsService extends Service {
   private boundSignature = '';
   private simMode: PhysicsSimulationMode = 'pre-wrap';
   private activeSolverMode: SolverMode = 'interactive';
+  private solverNeedsWorkerHydrate = false;
   private lastSnapshot: PhysicsFrameSnapshot | null = null;
   private lastProReport: ProSolveReport | null = null;
   private lastExternalResult: ProBridgeResultPayload | null = null;
@@ -318,6 +319,7 @@ export class PhysicsService extends Service {
       mode,
       pointMasses,
     });
+    this.solverNeedsWorkerHydrate = false;
     this.simMode = mode;
     this.lastSnapshot = this.buildSnapshot(this.solver.getTelemetry(), false);
     return this.lastSnapshot;
@@ -349,7 +351,24 @@ export class PhysicsService extends Service {
     return this.solver;
   }
 
+  private syncMainSolverFromWorkerIfNeeded(): void {
+    if (!this.solverNeedsWorkerHydrate) return;
+    const prevSnap = this.lastSnapshot;
+    this.solverNeedsWorkerHydrate = false;
+    if (!prevSnap) return;
+    const solver = this.ensureInitialized(this.activeSolverMode);
+    if (!solver) return;
+    solver.hydrateFromPanelMeshes(prevSnap.panelMeshes, Math.max(1.0, prevSnap.simTimeSeconds));
+    for (const st of prevSnap.closureStates ?? []) {
+      solver.setClosureEngaged(st.name, st.engaged);
+      if ((st.adjustRangeMm ?? 0) > 1e-3 || st.stackThicknessMm !== undefined) {
+        solver.setClosureAdjustment(st.name, st.activeOffsetMm ?? 0, st.stackThicknessMm);
+      }
+    }
+  }
+
   step(dtSeconds = 1 / 60, computeFullCollisionAudit = false): PhysicsFrameSnapshot | null {
+    this.syncMainSolverFromWorkerIfNeeded();
     const solver = this.ensureInitialized();
     if (!solver) return null;
     const telemetry = solver.step(dtSeconds);
@@ -476,6 +495,7 @@ export class PhysicsService extends Service {
   reset(): void {
     this.solver?.reset();
     this.solver = null;
+    this.solverNeedsWorkerHydrate = false;
     this.boundSignature = '';
     this.lastSnapshot = null;
     this.lastProReport = null;
@@ -484,6 +504,7 @@ export class PhysicsService extends Service {
   }
 
   beginGrab(panelName: string, localVertexIdx: number, target: [number, number, number]): void {
+    this.syncMainSolverFromWorkerIfNeeded();
     this.solver?.beginGrab(panelName, localVertexIdx, target);
   }
 
@@ -496,6 +517,7 @@ export class PhysicsService extends Service {
   }
 
   setAllClosuresEngaged(engaged: boolean): PhysicsFrameSnapshot | null {
+    this.syncMainSolverFromWorkerIfNeeded();
     const prevSnap = this.lastSnapshot;
     if (!this.solver) {
       this.activeSolverMode = 'interactive';
@@ -514,6 +536,7 @@ export class PhysicsService extends Service {
   }
 
   setClosureEngaged(closureName: string, engaged: boolean): PhysicsFrameSnapshot | null {
+    this.syncMainSolverFromWorkerIfNeeded();
     const prevSnap = this.lastSnapshot;
     if (!this.solver) {
       this.activeSolverMode = 'interactive';
@@ -536,6 +559,7 @@ export class PhysicsService extends Service {
     offsetMm: number,
     stackThicknessMm?: number,
   ): PhysicsFrameSnapshot | null {
+    this.syncMainSolverFromWorkerIfNeeded();
     const prevSnap = this.lastSnapshot;
     if (!this.solver) {
       this.activeSolverMode = 'interactive';
@@ -551,6 +575,48 @@ export class PhysicsService extends Service {
     solver.setClosureAdjustment(closureName, offsetMm, stackThicknessMm);
     this.lastSnapshot = this.buildSnapshot(solver.getTelemetry(), false);
     return this.lastSnapshot;
+  }
+
+  /**
+   * Lightweight non-stepping closure state preview on the active snapshot (60fps slider drag in Settle/Pro mode
+   * without resetting draped meshes or booting the user back to Interactive mode).
+   */
+  previewClosureState(
+    patch:
+      | { kind: 'adjust'; closureName: string; offsetMm: number; stackThicknessMm?: number }
+      | { kind: 'engage'; closureName: string; engaged: boolean }
+      | { kind: 'engageAll'; engaged: boolean },
+  ): PhysicsFrameSnapshot | null {
+    const snap = this.lastSnapshot;
+    if (!snap || !snap.closureStates) return snap;
+    const nextClosures = snap.closureStates.map((st) => {
+      if (patch.kind === 'engageAll') {
+        return { ...st, engaged: patch.engaged };
+      }
+      if (st.name !== patch.closureName) return st;
+      if (patch.kind === 'engage') {
+        return { ...st, engaged: patch.engaged };
+      }
+      const range = st.adjustRangeMm ?? 0;
+      const halfRange = range * 0.5;
+      const clampedOff = range > 1e-3 ? Math.max(-halfRange, Math.min(halfRange, patch.offsetMm)) : 0;
+      const effLen =
+        st.baseWorkingLengthMm !== undefined ? st.baseWorkingLengthMm + clampedOff : st.effectiveLengthMm;
+      const tailLen =
+        st.cutLengthMm !== undefined && effLen !== undefined
+          ? Math.max(0, st.cutLengthMm - effLen)
+          : st.tailLengthMm;
+      return {
+        ...st,
+        activeOffsetMm: clampedOff,
+        ...(effLen !== undefined ? { effectiveLengthMm: effLen } : {}),
+        ...(tailLen !== undefined ? { tailLengthMm: tailLen } : {}),
+        ...(patch.stackThicknessMm !== undefined ? { stackThicknessMm: patch.stackThicknessMm } : {}),
+      };
+    });
+    const updated: PhysicsFrameSnapshot = { ...snap, closureStates: nextClosures };
+    this.lastSnapshot = updated;
+    return updated;
   }
 
   getClosureStates(): ClosureLiveState[] {
@@ -615,6 +681,7 @@ export class PhysicsService extends Service {
     }
     this.simMode = options.mode;
     this.activeSolverMode = options.mode === 'pro' ? 'pro' : 'interactive';
+    this.solverNeedsWorkerHydrate = true;
     if (options.proReport !== undefined) {
       this.lastProReport = options.proReport;
     }

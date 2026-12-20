@@ -1,4 +1,4 @@
-import type { CompiledSupportForm, SolverIR } from '@lunarstitch/core';
+import type { CompiledSupportForm, PanelMesh3D, SolverIR } from '@lunarstitch/core';
 import type { CompiledMannequin } from '@lunarstitch/plugin-mannequin';
 import {
   UnifiedAvbdThinShellSolver,
@@ -26,8 +26,15 @@ export type AvbdWorkerRequest =
       maxVelocityMs?: number;
       kineticEnergyJ?: number;
       progressEvery?: number;
+      warmStart?: boolean;
     }
   | { type: 'cancelPro' }
+  | {
+      type: 'hydrate';
+      id: number;
+      panelMeshes: PanelMesh3D[];
+      simTimeSeconds: number;
+    }
   | {
       type: 'beginGrab';
       id: number;
@@ -38,6 +45,12 @@ export type AvbdWorkerRequest =
   | { type: 'moveGrab'; target: [number, number, number] }
   | { type: 'endGrab' }
   | { type: 'setAllClosuresEngaged'; id: number; engaged: boolean }
+  | {
+      type: 'setClosureEngaged';
+      id: number;
+      closureName: string;
+      engaged: boolean;
+    }
   | {
       type: 'setClosureAdjustment';
       id: number;
@@ -113,19 +126,23 @@ async function runChunkedProSolve(
   maxVThresh: number,
   keThresh: number,
   progressEvery: number,
+  warmStart = false,
 ): Promise<void> {
   if (!solver) {
     postTransfer({ type: 'error', id, message: 'AVBD worker solver is not initialized.' });
     return;
   }
   proCancelRequested = false;
-  solver.reset();
+  if (!warmStart) {
+    solver.reset();
+  }
   const t0 = performance.now();
   const history: ProSolveReport['history'] = [];
   let tel = solver.getTelemetry();
   let converged = false;
   let stableStreak = 0;
   let frame = 0;
+  const minFramesBeforeConverge = warmStart ? 18 : 15;
 
   while (frame < maxFrames) {
     if (proCancelRequested) break;
@@ -148,7 +165,12 @@ async function runChunkedProSolve(
         tel.rmsVelocityMs <= maxVThresh * 0.2 &&
         tel.kineticEnergyJ <= keThresh * 0.05 &&
         tel.maxVelocityMs <= maxVThresh * 1.6;
-      if (tel.stitchProgress >= 0.999 && tel.simTimeSeconds >= 0.25 && (peakQuiet || globalQuiet)) {
+      if (
+        fNum >= minFramesBeforeConverge &&
+        tel.stitchProgress >= 0.999 &&
+        tel.simTimeSeconds >= 0.25 &&
+        (peakQuiet || globalQuiet)
+      ) {
         stableStreak += 1;
         if (stableStreak >= 6) {
           converged = true;
@@ -244,6 +266,11 @@ if (typeof workerScope !== 'undefined' && typeof (globalThis as { postMessage?: 
         postTransfer({ type: 'frame', id: msg.id, frame: packFrame(solver, tel) });
         return;
       }
+      if (msg.type === 'hydrate') {
+        solver.hydrateFromPanelMeshes(msg.panelMeshes, msg.simTimeSeconds);
+        postTransfer({ type: 'frame', id: msg.id, frame: packFrame(solver) });
+        return;
+      }
       if (msg.type === 'beginGrab') {
         solver.beginGrab(msg.panelName, msg.localVertexIdx, msg.target);
         postTransfer({ type: 'frame', id: msg.id, frame: packFrame(solver) });
@@ -251,6 +278,11 @@ if (typeof workerScope !== 'undefined' && typeof (globalThis as { postMessage?: 
       }
       if (msg.type === 'setAllClosuresEngaged') {
         solver.setAllClosuresEngaged(msg.engaged);
+        postTransfer({ type: 'frame', id: msg.id, frame: packFrame(solver) });
+        return;
+      }
+      if (msg.type === 'setClosureEngaged') {
+        solver.setClosureEngaged(msg.closureName, msg.engaged);
         postTransfer({ type: 'frame', id: msg.id, frame: packFrame(solver) });
         return;
       }
@@ -272,6 +304,7 @@ if (typeof workerScope !== 'undefined' && typeof (globalThis as { postMessage?: 
           msg.maxVelocityMs ?? 0.02,
           msg.kineticEnergyJ ?? 5e-5,
           msg.progressEvery ?? 6,
+          Boolean(msg.warmStart),
         );
       }
     } catch (error) {

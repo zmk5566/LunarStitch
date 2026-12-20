@@ -295,6 +295,19 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const [solverMode, setSolverMode] = useState<SolverMode>('interactive');
   const [simRunning, setSimRunning] = useState(false);
   const [proSolving, setProSolving] = useState(false);
+  const [proRunNonce, setProRunNonce] = useState(0);
+  const proWorkerReadySigRef = useRef<string>('');
+  const proWarmStartRef = useRef<boolean>(false);
+  const pendingProClosuresRef = useRef<
+    Array<{
+      name: string;
+      engaged: boolean;
+      activeOffsetMm?: number;
+      stackThicknessMm?: number;
+      adjustRangeMm?: number;
+    }>
+  >([]);
+  const pendingMeshResumeRef = useRef<'interactive' | 'pro' | null>(null);
   const [proProgress, setProProgress] = useState<{
     frame: number;
     maxFrames: number;
@@ -504,6 +517,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
 
   const stopAndResetPhysics = useCallback(() => {
     workerClientRef.current?.cancelPro();
+    proWorkerReadySigRef.current = '';
+    proWarmStartRef.current = false;
+    pendingProClosuresRef.current = [];
     setSimRunning(false);
     setProSolving(false);
     setProProgress(null);
@@ -750,24 +766,45 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     let cancelled = false;
 
     if (proSolving) {
-      const maxProFrames = 240;
+      const isWarmStart = proWarmStartRef.current;
+      const maxProFrames = isWarmStart ? 150 : 240;
       let peakPercent = 2;
       const client = workerClientRef.current;
       const svc = runtime.physics;
       const initBundle = svc?.getWorkerInitBundle() ?? null;
 
       if (client && client.isOffThread() && svc && initBundle) {
+        const bundleSig =
+          `${initBundle.solverIr.totalVertices}:${initBundle.solverIr.totalTriangles}:` +
+          `${initBundle.solverIr.totalSeamZippers}:${initBundle.solverIr.arrangementMode}:` +
+          `${initBundle.pointMasses.length}`;
+        const canReuseWorker = isWarmStart && proWorkerReadySigRef.current === bundleSig;
+        const prevSnapBeforeWarm = isWarmStart ? svc.getLastSnapshot() : null;
+        const targetClosures =
+          pendingProClosuresRef.current.length > 0
+            ? pendingProClosuresRef.current
+            : (svc.getLastSnapshot()?.closureStates ?? []);
+
         void (async () => {
           try {
-            await client.init(
-              initBundle.solverIr,
-              initBundle.mannequins,
-              initBundle.supportForms,
-              { mode: 'pro', pointMasses: initBundle.pointMasses },
-            );
-            // Preserve any live designer closure length/shank adjustments into the Pro solve!
-            const liveAdjusts = svc.getLastSnapshot()?.closureStates ?? [];
-            for (const st of liveAdjusts) {
+            if (!canReuseWorker) {
+              await client.init(
+                initBundle.solverIr,
+                initBundle.mannequins,
+                initBundle.supportForms,
+                { mode: 'pro', pointMasses: initBundle.pointMasses },
+              );
+              if (isWarmStart && prevSnapBeforeWarm) {
+                await client.hydrate(
+                  prevSnapBeforeWarm.panelMeshes,
+                  Math.max(1.0, prevSnapBeforeWarm.simTimeSeconds),
+                );
+              }
+              proWorkerReadySigRef.current = bundleSig;
+            }
+            // Synchronize BOTH individual engaged state AND length/shank offsets into the Pro worker!
+            for (const st of targetClosures) {
+              await client.setClosureEngaged(st.name, st.engaged);
               if ((st.adjustRangeMm ?? 0) > 1e-3 || st.stackThicknessMm !== undefined) {
                 await client.setClosureAdjustment(
                   st.name,
@@ -782,7 +819,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 maxFrames: maxProFrames,
                 maxVelocityMs: 0.025,
                 kineticEnergyJ: 8e-5,
-                progressEvery: 6,
+                progressEvery: isWarmStart ? 4 : 6,
+                warmStart: isWarmStart,
               },
               (upd) => {
                 if (cancelled) return;
@@ -795,20 +833,24 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 setPhysicsSnapshot(snap);
                 let rawPct: number;
                 let phase: string;
-                if (snap.stitchProgress < 0.99) {
+                if (!isWarmStart && snap.stitchProgress < 0.99) {
                   phase = 'Worker: Stitching darts & seams…';
                   rawPct = 3 + snap.stitchProgress * 42;
                 } else {
-                  phase = 'Worker: Converging quasi-static equilibrium…';
-                  const frameFrac = Math.min(1, snap.tick / maxProFrames);
+                  phase = isWarmStart
+                    ? 'Worker: Re-settling clasp equilibrium…'
+                    : 'Worker: Converging quasi-static equilibrium…';
+                  const frameFrac = Math.min(1, upd.frameIndex / maxProFrames);
                   const vClamped = Math.max(0.02, Math.min(0.6, snap.maxVelocityMs));
                   const velFrac =
                     (Math.log(0.6) - Math.log(vClamped)) / (Math.log(0.6) - Math.log(0.02));
-                  rawPct = 45 + 54 * Math.max(frameFrac, Math.max(0, Math.min(1, velFrac)));
+                  rawPct = isWarmStart
+                    ? 12 + 87 * Math.max(frameFrac, Math.max(0, Math.min(1, velFrac)))
+                    : 45 + 54 * Math.max(frameFrac, Math.max(0, Math.min(1, velFrac)));
                 }
                 peakPercent = Math.min(99, Math.max(peakPercent, Math.round(rawPct)));
                 setProProgress({
-                  frame: snap.tick,
+                  frame: upd.frameIndex,
                   maxFrames: maxProFrames,
                   percent: peakPercent,
                   phase,
@@ -935,11 +977,21 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       cancelled = true;
       cancelAnimationFrame(rafId);
     };
-  }, [simRunning, proSolving, runtime]);
+  }, [simRunning, proSolving, proRunNonce, runtime]);
 
   const handleChangeSolverMode = useCallback(
     (nextMode: SolverMode) => {
       if (proSolving || nextMode === solverMode) return;
+      const savedClosures = runtime.physics?.getLastSnapshot()?.closureStates ?? [];
+      proWorkerReadySigRef.current = '';
+      proWarmStartRef.current = false;
+      pendingProClosuresRef.current = savedClosures.map((st) => ({
+        name: st.name,
+        engaged: st.engaged,
+        activeOffsetMm: st.activeOffsetMm,
+        stackThicknessMm: st.stackThicknessMm,
+        adjustRangeMm: st.adjustRangeMm,
+      }));
       setSimRunning(false);
       setProSolving(false);
       setProProgress(null);
@@ -959,25 +1011,83 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     void runtime.vfs.walk('/').then(setVfsFiles);
   }, [runtime]);
 
-  const startProSolve = useCallback(() => {
-    if (!runtime.physics) return;
-    setSimRunning(false);
-    setGrabMode(false);
-    setSolverMode('pro');
-    runtime.physics.setMode('pro');
-    const initSnap = runtime.physics.initializeFromScene({ mode: 'pro' });
-    if (initSnap) setPhysicsSnapshot(initSnap);
-    setProProgress({
-      frame: 0,
-      maxFrames: 240,
-      percent: 2,
-      phase: 'Initializing AVBD 3×3 Hessian solver…',
-      maxVelocityMs: 0,
-      seamMeanMm: initSnap?.seamGapSummary.meanGapMm ?? 0,
-      kineticEnergyJ: 0,
-    });
-    setProSolving(true);
-  }, [runtime]);
+  const startProSolve = useCallback(
+    (options?: {
+      warmStart?: boolean;
+      closureOverrides?: Array<{
+        name: string;
+        engaged: boolean;
+        activeOffsetMm?: number;
+        stackThicknessMm?: number;
+        adjustRangeMm?: number;
+      }>;
+    }) => {
+      if (!runtime.physics) return;
+      const existingSnap = runtime.physics.getLastSnapshot();
+      const preservedClosures =
+        options?.closureOverrides ??
+        existingSnap?.closureStates ??
+        pendingProClosuresRef.current;
+      pendingProClosuresRef.current = preservedClosures.map((st) => ({
+        name: st.name,
+        engaged: st.engaged,
+        activeOffsetMm: st.activeOffsetMm,
+        stackThicknessMm: st.stackThicknessMm,
+        adjustRangeMm: st.adjustRangeMm,
+      }));
+      const canWarm = Boolean(options?.warmStart && existingSnap);
+      proWarmStartRef.current = canWarm;
+
+      setSimRunning(false);
+      setGrabMode(false);
+      setSolverMode('pro');
+      runtime.physics.setMode('pro');
+
+      let baseSnap = existingSnap;
+      if (!canWarm) {
+        baseSnap = runtime.physics.initializeFromScene({ mode: 'pro' });
+        for (const st of pendingProClosuresRef.current) {
+          runtime.physics.setClosureEngaged(st.name, st.engaged);
+          if ((st.adjustRangeMm ?? 0) > 1e-3 || st.stackThicknessMm !== undefined) {
+            baseSnap = runtime.physics.setClosureAdjustment(
+              st.name,
+              st.activeOffsetMm ?? 0,
+              st.stackThicknessMm,
+            );
+          }
+        }
+        if (baseSnap) setPhysicsSnapshot(baseSnap);
+      } else if (!workerClientRef.current?.isOffThread()) {
+        // Inline main-thread warm-start fallback
+        for (const st of pendingProClosuresRef.current) {
+          runtime.physics.setClosureEngaged(st.name, st.engaged);
+          if ((st.adjustRangeMm ?? 0) > 1e-3 || st.stackThicknessMm !== undefined) {
+            baseSnap = runtime.physics.setClosureAdjustment(
+              st.name,
+              st.activeOffsetMm ?? 0,
+              st.stackThicknessMm,
+            );
+          }
+        }
+        if (baseSnap) setPhysicsSnapshot(baseSnap);
+      }
+
+      setProProgress({
+        frame: 0,
+        maxFrames: canWarm ? 150 : 240,
+        percent: canWarm ? 10 : 2,
+        phase: canWarm
+          ? 'Re-settling clasp equilibrium…'
+          : 'Initializing AVBD 3×3 Hessian solver…',
+        maxVelocityMs: baseSnap?.maxVelocityMs ?? 0,
+        seamMeanMm: baseSnap?.seamGapSummary.meanGapMm ?? 0,
+        kineticEnergyJ: baseSnap?.kineticEnergyJ ?? 0,
+      });
+      setProSolving(true);
+      setProRunNonce((n) => n + 1);
+    },
+    [runtime],
+  );
 
   const handleToggleSimRunning = useCallback(() => {
     if (!runtime.physics) return;
@@ -1877,59 +1987,103 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     const svc = runtime.physics;
     if (!svc) return;
     let snap = svc.getLastSnapshot();
+    const states = snap?.closureStates ?? [];
+    const anyEngaged = states.length > 0 ? states.some((c) => c.engaged) : true;
+    const nextEngaged = !anyEngaged;
+
+    if (solverMode === 'pro') {
+      if (!snap) {
+        snap = svc.initializeFromScene({ mode: 'pro' });
+      }
+      const preview = svc.previewClosureState({ kind: 'engageAll', engaged: nextEngaged });
+      if (preview) setPhysicsSnapshot(preview);
+      startProSolve({
+        warmStart: Boolean(snap),
+        closureOverrides: preview?.closureStates,
+      });
+      return;
+    }
+
     if (!snap) {
       setSolverMode('interactive');
       svc.setMode('interactive');
       snap = svc.initializeFromScene({ mode: 'interactive' });
       if (snap) setPhysicsSnapshot(snap);
-    } else if (solverMode === 'pro') {
-      setSolverMode('interactive');
     }
-    const states = snap?.closureStates ?? [];
-    const anyEngaged = states.some((c) => c.engaged);
-    const nextSnap = svc.setAllClosuresEngaged(!anyEngaged);
+    const nextSnap = svc.setAllClosuresEngaged(nextEngaged);
     if (nextSnap) setPhysicsSnapshot(nextSnap);
     if (!simRunning) setSimRunning(true);
-  }, [runtime, simRunning, solverMode]);
+  }, [runtime, simRunning, solverMode, startProSolve]);
 
   const handleToggleClosureEngaged = useCallback(
     (closureName: string, engaged: boolean) => {
       const svc = runtime.physics;
       if (!svc) return;
       let snap = svc.getLastSnapshot();
+
+      if (solverMode === 'pro') {
+        if (!snap) {
+          snap = svc.initializeFromScene({ mode: 'pro' });
+        }
+        const preview = svc.previewClosureState({ kind: 'engage', closureName, engaged });
+        if (preview) setPhysicsSnapshot(preview);
+        startProSolve({
+          warmStart: Boolean(snap),
+          closureOverrides: preview?.closureStates,
+        });
+        return;
+      }
+
       if (!snap) {
         setSolverMode('interactive');
         svc.setMode('interactive');
         snap = svc.initializeFromScene({ mode: 'interactive' });
         if (snap) setPhysicsSnapshot(snap);
-      } else if (solverMode === 'pro') {
-        setSolverMode('interactive');
       }
       const nextSnap = svc.setClosureEngaged(closureName, engaged);
       if (nextSnap) setPhysicsSnapshot(nextSnap);
       if (!simRunning) setSimRunning(true);
     },
-    [runtime, simRunning, solverMode],
+    [runtime, simRunning, solverMode, startProSolve],
   );
 
   const handleAdjustClosure = useCallback(
-    (closureName: string, offsetMm: number, stackThicknessMm?: number) => {
+    (closureName: string, offsetMm: number, stackThicknessMm?: number, commit = true) => {
       const svc = runtime.physics;
       if (!svc) return;
       let snap = svc.getLastSnapshot();
+
+      if (solverMode === 'pro') {
+        if (!snap) {
+          snap = svc.initializeFromScene({ mode: 'pro' });
+        }
+        const preview = svc.previewClosureState({
+          kind: 'adjust',
+          closureName,
+          offsetMm,
+          stackThicknessMm,
+        });
+        if (preview) setPhysicsSnapshot(preview);
+        if (commit) {
+          startProSolve({
+            warmStart: Boolean(snap),
+            closureOverrides: preview?.closureStates,
+          });
+        }
+        return;
+      }
+
       if (!snap) {
         setSolverMode('interactive');
         svc.setMode('interactive');
         snap = svc.initializeFromScene({ mode: 'interactive' });
         if (snap) setPhysicsSnapshot(snap);
-      } else if (solverMode === 'pro') {
-        setSolverMode('interactive');
       }
       const nextSnap = svc.setClosureAdjustment(closureName, offsetMm, stackThicknessMm);
       if (nextSnap) setPhysicsSnapshot(nextSnap);
       if (!simRunning) setSimRunning(true);
     },
-    [runtime, simRunning, solverMode],
+    [runtime, simRunning, solverMode, startProSolve],
   );
 
   const handleSaveClosureAdjustmentsToPattern = useCallback(async () => {
@@ -2092,7 +2246,24 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   );
   const handleUpdateMesherConfig = useCallback(
     (patch: Partial<MesherConfig>) => {
+      const resumeMode: 'interactive' | 'pro' | null =
+        solverMode === 'pro'
+          ? physicsSnapshot || proSolving
+            ? 'pro'
+            : null
+          : simRunning
+            ? 'interactive'
+            : null;
+      const savedClosures = runtime.physics?.getLastSnapshot()?.closureStates ?? [];
       stopAndResetPhysics();
+      pendingProClosuresRef.current = savedClosures.map((st) => ({
+        name: st.name,
+        engaged: st.engaged,
+        activeOffsetMm: st.activeOffsetMm,
+        stackThicknessMm: st.stackThicknessMm,
+        adjustRangeMm: st.adjustRangeMm,
+      }));
+      pendingMeshResumeRef.current = resumeMode;
       runtime.mesher?.setConfig(patch);
       setMesherRev((r) => r + 1);
       void (async () => {
@@ -2104,8 +2275,36 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         }
       })();
     },
-    [runtime, selectedVfsPath],
+    [runtime, selectedVfsPath, solverMode, physicsSnapshot, proSolving, simRunning, stopAndResetPhysics],
   );
+
+  // Seamlessly resume Live or re-run Settle right after the CDT mesher finishes re-slicing!
+  useEffect(() => {
+    const resume = pendingMeshResumeRef.current;
+    if (!resume || mesherRev === 0) return;
+    pendingMeshResumeRef.current = null;
+    if (resume === 'pro') {
+      startProSolve({
+        warmStart: false,
+        closureOverrides: pendingProClosuresRef.current,
+      });
+    } else if (runtime.physics) {
+      runtime.physics.setMode('interactive');
+      let snap = runtime.physics.initializeFromScene({ mode: 'interactive' });
+      for (const st of pendingProClosuresRef.current) {
+        runtime.physics.setClosureEngaged(st.name, st.engaged);
+        if ((st.adjustRangeMm ?? 0) > 1e-3 || st.stackThicknessMm !== undefined) {
+          snap = runtime.physics.setClosureAdjustment(
+            st.name,
+            st.activeOffsetMm ?? 0,
+            st.stackThicknessMm,
+          );
+        }
+      }
+      if (snap) setPhysicsSnapshot(snap);
+      setSimRunning(true);
+    }
+  }, [mesherRev, runtime, startProSolve]);
 
   const handleDownloadVfsFile = async (vfsPath: string, filename: string) => {
     if (!(await runtime.vfs.exists(vfsPath))) return;
@@ -4421,7 +4620,28 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                           step={0.5}
                                           value={curOff}
                                           onChange={(e) =>
-                                            handleAdjustClosure(cl.name, Number(e.target.value))
+                                            handleAdjustClosure(
+                                              cl.name,
+                                              Number(e.target.value),
+                                              undefined,
+                                              false,
+                                            )
+                                          }
+                                          onPointerUp={(e) =>
+                                            handleAdjustClosure(
+                                              cl.name,
+                                              Number((e.currentTarget as HTMLInputElement).value),
+                                              undefined,
+                                              true,
+                                            )
+                                          }
+                                          onKeyUp={(e) =>
+                                            handleAdjustClosure(
+                                              cl.name,
+                                              Number((e.currentTarget as HTMLInputElement).value),
+                                              undefined,
+                                              true,
+                                            )
                                           }
                                           style={{ width: '100%', minWidth: 0 }}
                                         />
@@ -4953,7 +5173,28 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                     step={0.5}
                                     value={curOff}
                                     onChange={(e) =>
-                                      handleAdjustClosure(cl.name, Number(e.target.value))
+                                      handleAdjustClosure(
+                                        cl.name,
+                                        Number(e.target.value),
+                                        undefined,
+                                        false,
+                                      )
+                                    }
+                                    onPointerUp={(e) =>
+                                      handleAdjustClosure(
+                                        cl.name,
+                                        Number((e.currentTarget as HTMLInputElement).value),
+                                        undefined,
+                                        true,
+                                      )
+                                    }
+                                    onKeyUp={(e) =>
+                                      handleAdjustClosure(
+                                        cl.name,
+                                        Number((e.currentTarget as HTMLInputElement).value),
+                                        undefined,
+                                        true,
+                                      )
                                     }
                                     style={{ width: '100%', minWidth: 0 }}
                                   />

@@ -1,4 +1,4 @@
-import type { CompiledSupportForm, SolverIR } from '@lunarstitch/core';
+import type { CompiledSupportForm, PanelMesh3D, SolverIR } from '@lunarstitch/core';
 import type { CompiledMannequin } from '@lunarstitch/plugin-mannequin';
 import {
   UnifiedAvbdThinShellSolver,
@@ -166,6 +166,7 @@ export class AvbdWorkerClient {
       maxVelocityMs?: number;
       kineticEnergyJ?: number;
       progressEvery?: number;
+      warmStart?: boolean;
     } = {},
     onProgress?: (u: ProProgressUpdate) => void,
   ): Promise<{ cancelled: boolean; report: ProSolveReport; frame: AvbdWorkerFramePayload }> {
@@ -178,6 +179,7 @@ export class AvbdWorkerClient {
         maxVelocityMs: options.maxVelocityMs ?? 0.02,
         kineticEnergyJ: options.kineticEnergyJ ?? 5e-5,
         progressEvery: options.progressEvery ?? 6,
+        ...(options.warmStart ? { warmStart: true } : {}),
       }, onProgress);
     }
     if (!this.inlineSolver) throw new Error('AvbdWorkerClient not initialized');
@@ -242,6 +244,24 @@ export class AvbdWorkerClient {
     this.inlineSolver?.endGrab();
   }
 
+  async hydrate(
+    panelMeshes: PanelMesh3D[],
+    simTimeSeconds = 1.0,
+  ): Promise<AvbdWorkerFramePayload> {
+    if (this.worker) {
+      const id = this.nextId++;
+      return this.callWorker<AvbdWorkerFramePayload>({
+        type: 'hydrate',
+        id,
+        panelMeshes,
+        simTimeSeconds,
+      });
+    }
+    if (!this.inlineSolver) throw new Error('AvbdWorkerClient not initialized');
+    this.inlineSolver.hydrateFromPanelMeshes(panelMeshes, simTimeSeconds);
+    return this.packInline();
+  }
+
   async setAllClosuresEngaged(engaged: boolean): Promise<AvbdWorkerFramePayload> {
     if (this.worker) {
       const id = this.nextId++;
@@ -253,6 +273,24 @@ export class AvbdWorkerClient {
     }
     if (!this.inlineSolver) throw new Error('AvbdWorkerClient not initialized');
     this.inlineSolver.setAllClosuresEngaged(engaged);
+    return this.packInline();
+  }
+
+  async setClosureEngaged(
+    closureName: string,
+    engaged: boolean,
+  ): Promise<AvbdWorkerFramePayload> {
+    if (this.worker) {
+      const id = this.nextId++;
+      return this.callWorker<AvbdWorkerFramePayload>({
+        type: 'setClosureEngaged',
+        id,
+        closureName,
+        engaged,
+      });
+    }
+    if (!this.inlineSolver) throw new Error('AvbdWorkerClient not initialized');
+    this.inlineSolver.setClosureEngaged(closureName, engaged);
     return this.packInline();
   }
 
