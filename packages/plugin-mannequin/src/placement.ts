@@ -606,8 +606,9 @@ export function buildScenePanelMeshes(
         const coatOffM = (coatPanel?.bodyPlacement?.offsetMm ?? 10) * 0.001;
         const coatMeta = (coatPanel?.metadata ?? {}) as Record<string, number | undefined>;
         const coatStrapCenterY = coatMeta.strapCenterY ?? coatHeightM * 560;
-        // Coat front sits right at the neck-withers junction so front neckline cradles cleanly around the neck root!
-        const zBackFront = zWithers + 0.004;
+        // Coat front cradles cleanly around the neck-withers junction so the collar wraps naturally
+        // and the full coat length covers smoothly all the way to the tail root.
+        const zBackFront = zWithers + 0.010;
         const zBackRear = zBackFront - coatHeightM;
         const zBellyExact = zBackRear + coatStrapCenterY * 0.001;
         const zSafeMax = zWithers - 0.006;

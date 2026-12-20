@@ -329,8 +329,8 @@ test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu for
   const badge = rt.embellishment!.addPlacement({
     panel: 'coat_body',
     presetId: 'shiba_badge',
-    localXMm: 96,
-    localYMm: 286,
+    localXMm: 108,
+    localYMm: 295,
     sizeMm: 36,
     rotationDeg: -90,
     massGrams: 14,
