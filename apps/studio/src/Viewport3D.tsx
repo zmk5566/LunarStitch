@@ -1080,10 +1080,18 @@ export function Viewport3D({
         return g;
       };
 
+      const isCanine = mannequin.species === 'canine';
       const formMat = new THREE.MeshStandardMaterial({
-        color: displayMode === 'strain' ? 0x6b7280 : 0xd9cbb8,
-        roughness: 0.9,
-        metalness: 0.02,
+        color:
+          displayMode === 'strain'
+            ? isCanine
+              ? 0x64748b
+              : 0x6b7280
+            : isCanine
+              ? 0xb88c5c
+              : 0xd9cbb8,
+        roughness: isCanine ? 0.44 : 0.9,
+        metalness: isCanine ? 0.06 : 0.02,
       });
       group.add(new THREE.Mesh(makeMannequinGeo(mannequin.mesh), formMat));
 
@@ -2369,7 +2377,11 @@ export function Viewport3D({
           const midTorsoY =
             mannequin.landmarks.cf_bust?.position.y ??
             (mannequin.colliderProxy.bounds.min.y + mannequin.colliderProxy.bounds.max.y) * 0.55;
-          outwardRef = { kind: 'cylindrical-spine', centerY: midTorsoY };
+          const midTorsoZ =
+            mannequin.landmarks.cf_bust && mannequin.landmarks.cb_waist
+              ? (mannequin.landmarks.cf_bust.position.z + mannequin.landmarks.cb_waist.position.z) * 0.5
+              : (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5;
+          outwardRef = { kind: 'radial-point', point: [0, midTorsoY, midTorsoZ] };
         } else {
           outwardRef = {
             kind: 'cylindrical-torso',
@@ -2465,7 +2477,11 @@ export function Viewport3D({
         const midTorsoY =
           mannequin.landmarks.cf_bust?.position.y ??
           (mannequin.colliderProxy.bounds.min.y + mannequin.colliderProxy.bounds.max.y) * 0.55;
-        outwardRef = { kind: 'cylindrical-spine', centerY: midTorsoY };
+        const midTorsoZ =
+          mannequin.landmarks.cf_bust && mannequin.landmarks.cb_waist
+            ? (mannequin.landmarks.cf_bust.position.z + mannequin.landmarks.cb_waist.position.z) * 0.5
+            : (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5;
+        outwardRef = { kind: 'radial-point', point: [0, midTorsoY, midTorsoZ] };
       } else {
         outwardRef = {
           kind: 'cylindrical-torso',

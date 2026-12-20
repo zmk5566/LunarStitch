@@ -1,0 +1,161 @@
+lunarstitch 0.2;
+
+// Gender-Neutral Atelier Showcase: Folded-Square Shiba Inu Bandana (柴犬三角口水巾)
+// Cut flat as a true 152mm × 152mm square in 2D, folded diagonally and stitched shut along two legs
+// into a plush double-ply triangular bib, sewn onto a woven cotton neck cord wrapping 360° around
+// the Shiba's sculpted wooden neck and fastened cleanly with ONE adjustable antique-brass clasp.
+project "Atelier Shiba Bandana" {
+  units mm;
+
+  param chest_circ = 540mm;
+  param waist_circ = 440mm;
+  param neck_circ = 350mm;
+  param back_len = 410mm;
+
+  param square_size = 152mm;
+  param cord_len = 369mm;
+  param cord_width = 20mm;
+  param attach_start = 74mm;
+  param attach_len = 215mm;
+  param sa = 8mm;
+  param panel_gap = 48mm;
+
+  mannequin shiba_form {
+    preset = dog-m;
+    chest = chest_circ;
+    waist = waist_circ;
+    neck = neck_circ;
+    back_length = back_len;
+    withers_height = 395mm;
+  }
+
+  material bandana_cotton {
+    profile = "fabric.cotton-poplin@1";
+    surface = "procedural.denim-twill@1";
+    thickness = 0.65mm;
+    areal_density = 0.24kg/m2;
+    base_color = "#A94434";
+    roughness = 84%;
+  }
+
+  material neck_cord_weave {
+    profile = "fabric.cotton-poplin@1";
+    surface = "procedural.denim-twill@1";
+    thickness = 0.72mm;
+    areal_density = 0.30kg/m2;
+    base_color = "#D8C7A6";
+    roughness = 86%;
+  }
+
+  thread contrast_thread {
+    diameter = 0.28mm;
+    tail_each = 60mm;
+  }
+
+  part bandana_bib {
+    label = "Folded-Square Bandana Bib";
+    role = garment-shell;
+  }
+
+  part collar_tie {
+    label = "Woven Neck Cord Strap";
+    role = garment-trim;
+  }
+
+  // Piece 1: True 152mm x 152mm 2D square folded along `fold_line` and stitched shut into a 2-ply triangle!
+  panel bandana_square {
+    shape = dog_bandana_square;
+    part = bandana_bib;
+    material = bandana_cotton;
+    width = square_size;
+    height = square_size;
+    seam_allowance = sa;
+    edge_finish = rolled_hem;
+    edge_finish_width = 6mm;
+    edge_finish_inset = 4.5mm;
+    origin_x = 0mm;
+    origin_y = 0mm;
+    mannequin = shiba_form;
+    body_zone = dog_bandana_square;
+    body_offset = 6.5mm;
+  }
+
+  // Piece 2: Sleek 20mm woven cotton neck cord wrapping 360° around the Shiba's neck with ONE brass clasp
+  panel neck_cord {
+    shape = dog_neck_cord;
+    part = collar_tie;
+    material = neck_cord_weave;
+    width = cord_len;
+    height = cord_width;
+    radius = 3mm;
+    attach_start = attach_start;
+    attach_len = attach_len;
+    seam_allowance = 6mm;
+    edge_finish = turned_hem;
+    edge_finish_width = 4mm;
+    edge_finish_inset = 3mm;
+    origin_x = 0mm;
+    origin_y = square_size + panel_gap;
+    mannequin = shiba_form;
+    body_zone = dog_neck_cord;
+    body_offset = 4.6mm;
+  }
+
+  // Grainlines for true bias-draped square folding & lengthwise woven cord cutting
+  grainline bandana_grain { panel = bandana_square; length = 92mm;  angle = 0deg; }
+  grainline cord_grain    { panel = neck_cord;      length = 180mm; angle = 0deg; }
+
+  // Seams 1 & 2: Stitch the folded square shut along its two paired legs -> clean double-ply triangle!
+  path p_bib_left   { kind = panel_edge; panel = bandana_square; edge = left; }
+  path p_bib_top    { kind = panel_edge; panel = bandana_square; edge = top; }
+  path p_bib_bottom { kind = panel_edge; panel = bandana_square; edge = bottom; }
+  path p_bib_right  { kind = panel_edge; panel = bandana_square; edge = right; }
+
+  seam bib_sew_left {
+    type = flat_felled;
+    path_a = p_bib_left;
+    path_b = p_bib_top;
+    thread = contrast_thread;
+    pitch = 3.0mm;
+  }
+
+  seam bib_sew_right {
+    type = flat_felled;
+    path_a = p_bib_bottom;
+    path_b = p_bib_right;
+    thread = contrast_thread;
+    pitch = 3.0mm;
+  }
+
+  // Seam 3: Stitch the folded triangle's diagonal collar fold directly onto the front arc of `neck_cord`
+  path p_bib_fold    { kind = panel_edge; panel = bandana_square; edge = fold_line; }
+  path p_cord_attach { kind = panel_edge; panel = neck_cord;      edge = bandana_attach; }
+
+  seam bandana_neck_join {
+    type = flat_felled;
+    path_a = p_bib_fold;
+    path_b = p_cord_attach;
+    thread = contrast_thread;
+    pitch = 3.0mm;
+  }
+
+  // ONE single stepless antique-brass Tri-Glide clasp centered at the nape of the Shiba's neck (±12mm travel + 12mm tail)
+  closure neck_clasp {
+    kind = tri_glide;
+    panel_a = neck_cord;
+    x_a = 345mm;
+    y_a = cord_width / 2;
+    panel_b = neck_cord;
+    x_b = 18mm;
+    y_b = cord_width / 2;
+    width = 22mm;
+    length = 16mm;
+    stack_thickness = 3.0mm;
+    base_length = 56mm;
+    adjust_range = 24mm;
+    tail_allowance = 12mm;
+    adjust_angle = 0deg;
+    holding_force = 45N;
+    finish = antique_brass;
+  }
+}

@@ -966,3 +966,119 @@ export function buildDogCollar(
     },
   };
 }
+
+/**
+ * Generates an authentic square neckerchief / dog bandana (`L x L` square cut flat in 2D)
+ * designed to fold diagonally along `fold_line` (`(0, L) -> (L, 0)`) and stitch shut along its two
+ * paired legs (`left <-> top` and `bottom <-> right`) into a double-ply triangular bandana bib!
+ */
+export function buildDogBandanaSquare(
+  panelName: string,
+  props: Record<string, ResolvedPropertyValue>,
+  x: number,
+  y: number,
+): ShapeCompileResult {
+  const size = positiveLengthMm(props.width ?? props.size, `${panelName}.width`);
+  const seamAllowanceMm = optSeamAllowance(props, panelName, 8);
+
+  const pBL: Point2D = { x, y };
+  const pBR: Point2D = { x: x + size, y };
+  const pTR: Point2D = { x: x + size, y: y + size };
+  const pTL: Point2D = { x, y: y + size };
+
+  const sewOutline: Point2D[] = [pBL, pBR, pTR, pTL];
+  const outline = seamAllowanceMm > 0 ? offsetPolygon(sewOutline, seamAllowanceMm) : sewOutline;
+
+  // Named edges oriented so sewing `left <-> top` and `bottom <-> right` maps fold corner -> pointed tip 1:1!
+  return {
+    width: size,
+    height: size,
+    outline,
+    sewOutline,
+    seamAllowanceMm,
+    namedEdges: {
+      left: [pTL, pBL],
+      top: [pTL, pTR],
+      bottom: [pBR, pBL],
+      right: [pBR, pTR],
+      fold_line: [pTL, pBR],
+    },
+    metadata: {
+      sloper: 'dog_bandana_square',
+      squareSize: size,
+      isDiagonalFoldSquare: 1,
+      diagonalLength: size * Math.SQRT2,
+    },
+  };
+}
+
+/**
+ * Generates a sleek woven dog bandana neck cord / collar strap (`width x height`) with gently
+ * rounded clasp ends and an exact `bandana_attach` seam segment along its bottom edge matching
+ * the folded bandana square's diagonal collar fold 1:1!
+ */
+export function buildDogNeckCord(
+  panelName: string,
+  props: Record<string, ResolvedPropertyValue>,
+  x: number,
+  y: number,
+): ShapeCompileResult {
+  const width = positiveLengthMm(props.width, `${panelName}.width`);
+  const height = positiveLengthMm(props.height, `${panelName}.height`);
+  const r = Math.min(optLength(props, 'radius', 3, panelName), height * 0.45, width * 0.15);
+  const attachStart = optLength(props, 'attach_start', width * 0.18, panelName);
+  const attachLen = optLength(props, 'attach_len', width * 0.58, panelName);
+  const seamAllowanceMm = optSeamAllowance(props, panelName, 6);
+
+  const a0 = Math.max(r + 1, Math.min(width - r - 2, attachStart));
+  const a1 = Math.max(a0 + 10, Math.min(width - r - 1, attachStart + attachLen));
+
+  const arcCorner = (cx: number, cy: number, aStart: number, aEnd: number, segs = 4): Point2D[] => {
+    const pts: Point2D[] = [];
+    for (let i = 0; i <= segs; i += 1) {
+      const a = aStart + (aEnd - aStart) * (i / segs);
+      pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+    }
+    return pts;
+  };
+
+  const cBL = arcCorner(x + r, y + r, Math.PI, Math.PI * 1.5);
+  const cBR = arcCorner(x + width - r, y + r, -Math.PI * 0.5, 0);
+  const cTR = arcCorner(x + width - r, y + height - r, 0, Math.PI * 0.5);
+  const cTL = arcCorner(x + r, y + height - r, Math.PI * 0.5, Math.PI);
+
+  const pAttStart: Point2D = { x: x + a0, y };
+  const pAttEnd: Point2D = { x: x + a1, y };
+
+  const sewOutline = dedupeAdjacent([
+    ...cBL,
+    pAttStart,
+    pAttEnd,
+    ...cBR,
+    ...cTR,
+    ...cTL,
+  ]);
+  const outline = seamAllowanceMm > 0 ? offsetPolygon(sewOutline, seamAllowanceMm) : sewOutline;
+
+  return {
+    width,
+    height,
+    outline,
+    sewOutline,
+    seamAllowanceMm,
+    namedEdges: {
+      bottom: [{ x: x + r, y }, pAttStart, pAttEnd, { x: x + width - r, y }],
+      bandana_attach: [pAttStart, pAttEnd],
+      right: [{ x: x + width, y: y + r }, { x: x + width, y: y + height - r }],
+      top: [{ x: x + width - r, y: y + height }, { x: x + r, y: y + height }],
+      left: [{ x, y: y + height - r }, { x, y: y + r }],
+    },
+    metadata: {
+      sloper: 'dog_neck_cord',
+      cordLen: width,
+      cordWidth: height,
+      attachStart: a0,
+      attachLen: a1 - a0,
+    },
+  };
+}

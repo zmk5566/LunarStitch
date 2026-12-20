@@ -7,6 +7,7 @@ import layeredEnsembleSource from '../../../examples/apparel/layered-shirt-vest-
 import vestStudySource from '../../../examples/apparel/dis-fit-study-vest.lunar?raw';
 import capeletSource from '../../../examples/apparel/draped-collar-capelet.lunar?raw';
 import skirtSource from '../../../examples/apparel/a-line-skirt.lunar?raw';
+import shibaBandanaSource from '../../../examples/apparel/atelier-shiba-bandana.lunar?raw';
 import shibaDogCoatSource from '../../../examples/apparel/atelier-shiba-dog-coat.lunar?raw';
 import sleeveSource from '../../../examples/leather/macbook-13-sleeve.lunar?raw';
 import miniSource from '../../../examples/leather/lunar-mini-satchel-220.lunar?raw';
@@ -147,13 +148,46 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
     source: skirtSource,
   },
   {
+    id: 'shiba-bandana',
+    label: 'Atelier Shiba Bandana',
+    domain: 'apparel',
+    description:
+      'Charming heritage pet neckerchief drafted flat as a true 152mm × 152mm terracotta cotton square, folded along its diagonal and stitched shut into a plush double-ply triangle, hung on a woven sand-cotton neck cord fastened around the Shiba Inu neck with one adjustable antique-brass clasp.',
+    highlights: [
+      'True 2D square pattern with diagonal fold guide that folds & stitches into a 3D double-ply triangle',
+      'Clean 360° woven cotton neck cord hugging the sculpted wooden Shiba neck column',
+      'Single stepless antique-brass neck clasp (Tight / Standard / Loose / Release) & Shiba medallion badge',
+    ],
+    craftNote:
+      'Open Details to adjust the single Neck Clasp tightness or release it, or recolor the terracotta bandana and woven neck cord independently in Material.',
+    source: shibaBandanaSource,
+    defaultOrnaments: [
+      {
+        id: 'orn_default_bandana_shiba_badge',
+        name: 'Shiba Inu Atelier Badge',
+        kind: 'builtin',
+        presetId: 'shiba_badge',
+        panel: 'bandana_square',
+        localXMm: 44,
+        localYMm: 44,
+        sizeMm: 26,
+        rotationDeg: -45,
+        liftMm: 0.5,
+        finish: 'antique_brass',
+        colorHex: '#cfa558',
+        massGrams: 10,
+        mountKind: 'pin',
+      },
+    ],
+  },
+  {
     id: 'shiba-dog-coat',
     label: 'Atelier Shiba Dog Coat',
     domain: 'apparel',
     description:
       'Gender-neutral quadruped field-wear showcase: a sleek two-piece British-olive twill dog coat with integrated front-chest wrap lobes, full-perimeter heritage-tan double-fold contrast bias binding, matching deep-chest girth belt, stepless antique-brass Tri-Glide strap adjusters (with real 2D tail allowance), dorsal cast-brass leash D-ring, and a sculpted Shiba Inu medallion badge mounted on a parametric Shiba Inu studio form.',
     highlights: [
-      'Parametric Shiba Inu studio form (linen torso + Stockman wood head, ears, legs & curled tail)',
+      'Parametric Shiba Inu studio form (unified sculpted Stockman beechwood torso, head, ears, legs & curled tail)',
       'Clean 2-piece outdoor field pattern with full-perimeter contrast double-fold bias binding',
       'Stepless cast-brass Tri-Glide strap adjusters, dorsal leash D-ring & pre-pinned Shiba Badge',
     ],

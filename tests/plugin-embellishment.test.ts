@@ -510,3 +510,100 @@ test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu for
 
   await rt.dispose();
 });
+
+test('Atelier Shiba Bandana folds a true 2D square into a 2-ply triangle on a single-clasp neck cord with 0 collisions', async () => {
+  const bandanaSource = await readFile(
+    resolve(import.meta.dirname, '../examples/apparel/atelier-shiba-bandana.lunar'),
+    'utf8',
+  );
+  const rt = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': bandanaSource },
+    autoCompile: false,
+  });
+  await rt.ready;
+  const compiled = await rt.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(compiled.ok, true);
+  assert.equal(compiled.diagnostics.length, 0);
+
+  const ir = compiled.ir!;
+  assert.equal(Object.keys(ir.panels).length, 2);
+  assert.equal(ir.panels.bandana_square?.shape, 'dog_bandana_square');
+  assert.equal(ir.panels.bandana_square?.width, 152);
+  assert.equal(ir.panels.bandana_square?.height, 152);
+  assert.equal(ir.panels.neck_cord?.shape, 'dog_neck_cord');
+  assert.equal(Object.keys(ir.closures).length, 1);
+  assert.equal(ir.closures.neck_clasp?.kind, 'tri_glide');
+
+  const svgText = await rt.vfs.readText('/out/project.svg');
+  assert.ok(svgText.includes('data-role="diagonal-fold-line"'), '2D SVG should emit diagonal fold guide on square');
+  assert.ok(svgText.includes('cl-tg-frame-neck_clasp-a'), '2D SVG should emit single neck_clasp hardware marks');
+
+  rt.embellishment!.addPlacement({
+    panel: 'bandana_square',
+    presetId: 'shiba_badge',
+    localXMm: 44,
+    localYMm: 44,
+    sizeMm: 26,
+    rotationDeg: -45,
+    massGrams: 10,
+  });
+
+  const solved = rt.physics!.solveProEquilibrium({ maxFrames: 180 })!;
+  assert.equal(solved.report.converged, true);
+  assert.ok(
+    solved.snapshot.seamGapSummary.meanGapMm <= 0.15,
+    `expected flush bandana seams (<=0.15mm), got ${solved.snapshot.seamGapSummary.meanGapMm}mm`,
+  );
+  assert.equal(solved.snapshot.collisionAudit?.totalPenetratingVertices, 0);
+
+  // Verify folded triangle pointed tip hangs centered on the Shiba's front brisket
+  const bib = solved.snapshot.panelMeshes.find((m) => m.panelName === 'bandana_square')!;
+  const tipXMm = bib.positions[0] * 1000;
+  const tipYMm = bib.positions[1] * 1000;
+  const tipZMm = bib.positions[2] * 1000;
+  assert.ok(Math.abs(tipXMm) <= 12, `expected centered bandana tip (|x|<=12mm), got ${tipXMm.toFixed(1)}mm`);
+  assert.ok(tipYMm >= 230 && tipYMm <= 310, `expected bandana tip hanging on chest (230..310mm), got ${tipYMm.toFixed(1)}mm`);
+  assert.ok(tipZMm >= 220, `expected bandana tip on front chest (z>=220mm), got ${tipZMm.toFixed(1)}mm`);
+
+  // Verify outer mirror ply (38,38) maintains clean >=1.5mm forward separation from inner ply (114,114) (zero z-fighting)
+  const nearestVert = (tx: number, ty: number) => {
+    let best = 0;
+    let bestD = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < bib.panelCoordsMm.length / 2; i += 1) {
+      const d = Math.hypot(bib.panelCoordsMm[i * 2] - tx, bib.panelCoordsMm[i * 2 + 1] - ty);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  };
+  const vOut = nearestVert(38, 38);
+  const vIn = nearestVert(114, 114);
+  const plySepMm = Math.hypot(
+    (bib.positions[vOut * 3] - bib.positions[vIn * 3]) * 1000,
+    (bib.positions[vOut * 3 + 1] - bib.positions[vIn * 3 + 1]) * 1000,
+    (bib.positions[vOut * 3 + 2] - bib.positions[vIn * 3 + 2]) * 1000,
+  );
+  assert.ok(
+    plySepMm >= 1.5 && bib.positions[vOut * 3 + 2] > bib.positions[vIn * 3 + 2],
+    `expected outer bandana ply >=1.5mm forward of inner ply, got ${plySepMm.toFixed(2)}mm`,
+  );
+
+  // Verify single neck_clasp tight vs loose tension and clean release
+  rt.physics!.setMode('interactive');
+  rt.physics!.initializeFromScene({ mode: 'interactive' });
+  rt.physics!.stepMany(45);
+  rt.physics!.setClosureAdjustment('neck_clasp', -12);
+  const tightT = rt.physics!.stepMany(55)!.closureStates?.find((c) => c.name === 'neck_clasp')?.tensionN ?? 0;
+  rt.physics!.setClosureAdjustment('neck_clasp', +12);
+  const looseT = rt.physics!.stepMany(55)!.closureStates?.find((c) => c.name === 'neck_clasp')?.tensionN ?? 0;
+  assert.ok(
+    tightT > looseT,
+    `Tight (-12mm) neck clasp tension (${tightT.toFixed(2)}N) should exceed Loose (+12mm) (${looseT.toFixed(2)}N)`,
+  );
+  const rel = rt.physics!.setClosureEngaged('neck_clasp', false)!;
+  assert.equal(rel.closureStates?.find((c) => c.name === 'neck_clasp')?.engaged, false);
+
+  await rt.dispose();
+});

@@ -628,6 +628,12 @@ export class UnifiedAvbdThinShellSolver {
     w1: 0,
     w2: 0,
   };
+  /** Diagonal-folded double-ply square mirror slave mask (`1` = outer mirror ply driven by inner master ply). */
+  private readonly foldedSlaveMask: Uint8Array;
+  private readonly foldedMirrorPairs: Array<{ slave: number; master: number; liftM: number }> = [];
+  private readonly foldedMasterTriList: Array<{ v0: number; v1: number; v2: number }> = [];
+  private readonly foldedMasterVerts: number[] = [];
+  private readonly foldedNormScratch: Float64Array;
 
   // Elements
   private readonly membraneTris: MembraneTri[] = [];
@@ -812,6 +818,8 @@ export class UnifiedAvbdThinShellSolver {
     this.contactEffMargin = new Float64Array(this.vertexCount);
     this.parkedTailVertex = new Uint8Array(this.vertexCount);
     this.routedStrapVertexMask = new Uint8Array(this.vertexCount);
+    this.foldedSlaveMask = new Uint8Array(this.vertexCount);
+    this.foldedNormScratch = new Float64Array(this.vertexCount * 3);
 
     for (const m of mannequins) {
       this.colliders.push(buildFastMannequinCollider(m));
@@ -941,8 +949,9 @@ export class UnifiedAvbdThinShellSolver {
       this.inertiaTarget.set(this.pos);
     }
 
-    // Build unified Closure-Routed EOL Sliding Ribbons for dedicated `tri_glide` strap panels
+    // Build unified Closure-Routed EOL Sliding Ribbons & diagonal-folded 2-ply square mirror coupling
     this.initRoutedStraps();
+    this.initDiagonalFoldMirrors();
 
     // Apply solver-agnostic fixture pins from SolverIR (e.g., hanging strap apex on hook)
     // AND build Long-Range Attachment (LRA) inextensible tethers along each pinned strap panel
@@ -2108,17 +2117,22 @@ export class UnifiedAvbdThinShellSolver {
         }
       }
       if (cl.panelA === cl.panelB && cl.baseLocalXB !== undefined && cl.baseLocalYB !== undefined && pA) {
-        const vEnd = pA.vertexOffset + pA.vertexCount;
-        for (let origV = pA.vertexOffset; origV < vEnd; origV += 1) {
-          const rx = rest[origV * 2];
-          const ry = rest[origV * 2 + 1];
-          const dx = rx - cl.baseLocalXB;
-          const dy = ry - cl.baseLocalYB;
-          const along = dx * ax + dy * ay;
-          const across = Math.abs(dx * tx + dy * ty);
-          // Keep vertices beneath the 4-edge Box-X Anchor Tab (`<= 12.5mm`) physically live; only park excess lobe-B tip!
-          if (along > 12.5 && across <= halfBand) {
-            this.parkedTailVertex[this.dofOfVertex[origV]] = 1;
+        // Only park unused excess tip on separate parallel tabs (e.g. chest_clasp); never park collinear closed rings!
+        const isParallelTab =
+          Math.abs((cl.baseLocalXA - cl.baseLocalXB) * tx + (cl.baseLocalYA - cl.baseLocalYB) * ty) > halfBand;
+        if (isParallelTab) {
+          const vEnd = pA.vertexOffset + pA.vertexCount;
+          for (let origV = pA.vertexOffset; origV < vEnd; origV += 1) {
+            const rx = rest[origV * 2];
+            const ry = rest[origV * 2 + 1];
+            const dx = rx - cl.baseLocalXB;
+            const dy = ry - cl.baseLocalYB;
+            const along = dx * ax + dy * ay;
+            const across = Math.abs(dx * tx + dy * ty);
+            // Keep vertices beneath the 4-edge Box-X Anchor Tab (`<= 12.5mm`) physically live; only park excess lobe-B tip!
+            if (along > 12.5 && across <= halfBand) {
+              this.parkedTailVertex[this.dofOfVertex[origV]] = 1;
+            }
           }
         }
       }
@@ -3216,7 +3230,11 @@ export class UnifiedAvbdThinShellSolver {
           this.routedStrapVertexMask[c.v] ||
           this.routedStrapVertexMask[c.a] ||
           this.routedStrapVertexMask[c.b] ||
-          this.routedStrapVertexMask[c.c]
+          this.routedStrapVertexMask[c.c] ||
+          this.foldedSlaveMask[c.v] ||
+          this.foldedSlaveMask[c.a] ||
+          this.foldedSlaveMask[c.b] ||
+          this.foldedSlaveMask[c.c]
         ) {
           continue;
         }
@@ -3241,7 +3259,7 @@ export class UnifiedAvbdThinShellSolver {
     frictionScale: number,
   ): boolean {
     const mV = this.mass[vi];
-    if (mV <= 1e-12 || this.routedStrapVertexMask[vi] === 1) return false;
+    if (mV <= 1e-12 || this.routedStrapVertexMask[vi] === 1 || this.foldedSlaveMask[vi] === 1) return false;
     const pinned = this.pinnedVertices.get(vi);
     const v3 = vi * 3;
     const pos = this.pos;
@@ -4640,7 +4658,7 @@ export class UnifiedAvbdThinShellSolver {
         prevPos[i3 + 1] = pos[i3 + 1];
         prevPos[i3 + 2] = pos[i3 + 2];
 
-        if (this.routedStrapVertexMask[i] === 1) {
+        if (this.routedStrapVertexMask[i] === 1 || this.foldedSlaveMask[i] === 1) {
           yTarget[i3] = pos[i3];
           yTarget[i3 + 1] = pos[i3 + 1];
           yTarget[i3 + 2] = pos[i3 + 2];
@@ -4730,9 +4748,12 @@ export class UnifiedAvbdThinShellSolver {
         this.enforceStrictColliderClearance();
       }
 
-      // 5b. Sync managed dedicated-strap panel vertices cleanly onto live EOL Ribbons (zero collision / accurate audits)
+      // 5b. Sync managed dedicated-strap panel vertices & diagonal-folded 2-ply outer mirrors!
       if (this.routedStraps.length > 0) {
         this.syncRoutedStrapPanelVertices();
+      }
+      if (this.foldedMirrorPairs.length > 0) {
+        this.syncDiagonalFoldMirrors();
       }
 
       // 6. Implicit Euler velocity update v^(n+1) = (x^(n+1) - x^n) / h
@@ -4741,7 +4762,12 @@ export class UnifiedAvbdThinShellSolver {
       const maxSpeedSq = maxSpeed * maxSpeed;
       for (let i = 0; i < nVerts; i += 1) {
         const i3 = i * 3;
-        if (this.invMass[i] === 0 || this.pinnedVertices.has(i) || this.routedStrapVertexMask[i] === 1) {
+        if (
+          this.invMass[i] === 0 ||
+          this.pinnedVertices.has(i) ||
+          this.routedStrapVertexMask[i] === 1 ||
+          this.foldedSlaveMask[i] === 1
+        ) {
           vel[i3] = 0;
           vel[i3 + 1] = 0;
           vel[i3 + 2] = 0;
@@ -4772,7 +4798,8 @@ export class UnifiedAvbdThinShellSolver {
         this.invMass[i] === 0 ||
         this.pinnedVertices.has(i) ||
         this.parkedTailVertex[i] === 1 ||
-        this.routedStrapVertexMask[i] === 1
+        this.routedStrapVertexMask[i] === 1 ||
+        this.foldedSlaveMask[i] === 1
       ) {
         continue;
       }
@@ -4934,6 +4961,7 @@ export class UnifiedAvbdThinShellSolver {
     this.lastTelemetry.simTimeSeconds = this.simTimeSeconds;
     this.lastTelemetry.stitchProgress = 1;
     this.reseedRoutedStrapsFromCurrentPos();
+    this.syncDiagonalFoldMirrors();
   }
 
   /**
@@ -5390,6 +5418,14 @@ export class UnifiedAvbdThinShellSolver {
       }
       const tx = -ay;
       const ty = ax;
+      const halfBandMm = Math.max(14, (cl.barWidthMm ?? 46) * 0.72);
+      const isSeparateParallelTab =
+        isIntegralLobe &&
+        Math.abs((cl.baseLocalXA - cl.baseLocalXB) * tx + (cl.baseLocalYA - cl.baseLocalYB) * ty) > halfBandMm;
+      // Collinear closed-ring collars/straps (`panelA === panelB` with A & B aligned along the same band,
+      // e.g. a 360° neck cord) must preserve full symmetric AVBD membrane tension on both halves of the ring;
+      // their native variational `ClosureConstraint` + Curvature Sagitta Auto-Lift handles them cleanly!
+      if (isIntegralLobe && !isSeparateParallelTab) continue;
 
       // Determine `tailDirB` (unit 2D travel direction on `panelB` matching `panelA`'s 3D strap tangent)
       const pA0Anchor = this.locatePointInPanelSpec2D(pA, cl.baseLocalXA - ax * 6, cl.baseLocalYA - ay * 6);
@@ -5434,7 +5470,7 @@ export class UnifiedAvbdThinShellSolver {
         }
       }
 
-      const halfBuckleLenM = 0.013;
+      const halfBuckleLenM = Math.max(0.008, Math.min(0.013, ((cl.barWidthMm ?? 40) * 0.34) * 0.001));
       const centerAnchorB: BaryTriAnchor = {
         v0: cl.b0,
         v1: cl.b1,
@@ -5600,12 +5636,8 @@ export class UnifiedAvbdThinShellSolver {
       }
       const initRestArcM = Math.max(baseWorkingMm * 0.001 - halfBuckleLenM, initArcM - 0.014, initChordM * 1.02);
 
-      // For same-panel integral lobes (`panelA === panelB`), exclude `panelB`'s visually masked excess tip
-      // (`alongB > 12mm` past the buckle's Box-X pad) from Over-Layer Host Routing so the incoming strap
-      // hugs the real mannequin chest snugly instead of riding over an invisible phantom flap!
       let ignoredHostTriMask: Uint8Array | undefined;
-      if (isIntegralLobe && hostTriEnd > hostTriStart) {
-        const halfBandMm = Math.max(14, (cl.barWidthMm ?? 46) * 0.72);
+      if (isSeparateParallelTab && hostTriEnd > hostTriStart) {
         const mask = new Uint8Array(hostTriEnd - hostTriStart);
         let anyMasked = false;
         for (let t = hostTriStart; t < hostTriEnd; t += 1) {
@@ -5714,6 +5746,9 @@ export class UnifiedAvbdThinShellSolver {
     if (this.routedStraps.length > 0) {
       this.syncRoutedStrapPanelVertices();
     }
+    if (this.foldedMirrorPairs.length > 0) {
+      this.syncDiagonalFoldMirrors();
+    }
   }
 
   private reseedRoutedStrapsFromCurrentPos(): void {
@@ -5771,6 +5806,7 @@ export class UnifiedAvbdThinShellSolver {
       const rScale = h2 / rootCount;
       const bScale = h2 / hostCount;
       const rfx = rs.rootForce[0], rfy = rs.rootForce[1], rfz = rs.rootForce[2];
+      const maxSubDisp = 0.00028; // cap per-substep cinch impulse so ultra-light narrow cords never rocket-launch!
       if (rfx * rfx + rfy * rfy + rfz * rfz > 1e-10) {
         for (const ra of rs.rootAnchorsB) {
           const addR = (vIdx: number, bw: number) => {
@@ -5778,9 +5814,15 @@ export class UnifiedAvbdThinShellSolver {
             if (im === 0 || this.pinnedVertices.has(vIdx) || this.routedStrapVertexMask[vIdx] === 1) return;
             const d3 = vIdx * 3;
             const k = im * bw * rScale;
-            yTarget[d3] += rfx * k;
-            yTarget[d3 + 1] += rfy * k;
-            yTarget[d3 + 2] += rfz * k;
+            let dx = rfx * k, dy = rfy * k, dz = rfz * k;
+            const d = Math.hypot(dx, dy, dz);
+            if (d > maxSubDisp) {
+              const s = maxSubDisp / d;
+              dx *= s; dy *= s; dz *= s;
+            }
+            yTarget[d3] += dx;
+            yTarget[d3 + 1] += dy;
+            yTarget[d3 + 2] += dz;
           };
           addR(ra.v0, ra.w0);
           addR(ra.v1, ra.w1);
@@ -5795,9 +5837,15 @@ export class UnifiedAvbdThinShellSolver {
             if (im === 0 || this.pinnedVertices.has(vIdx) || this.routedStrapVertexMask[vIdx] === 1) return;
             const d3 = vIdx * 3;
             const k = im * bw * bScale;
-            yTarget[d3] += bfx * k;
-            yTarget[d3 + 1] += bfy * k;
-            yTarget[d3 + 2] += bfz * k;
+            let dx = bfx * k, dy = bfy * k, dz = bfz * k;
+            const d = Math.hypot(dx, dy, dz);
+            if (d > maxSubDisp) {
+              const s = maxSubDisp / d;
+              dx *= s; dy *= s; dz *= s;
+            }
+            yTarget[d3] += dx;
+            yTarget[d3 + 1] += dy;
+            yTarget[d3 + 2] += dz;
           };
           addB(ba.v0, ba.w0);
           addB(ba.v1, ba.w1);
@@ -6327,6 +6375,178 @@ export class UnifiedAvbdThinShellSolver {
           clothPos[d3 + 2] = cz + zz * latSigned;
         }
       }
+    }
+  }
+
+  /**
+   * Detects diagonal-folded square panels (`x + y = L` mirror-symmetric triangulation with paired same-panel
+   * edge seams) and locks the outer ply cleanly `+0.08..1.8mm` outside its exact mirror inner master ply
+   * (with 2x physical mass & bending on the master ply) -> guaranteed 0.00% front-vs-back z-fighting!
+   */
+  private initDiagonalFoldMirrors(): void {
+    const ir = this.solverIr;
+    for (let pIdx = 0; pIdx < ir.panels.length; pIdx += 1) {
+      const p = ir.panels[pIdx];
+      const selfSeams = ir.seamZippers.filter((sz) => sz.panelA === p.panelName && sz.panelB === p.panelName);
+      if (selfSeams.length < 2 || p.vertexCount < 25) continue;
+
+      let minX = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      for (let lv = 0; lv < p.vertexCount; lv += 1) {
+        const ov = p.vertexOffset + lv;
+        const x = ir.restCoordsMm[ov * 2];
+        const y = ir.restCoordsMm[ov * 2 + 1];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      const spanX = maxX - minX;
+      const spanY = maxY - minY;
+      if (spanX < 40 || Math.abs(spanX - spanY) > 1.0) continue;
+      const L = 0.5 * (spanX + spanY);
+
+      const innerMap = new Map<string, number>();
+      const quant = (v: number) => Math.round(v * 10);
+      for (let lv = 0; lv < p.vertexCount; lv += 1) {
+        const ov = p.vertexOffset + lv;
+        const lx = ir.restCoordsMm[ov * 2] - minX;
+        const ly = ir.restCoordsMm[ov * 2 + 1] - minY;
+        if (lx + ly > L + 0.5) {
+          innerMap.set(`${quant(lx)},${quant(ly)}`, this.dofOfVertex[ov]);
+        }
+      }
+      if (innerMap.size < 10) continue;
+
+      const candidatePairs: Array<{ slave: number; master: number; liftM: number }> = [];
+      let outerCount = 0;
+      let weldedEdgeCount = 0;
+      for (let lv = 0; lv < p.vertexCount; lv += 1) {
+        const ov = p.vertexOffset + lv;
+        const lx = ir.restCoordsMm[ov * 2] - minX;
+        const ly = ir.restCoordsMm[ov * 2 + 1] - minY;
+        if (lx + ly < L - 0.5) {
+          outerCount += 1;
+          const mX = L - ly;
+          const mY = L - lx;
+          const masterDof = innerMap.get(`${quant(mX)},${quant(mY)}`);
+          const slaveDof = this.dofOfVertex[ov];
+          if (masterDof !== undefined) {
+            if (masterDof === slaveDof) {
+              // Already topologically welded along the stitched perimeter legs (`left <-> top`, `bottom <-> right`)!
+              weldedEdgeCount += 1;
+            } else {
+              const dFold = (L - lx - ly) / Math.SQRT2;
+              const sFold = (lx + (L - ly)) / Math.SQRT2;
+              const maxDrop = Math.min(sFold, Math.max(0, L * Math.SQRT2 - sFold));
+              const taper = maxDrop > 1 ? Math.sin(Math.min(1, dFold / maxDrop) * Math.PI) : 0;
+              // Plush 1.8mm -> 3.0mm double-ply separation guarantees 0 depth/shadow z-fighting & crisp drape!
+              const liftM = 0.0018 + 0.0012 * taper;
+              candidatePairs.push({ slave: slaveDof, master: masterDof, liftM });
+            }
+          }
+        }
+      }
+      if (outerCount === 0 || candidatePairs.length + weldedEdgeCount < outerCount * 0.9) continue;
+
+      const masterSet = new Set<number>();
+      for (const pair of candidatePairs) {
+        this.foldedSlaveMask[pair.slave] = 1;
+        this.foldedMirrorPairs.push(pair);
+        masterSet.add(pair.master);
+      }
+
+      for (const mDof of masterSet) {
+        this.foldedMasterVerts.push(mDof);
+        if (this.invMass[mDof] > 0) {
+          this.mass[mDof] *= 2.0;
+          this.invMass[mDof] = 1 / this.mass[mDof];
+        }
+      }
+      for (const mt of this.membraneTris) {
+        if (
+          this.foldedSlaveMask[mt.i0] === 1 ||
+          this.foldedSlaveMask[mt.i1] === 1 ||
+          this.foldedSlaveMask[mt.i2] === 1
+        ) {
+          mt.ku = 0;
+          mt.kv = 0;
+          mt.ks = 0;
+        } else if (masterSet.has(mt.i0) || masterSet.has(mt.i1) || masterSet.has(mt.i2)) {
+          this.foldedMasterTriList.push({ v0: mt.i0, v1: mt.i1, v2: mt.i2 });
+        }
+      }
+      for (const bh of this.hinges) {
+        if (
+          this.foldedSlaveMask[bh.v0] === 1 ||
+          this.foldedSlaveMask[bh.v1] === 1 ||
+          this.foldedSlaveMask[bh.v2] === 1 ||
+          this.foldedSlaveMask[bh.v3] === 1
+        ) {
+          bh.kIso = 0;
+        } else if (masterSet.has(bh.v0) || masterSet.has(bh.v1)) {
+          bh.kIso *= 1.85;
+        }
+      }
+      const selfSeamNames = new Set(selfSeams.map((s) => s.seamName));
+      for (const sp of this.seamPairs) {
+        if (selfSeamNames.has(sp.seamName)) {
+          sp.routedManaged = true;
+        }
+      }
+    }
+    if (this.foldedMirrorPairs.length > 0) {
+      this.syncDiagonalFoldMirrors();
+    }
+  }
+
+  private syncDiagonalFoldMirrors(): void {
+    if (this.foldedMirrorPairs.length === 0) return;
+    const pos = this.pos;
+    const nrm = this.foldedNormScratch;
+    const outRef: [number, number, number] = [0, 0, 1];
+    for (const v of this.foldedMasterVerts) {
+      const v3 = v * 3;
+      nrm[v3] = 0;
+      nrm[v3 + 1] = 0;
+      nrm[v3 + 2] = 0;
+    }
+    for (const tri of this.foldedMasterTriList) {
+      const a3 = tri.v0 * 3, b3 = tri.v1 * 3, c3 = tri.v2 * 3;
+      const e1x = pos[b3] - pos[a3], e1y = pos[b3 + 1] - pos[a3 + 1], e1z = pos[b3 + 2] - pos[a3 + 2];
+      const e2x = pos[c3] - pos[a3], e2y = pos[c3 + 1] - pos[a3 + 1], e2z = pos[c3 + 2] - pos[a3 + 2];
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const mx = (pos[a3] + pos[b3] + pos[c3]) / 3;
+      const my = (pos[a3 + 1] + pos[b3 + 1] + pos[c3 + 1]) / 3;
+      const mz = (pos[a3 + 2] + pos[b3 + 2] + pos[c3 + 2]) / 3;
+      this.evalOutwardRadial(mx, my, mz, outRef);
+      if (nx * outRef[0] + ny * outRef[1] + nz * outRef[2] < 0) {
+        nx = -nx;
+        ny = -ny;
+        nz = -nz;
+      }
+      nrm[a3] += nx; nrm[a3 + 1] += ny; nrm[a3 + 2] += nz;
+      nrm[b3] += nx; nrm[b3 + 1] += ny; nrm[b3 + 2] += nz;
+      nrm[c3] += nx; nrm[c3 + 1] += ny; nrm[c3 + 2] += nz;
+    }
+    for (const pair of this.foldedMirrorPairs) {
+      const m3 = pair.master * 3;
+      const s3 = pair.slave * 3;
+      let nx = nrm[m3], ny = nrm[m3 + 1], nz = nrm[m3 + 2];
+      const nl = Math.hypot(nx, ny, nz);
+      if (nl > 1e-8) {
+        nx /= nl; ny /= nl; nz /= nl;
+      } else {
+        this.evalOutwardRadial(pos[m3], pos[m3 + 1], pos[m3 + 2], outRef);
+        nx = outRef[0]; ny = outRef[1]; nz = outRef[2];
+      }
+      pos[s3] = pos[m3] + nx * pair.liftM;
+      pos[s3 + 1] = pos[m3 + 1] + ny * pair.liftM;
+      pos[s3 + 2] = pos[m3 + 2] + nz * pair.liftM;
     }
   }
 }

@@ -16,8 +16,10 @@ import {
 import { APPAREL_FABRIC_PROFILES, APPAREL_SURFACES } from './profiles.ts';
 import {
   buildBodiceBlock,
+  buildDogBandanaSquare,
   buildDogCoatBack,
   buildDogCollar,
+  buildDogNeckCord,
   buildSkirtPanel,
   buildSleevePanel,
   buildSplitBodiceFront,
@@ -114,6 +116,16 @@ export function apply(ctx: Context): void {
   ctx.lunar.registerShape(
     'dog_collar',
     ({ panelName, properties, x, y }) => buildDogCollar(panelName, properties, x, y),
+    ctx,
+  );
+  ctx.lunar.registerShape(
+    'dog_bandana_square',
+    ({ panelName, properties, x, y }) => buildDogBandanaSquare(panelName, properties, x, y),
+    ctx,
+  );
+  ctx.lunar.registerShape(
+    'dog_neck_cord',
+    ({ panelName, properties, x, y }) => buildDogNeckCord(panelName, properties, x, y),
     ctx,
   );
 
@@ -474,6 +486,31 @@ export function apply(ctx: Context): void {
             });
           });
         }
+        // Diagonal / straight pattern fold guides (`panel.namedEdges.fold_line`, e.g., folded square bandana!)
+        const foldLineElements: typeof edgeFinishElements = [];
+        for (const panel of Object.values(ir.panels)) {
+          const fl = panel.namedEdges?.fold_line;
+          if (!fl || fl.length < 2) continue;
+          foldLineElements.push({
+            id: `fold-line-${panel.name}`,
+            kind: 'polyline',
+            points: fl.map(t),
+            attributes: {
+              'data-panel': panel.name,
+              'data-role': 'diagonal-fold-line',
+            },
+          });
+        }
+        if (foldLineElements.length > 0) {
+          layers.push({
+            layerId: 'FOLD_LINES',
+            stroke: '#0f766e',
+            strokeWidth: 0.34,
+            dashArray: '4 2.2',
+            elements: foldLineElements,
+          });
+        }
+
         if (edgeFinishElements.length > 0) {
           layers.push({
             layerId: 'EDGE_FINISH',

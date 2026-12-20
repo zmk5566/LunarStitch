@@ -85,6 +85,65 @@ export function meshPanelCdt2D(
     Math.min(baseSpacing, Math.max(8, minDim * 0.48)),
   );
 
+  // Exact anti-diagonal mirror-symmetric grid for folded-square bandanas (`dog_bandana_square`):
+  // guarantees vertices sit strictly ON the diagonal fold line `x + y = L` and every outer triangle vertex `(i, j)`
+  // has an exact 1-to-1 mirror twin `(K - j, K - i)` on the inner ply (0 sawtooth fold artifacts, 0 z-fighting!).
+  if (panel.shape === 'dog_bandana_square') {
+    const size = Math.max(b.maxX - b.minX, b.maxY - b.minY);
+    const kDivs = Math.max(8, Math.min(20, Math.round(size / effectiveSpacing)));
+    const panelCoordsMm: number[] = [];
+    for (let j = 0; j <= kDivs; j += 1) {
+      const py = b.minY + (j / kDivs) * (b.maxY - b.minY);
+      for (let i = 0; i <= kDivs; i += 1) {
+        const px = b.minX + (i / kDivs) * (b.maxX - b.minX);
+        panelCoordsMm.push(px, py);
+      }
+    }
+    const indices: number[] = [];
+    const stride = kDivs + 1;
+    for (let j = 0; j < kDivs; j += 1) {
+      for (let i = 0; i < kDivs; i += 1) {
+        const v00 = j * stride + i;
+        const v10 = v00 + 1;
+        const v01 = (j + 1) * stride + i;
+        const v11 = v01 + 1;
+        // Split strictly along anti-diagonal `v01 -> v10` parallel to fold crease `(0, L) -> (L, 0)`!
+        indices.push(v00, v10, v01, v10, v11, v01);
+      }
+    }
+    const hinges = extractDihedralHinges(panelCoordsMm, indices);
+    const seamChains = bindPanelSeamChains(
+      panel,
+      Object.values(ir.paths),
+      panelCoordsMm,
+      indices,
+      effectiveSpacing,
+    );
+    const quality = evaluateMesh2DQuality({
+      panelName: panel.name,
+      mesherId: 'cdt-2d',
+      targetSpacingMm: effectiveSpacing,
+      panelCoordsMm,
+      indices,
+      dartSlitCount: 0,
+      constrainedEdgeCount: kDivs * 5,
+      hingeCount: hinges.length,
+    });
+    return {
+      panelName: panel.name,
+      partName: panel.part,
+      materialName: panel.material,
+      mesherId: 'cdt-2d',
+      targetSpacingMm: effectiveSpacing,
+      panelCoordsMm,
+      indices,
+      dartSlits: [],
+      seamChains,
+      hinges,
+      quality,
+    };
+  }
+
   const panelDarts = extractDartsForPanel(ir, panel.name);
   const { boundary, dartSlits } = buildDartCutBoundary(
     localContour,

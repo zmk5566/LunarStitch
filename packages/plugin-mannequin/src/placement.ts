@@ -911,6 +911,128 @@ export function buildScenePanelMeshes(
           return { ...baseCleared, positions: mergedPos };
         }
 
+        if (bp.zone === 'dog_neck_cord' || bp.zone === 'dog_bandana_square') {
+          // Exact cylindrical collar frame around the Shiba Inu's sculpted wooden neck (`canineCapsules[0]`)
+          // so the neck cord wraps cleanly 360° around the lower neck and the diagonal-folded square bandana
+          // hangs smoothly straight down the cream-white front brisket with zero leg or torso interference!
+          const nStart = neckCap?.start ?? { x: 0, y: 0.345, z: zWithers - 0.01 };
+          const nEnd = neckCap?.end ?? { x: 0, y: 0.443, z: zWithers + 0.036 };
+          const nStartR = neckCap?.startRadius ?? 0.051;
+          const nEndR = neckCap?.endRadius ?? 0.044;
+          const tCollar = 0.28; // snug collar resting right at lower-mid wooden neck above withers
+          const cxN = nStart.x + (nEnd.x - nStart.x) * tCollar;
+          const cyN = nStart.y + (nEnd.y - nStart.y) * tCollar;
+          const czN = nStart.z + (nEnd.z - nStart.z) * tCollar;
+          const rCol = nStartR + (nEndR - nStartR) * tCollar;
+          const rCord = rCol + 0.0036; // snug 327mm circumference clearing neck collider capsule with 0 penetration!
+
+          let ux = nEnd.x - nStart.x;
+          let uy = nEnd.y - nStart.y;
+          let uz = nEnd.z - nStart.z;
+          const uLen = Math.hypot(ux, uy, uz) || 1;
+          ux /= uLen;
+          uy /= uLen;
+          uz /= uLen;
+          // Lateral axis eSide = (+1, 0, 0), forward throat axis eFwd = eSide x u = (0, -uz, +uy)
+          let fx = 0;
+          let fy = -uz;
+          let fz = uy;
+          const fLen = Math.hypot(fx, fy, fz) || 1;
+          fx /= fLen;
+          fy /= fLen;
+          fz /= fLen;
+
+          // Locate `neck_cord` panel in IR to share exact `attachStart`, `attachLen`, `cordWidth` 1:1
+          const cordPanel =
+            bp.zone === 'dog_neck_cord'
+              ? panel
+              : Object.values(ir.panels).find(
+                  (p) => p.shape === 'dog_neck_cord' || p.bodyPlacement?.zone === 'dog_neck_cord',
+                );
+          const cordMeta = (cordPanel?.metadata ?? {}) as Record<string, number | undefined>;
+          const cordSew = cordPanel ? boundsOfPointSets([cordPanel.sewOutline ?? cordPanel.outline]) : panelSewBounds;
+          const cordMinX = cordSew.minX;
+          const cordMinY = cordSew.minY;
+          const cordW = cordMeta.cordWidth ?? Math.max(12, cordSew.maxY - cordSew.minY);
+          const attachStartMm = cordMeta.attachStart ?? 64;
+          const attachLenMm = cordMeta.attachLen ?? 215;
+          const attachMidMm = attachStartMm + attachLenMm * 0.5;
+          const fullCircMm = Math.PI * 2 * rCord * 1000;
+
+          const mapNeckCordLocal = (localXMm: number, localYMm: number, extraRadialM = 0): [number, number, number] => {
+            // `angle = 0` is dead front of throat (+eFwd); `-` wraps Shiba's right (-X) to nape; `+` wraps left (+X) to nape
+            const dxFromFrontMm = localXMm - attachMidMm;
+            const angle = (dxFromFrontMm * 0.001) / rCord;
+            // Smoothly step adjustable overlap end outside buckle anchor (`x = 0..45mm`) past full 360° wrap
+            const overlapStartMm = attachMidMm + fullCircMm * 0.42;
+            const overlapBlend = Math.max(0, Math.min(1, (localXMm - overlapStartMm) / 28));
+            const r = rCord + extraRadialM + overlapBlend * 0.0038;
+            const axialM = (localYMm - cordW * 0.5) * 0.001;
+            const ca = Math.cos(angle);
+            const sa = Math.sin(angle);
+            return [
+              cxN + sa * r + ux * axialM,
+              cyN + ca * fy * r + uy * axialM,
+              czN + ca * fz * r + uz * axialM,
+            ];
+          };
+
+          if (bp.zone === 'dog_neck_cord') {
+            const raw = buildMesh(36, 6, (_u, _v, pxMm, pyMm) =>
+              mapNeckCordLocal(pxMm - cordMinX, pyMm - cordMinY, 0),
+            );
+            return enforceMannequinClearance(mannequin, raw, minClearanceM);
+          }
+
+          // `dog_bandana_square`: real L x L square folded cleanly 180° along diagonal `(0, L) -> (L, 0)`!
+          // Front/outer ply (`px + py < L`) rides +2.0mm outside inner ply (`px + py > L`) with 0.0mm fold seam!
+          const sqSize = Math.max(80, panelSewBounds.maxX - panelSewBounds.minX);
+          const diagLenMm = sqSize * Math.SQRT2;
+          const zBrisketFront = cSlices[cSlices.length - 1].z;
+          const raw = buildMesh(12, 12, (_u, _v, pxMm, pyMm) => {
+            const lx = pxMm - panelSewBounds.minX;
+            const ly = pyMm - panelSewBounds.minY;
+            // Along diagonal fold `(0, L) -> (L, 0)` in [0, diagLenMm]
+            const sFoldMm = (lx + (sqSize - ly)) / Math.SQRT2;
+            const uFold = Math.max(0, Math.min(1, sFoldMm / diagLenMm));
+            // Signed perpendicular drop from diagonal: > 0 outer ply (tip at 0,0), < 0 inner ply (tip at L,L)
+            const dSignedMm = (sqSize - lx - ly) / Math.SQRT2;
+            const isOuter = dSignedMm >= 0;
+            const dropMm = Math.abs(dSignedMm);
+            const dropM = dropMm * 0.001;
+            const maxDropAtU = Math.min(sFoldMm, Math.max(0, diagLenMm - sFoldMm));
+            const edgeTaper =
+              maxDropAtU > 1e-3 ? Math.sin(Math.min(1, dropMm / maxDropAtU) * Math.PI) : 0;
+
+            // Exact anchor on bottom rim of `neck_cord.bandana_attach` (0.00mm seam gap!)
+            const cordXMm = attachStartMm + uFold * attachLenMm;
+            const pFold = mapNeckCordLocal(cordXMm, 0, 0);
+            const angle = ((cordXMm - attachMidMm) * 0.001) / rCord;
+            const sa = Math.sin(angle);
+            const ca = Math.cos(angle);
+            const frontWeight = Math.max(0, ca);
+
+            // Hang gracefully down across the Shiba's convex cream-white front brisket
+            const y = pFold[1] - dropM * 0.94;
+            // Smoothly follow the convex chest bulge forward at mid-drop, then drape softly downward
+            const dropFrac = Math.min(1, dropM / Math.max(0.05, (sqSize / Math.SQRT2) * 0.001));
+            const chestBulgeZ = Math.max(0, zBrisketFront + 0.011 - pFold[2]) * Math.sin(dropFrac * Math.PI * 0.72) * frontWeight;
+            const sideFlareX = sa * dropM * 0.14;
+            // Plush 2-ply pillow separation on outer ply (0mm at fold, +0.6mm at sewn edges, +2.0mm in center!)
+            const plyLiftM = isOuter ? (dropM > 0.0005 ? 0.0006 + 0.0014 * edgeTaper : 0) : 0;
+            const outNx = sa;
+            const outNz = ca;
+            const outL = Math.hypot(outNx, outNz) || 1;
+
+            return [
+              pFold[0] + sideFlareX + (outNx / outL) * plyLiftM,
+              y,
+              pFold[2] + chestBulgeZ + (outNz / outL) * plyLiftM,
+            ];
+          });
+          return enforceMannequinClearance(mannequin, raw, minClearanceM);
+        }
+
         if (bp.zone === 'dog_belly_strap') {
           // Isometric under-belly girth strap anchored at 0.0mm on `coat_body.strap_left`,
           // marching exact 2D arc length around the lower ribcage and stepping +4mm cleanly OUTSIDE

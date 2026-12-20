@@ -1130,9 +1130,10 @@ export function compileCraftVisuals(
         else hardware.push(inst);
       }
     }
+  }
 
-    // 1c. First-class paired closures (`turn_lock` / `tuck_lock` / `magnetic_snap` / `button` / `tack_button`) bound to BOTH panels
-    for (const cl of Object.values(ir.closures ?? {})) {
+  // 1c. First-class paired closures (`turn_lock` / `tuck_lock` / `magnetic_snap` / `button` / `tack_button` / `tri_glide`) bound to BOTH panels
+  for (const cl of Object.values(ir.closures ?? {})) {
       const pmA = meshByPanel.get(cl.panelA);
       const pmB = meshByPanel.get(cl.panelB);
       const panelA = ir.panels[cl.panelA];
@@ -1358,8 +1359,8 @@ export function compileCraftVisuals(
           tailSpineB = spine;
         }
 
-        // Bind Part-B sewn fabric belt-keeper loop frame at s = +29mm along `panelB`'s exterior!
-        const keeperDistMm = 29;
+        // Bind Part-B sewn fabric belt-keeper loop frame proportionally past the buckle (`20..29mm`)!
+        const keeperDistMm = Math.round(Math.max(20, Math.min(29, (cl.hardwareLengthMm ?? 24) * 1.25)));
         const kx = cl.localXB + bx * keeperDistMm;
         const ky = cl.localYB + by * keeperDistMm;
         const kPt = bindPoint2DToMesh(pmB, kx, ky);
@@ -1412,8 +1413,8 @@ export function compileCraftVisuals(
         };
 
         // Part A: Four-edge Box-X Anchor Tab stitching (`四边缝 + 交叉加固缝`) framing the brass buckle on `panelB`!
-        const halfLMm = Math.max(10, (cl.hardwareLengthMm ?? 26) * 0.5);
-        const halfWMm = Math.max(14, (cl.hardwareWidthMm ?? cl.diameterMm ?? 46) * 0.5);
+        const halfLMm = Math.max(6, (cl.hardwareLengthMm ?? 26) * 0.5);
+        const halfWMm = Math.max(9, (cl.hardwareWidthMm ?? cl.diameterMm ?? 46) * 0.5);
         // Bind 8 perimeter surface probes covering the rigid brass `日` frame corners & mid-bars for Curvature Sagitta Auto-Lift!
         const probes: BoundSurfacePoint[] = [];
         const probeOffsets: Array<[number, number]> = [
@@ -1568,7 +1569,6 @@ export function compileCraftVisuals(
         }
       }
     }
-  }
 
   // 2. Compile delicate tailored dart stitching along every cut-open & zipped dart slit
   for (const pm of panelMeshes) {
@@ -4025,14 +4025,20 @@ function isPoint2DInMaskedTriGlideTail(
       cl.localXB !== undefined &&
       cl.localYB !== undefined
     ) {
-      const dxB = xMm - cl.localXB;
-      const dyB = yMm - cl.localYB;
-      const alongB = dxB * ax + dyB * ay;
-      const acrossB = Math.abs(dxB * tx + dyB * ty);
-      // Preserve live lobe-B fabric beneath the 4-edge Box-X Anchor Tab (`<= 12mm`), mask excess tip beyond it!
-      const cutThresholdB = forStitches ? 8.5 : 12.0;
-      if (alongB > cutThresholdB && acrossB <= halfBand) {
-        return true;
+      // Only mask unused excess tip on separate parallel tabs (e.g. chest_clasp);
+      // NEVER mask the front collar of a collinear single-loop strap (e.g. neck_cord)!
+      const isSeparateParallelTab =
+        Math.abs((cl.localXA - cl.localXB) * tx + (cl.localYA - cl.localYB) * ty) > halfBand;
+      if (isSeparateParallelTab) {
+        const dxB = xMm - cl.localXB;
+        const dyB = yMm - cl.localYB;
+        const alongB = dxB * ax + dyB * ay;
+        const acrossB = Math.abs(dxB * tx + dyB * ty);
+        // Preserve live lobe-B fabric beneath the 4-edge Box-X Anchor Tab (`<= 12mm`), mask excess tip beyond it!
+        const cutThresholdB = forStitches ? 8.5 : 12.0;
+        if (alongB > cutThresholdB && acrossB <= halfBand) {
+          return true;
+        }
       }
     }
   }
@@ -4280,9 +4286,10 @@ export function updateClosureVisualMeshes(
       // - `webbingMesh`: world-space S-weave through brass frame + 100% live surface-conformal tail hugging `panelB`!
       // - `tipClampMesh`: sculpted antique-brass metal strap tip clamp (金属绳头) flush on exact tail end!
       const halfLenM = (spec.lengthM ?? 0.026) * 0.5;
-      const strapHalfWidM = (spec.widthM ?? r * 2) * 0.41;
-      const halfWidM = ((spec.widthM ?? r * 2) + 0.0065) * 0.5;
-      const frameThickM = 0.0048;
+      const hwWidthM = spec.widthM ?? r * 2;
+      const strapHalfWidM = hwWidthM * 0.41;
+      const halfWidM = (hwWidthM + Math.min(0.0065, hwWidthM * 0.16)) * 0.5;
+      const frameThickM = Math.max(0.0032, Math.min(0.0048, hwWidthM * 0.145));
       const padBaseLiftM = 0.00018;
       const frameBaseLiftM = 0.00125;
 
@@ -4354,11 +4361,13 @@ export function updateClosureVisualMeshes(
       const frameY = _nB.clone();
       const frameZ = _zAxis.clone();
 
-      // Part B: Mount sewn olive-twill Belt-Keeper Loop permanently onto `panelB` at s = +44mm!
+      // Part B: Mount sewn fabric Belt-Keeper Loop permanently onto `panelB` past the buckle!
       if (spec.beltLoopAnchorB) {
         evalBoundPoint(spec.beltLoopAnchorB.point, pmB.positions, normsB, _slotPos, _slotNorm);
         evalBoundPoint(spec.beltLoopAnchorB.tangent, pmB.positions, normsB, _slotTan, _p1);
         _slotNorm.multiplyScalar(spec.signB).normalize();
+        const keeperBandWidthM = Math.max(0.0075, Math.min(0.011, hwWidthM * 0.34));
+        const keeperBandHeightM = Math.max(0.0036, Math.min(0.0046, frameThickM * 0.96));
         partB.visible = true;
         orientOnSurface(
           partB,
@@ -4366,8 +4375,8 @@ export function updateClosureVisualMeshes(
           _slotNorm,
           _slotTan,
           0.00012,
-          0.011, // crisp 11mm woven fabric belt-keeper band width
-          0.0046, // inner tunnel ceiling at 3.31mm clearing the 2.65mm strap top!
+          keeperBandWidthM,
+          keeperBandHeightM,
           0,
           halfWidM * 0.92,
         );
@@ -4499,7 +4508,11 @@ export function updateClosureVisualMeshes(
             );
             tipClampMesh.position.copy(endFrame.endPos);
             tipClampMesh.quaternion.setFromRotationMatrix(_rot);
-            tipClampMesh.scale.set(0.0095, 0.0029, strapHalfWidM * 1.04);
+            tipClampMesh.scale.set(
+              Math.max(0.006, Math.min(0.0095, halfLenM * 0.78)),
+              Math.max(0.0022, Math.min(0.0029, frameThickM * 0.62)),
+              strapHalfWidM * 1.04,
+            );
           }
         } else if (webbingMesh) {
           // Analytic fallback when no `panelB` spine is available
