@@ -11,6 +11,14 @@ import {
 
 export type SolverMode = 'interactive' | 'pro';
 
+export interface LumpedPointMass {
+  id?: string;
+  panelName: string;
+  localXMm: number;
+  localYMm: number;
+  massKg: number;
+}
+
 export interface AvbdSolverOptions {
   mode?: SolverMode;
   substeps?: number;
@@ -22,6 +30,8 @@ export interface AvbdSolverOptions {
   enableSelfContact?: boolean;
   /** Optional Rayleigh strain-rate damping multiplier (default 1.0). */
   dampingScale?: number;
+  /** Optional lumped physical point masses (e.g. pinned brass badges, brooches, hardware ornaments). */
+  pointMasses?: LumpedPointMass[];
 }
 
 export interface SolverStepTelemetry {
@@ -439,6 +449,7 @@ export class UnifiedAvbdThinShellSolver {
   private readonly groundY: number;
   private readonly enableSelfContact: boolean;
   private readonly dampingScale: number;
+  private readonly pointMasses: LumpedPointMass[];
 
   private readonly pos: Float64Array;
   private readonly restPos3d: Float64Array;
@@ -604,6 +615,7 @@ export class UnifiedAvbdThinShellSolver {
     this.groundY = options.groundY ?? 0.0;
     this.enableSelfContact = options.enableSelfContact ?? true;
     this.dampingScale = options.dampingScale ?? 1.0;
+    this.pointMasses = options.pointMasses ? options.pointMasses.map((m) => ({ ...m })) : [];
 
     this.pos = new Float64Array(this.vertexCount * 3);
     if (hasWeld) {
@@ -1182,6 +1194,93 @@ export class UnifiedAvbdThinShellSolver {
         }
       }
     });
+
+    // 3b. Couple surface-mounted physical point masses (ornaments, brass badges, brooches)
+    // via barycentric mass lumping onto their anchored panel triangle DOFs.
+    if (this.pointMasses.length > 0) {
+      const panelByNameForMass = new Map(ir.panels.map((p) => [p.panelName, p]));
+      for (const pm of this.pointMasses) {
+        const clampedMass = Math.max(0, Math.min(0.5, pm.massKg));
+        if (clampedMass <= 1e-6) continue;
+        const spec = panelByNameForMass.get(pm.panelName);
+        if (!spec || spec.triangleCount <= 0) continue;
+
+        let bestTri = -1;
+        let bestW0 = 1 / 3;
+        let bestW1 = 1 / 3;
+        let bestW2 = 1 / 3;
+        let bestDistSq = Number.POSITIVE_INFINITY;
+        const tStart = spec.triangleOffset;
+        const tEnd = tStart + spec.triangleCount;
+
+        for (let t = tStart; t < tEnd; t += 1) {
+          const o0 = ir.triangles[t * 3];
+          const o1 = ir.triangles[t * 3 + 1];
+          const o2 = ir.triangles[t * 3 + 2];
+          const x0 = ir.restCoordsMm[o0 * 2];
+          const y0 = ir.restCoordsMm[o0 * 2 + 1];
+          const x1 = ir.restCoordsMm[o1 * 2];
+          const y1 = ir.restCoordsMm[o1 * 2 + 1];
+          const x2 = ir.restCoordsMm[o2 * 2];
+          const y2 = ir.restCoordsMm[o2 * 2 + 1];
+
+          const d00 = (x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0);
+          const d01 = (x1 - x0) * (x2 - x0) + (y1 - y0) * (y2 - y0);
+          const d11 = (x2 - x0) * (x2 - x0) + (y2 - y0) * (y2 - y0);
+          const d20 = (pm.localXMm - x0) * (x1 - x0) + (pm.localYMm - y0) * (y1 - y0);
+          const d21 = (pm.localXMm - x0) * (x2 - x0) + (pm.localYMm - y0) * (y2 - y0);
+          const denom = d00 * d11 - d01 * d01;
+          if (Math.abs(denom) < 1e-10) continue;
+
+          const b1 = (d11 * d20 - d01 * d21) / denom;
+          const b2 = (d00 * d21 - d01 * d20) / denom;
+          const b0 = 1 - b1 - b2;
+          if (b0 >= -1e-4 && b1 >= -1e-4 && b2 >= -1e-4) {
+            const c0 = Math.max(0, b0);
+            const c1 = Math.max(0, b1);
+            const c2 = Math.max(0, b2);
+            const s = c0 + c1 + c2 || 1;
+            bestTri = t;
+            bestW0 = c0 / s;
+            bestW1 = c1 / s;
+            bestW2 = c2 / s;
+            bestDistSq = 0;
+            break;
+          }
+          const c0 = Math.max(0, b0);
+          const c1 = Math.max(0, b1);
+          const c2 = Math.max(0, b2);
+          const s = c0 + c1 + c2 || 1;
+          const nb0 = c0 / s;
+          const nb1 = c1 / s;
+          const nb2 = c2 / s;
+          const cx = nb0 * x0 + nb1 * x1 + nb2 * x2;
+          const cy = nb0 * y0 + nb1 * y1 + nb2 * y2;
+          const d2 = (pm.localXMm - cx) * (pm.localXMm - cx) + (pm.localYMm - cy) * (pm.localYMm - cy);
+          if (d2 < bestDistSq) {
+            bestDistSq = d2;
+            bestTri = t;
+            bestW0 = nb0;
+            bestW1 = nb1;
+            bestW2 = nb2;
+          }
+        }
+
+        if (bestTri >= 0) {
+          const d0 = this.dofOfVertex[ir.triangles[bestTri * 3]];
+          const d1 = this.dofOfVertex[ir.triangles[bestTri * 3 + 1]];
+          const d2 = this.dofOfVertex[ir.triangles[bestTri * 3 + 2]];
+          // Blend 75% exact barycentric + 25% triangle uniform so heavy brooches produce
+          // a smooth, natural gravity pocket without single-vertex spikes.
+          const sw0 = 0.75 * bestW0 + 0.25 / 3;
+          const sw1 = 0.75 * bestW1 + 0.25 / 3;
+          const sw2 = 0.75 * bestW2 + 0.25 / 3;
+          this.mass[d0] += clampedMass * sw0;
+          this.mass[d1] += clampedMass * sw1;
+          this.mass[d2] += clampedMass * sw2;
+        }
+      }
+    }
 
     for (let i = 0; i < this.vertexCount; i += 1) {
       this.invMass[i] = this.mass[i] > 1e-10 ? 1 / this.mass[i] : 0;
@@ -4211,6 +4310,14 @@ export class UnifiedAvbdThinShellSolver {
       out[o3 + 2] = this.pos[d3 + 2];
     }
     return out;
+  }
+
+  getTotalMassKg(): number {
+    let total = 0;
+    for (let i = 0; i < this.vertexCount; i += 1) {
+      total += this.mass[i];
+    }
+    return total;
   }
 
   /**

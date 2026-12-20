@@ -238,6 +238,94 @@ export const definitions = [
     },
   },
   {
+    name: 'list_ornaments',
+    action: 'list_ornaments',
+    description:
+      'List all placed 3D surface ornaments/badges/flowers on the garment or bag, available built-in procedural presets (lunarstitch_badge, sculpted_rosette, atelier_bow, seal_charm), and uploaded custom .stl ornament assets.',
+    parameters: {},
+  },
+  {
+    name: 'place_ornament',
+    action: 'place_ornament',
+    description:
+      'Pin or sew a 3D surface ornament onto a garment/bag panel (built-in LunarStitch badge, parametric sculpted rosette flower, atelier ribbon bow, wax seal charm, or an uploaded .stl asset). Emits 2D registration marks and couples physical weight into cloth drape. Undoable.',
+    parameters: {
+      panel: {
+        type: 'string',
+        required: true,
+        description: 'Target panel name (e.g. "front_bodice", "front_left", "flap").',
+      },
+      presetId: {
+        type: 'string',
+        enum: ['lunarstitch_badge', 'sculpted_rosette', 'atelier_bow', 'seal_charm'],
+        description: 'Built-in procedural ornament preset (omit if placing a custom assetId).',
+      },
+      assetId: {
+        type: 'string',
+        description: 'Custom uploaded .stl ornament asset ID (from list_ornaments).',
+      },
+      name: { type: 'string', description: 'Optional display label for this placement.' },
+      localXMm: {
+        type: 'number',
+        description: 'Optional panel-local X coordinate in mm (defaults to upper-left chest / panel center).',
+      },
+      localYMm: {
+        type: 'number',
+        description: 'Optional panel-local Y coordinate in mm (defaults to upper-left chest / panel center).',
+      },
+      sizeMm: { type: 'number', description: 'Face diameter in mm (8..160).' },
+      rotationDeg: { type: 'number', description: 'In-plane rotation in degrees.' },
+      finish: {
+        type: 'string',
+        enum: ['antique_brass', 'silver_nickel', 'matte_black', 'enamel', 'porcelain', 'fabric_matte'],
+        description: 'Surface finish material.',
+      },
+      colorHex: { type: 'string', description: 'Hex color such as "#c8a055" or "#c97b84".' },
+      massGrams: { type: 'number', description: 'Physical mass in grams (0..250) coupled into AVBD cloth physics.' },
+      mountKind: {
+        type: 'string',
+        enum: ['pin', 'sew', 'rivet'],
+        description: '2D fabrication registration mark style.',
+      },
+      petals: { type: 'number', description: 'For sculpted_rosette only: petal count (5..12).' },
+      layers: { type: 'number', description: 'For sculpted_rosette only: petal tiers (2..5).' },
+      bloom: { type: 'number', description: 'For sculpted_rosette only: bloom openness (0.3..1.0).' },
+    },
+  },
+  {
+    name: 'update_ornament',
+    action: 'update_ornament',
+    description:
+      'Modify an existing placed 3D ornament (position, sizeMm, rotationDeg, finish, colorHex, massGrams, mountKind, or rosette petals/layers/bloom). Undoable.',
+    parameters: {
+      id: { type: 'string', required: true, description: 'Placement ID (from list_ornaments).' },
+      panel: { type: 'string', description: 'Optional new target panel.' },
+      localXMm: { type: 'number', description: 'New panel-local X in mm.' },
+      localYMm: { type: 'number', description: 'New panel-local Y in mm.' },
+      sizeMm: { type: 'number', description: 'New diameter in mm (8..160).' },
+      rotationDeg: { type: 'number', description: 'New in-plane rotation in degrees.' },
+      finish: {
+        type: 'string',
+        enum: ['antique_brass', 'silver_nickel', 'matte_black', 'enamel', 'porcelain', 'fabric_matte'],
+      },
+      colorHex: { type: 'string', description: 'New hex color.' },
+      massGrams: { type: 'number', description: 'New physical weight in grams (0..250).' },
+      mountKind: { type: 'string', enum: ['pin', 'sew', 'rivet'] },
+      petals: { type: 'number', description: 'Rosette petal count (5..12).' },
+      layers: { type: 'number', description: 'Rosette tiers (2..5).' },
+      bloom: { type: 'number', description: 'Rosette bloom openness (0.3..1.0).' },
+    },
+  },
+  {
+    name: 'remove_ornament',
+    action: 'remove_ornament',
+    description: 'Remove a placed ornament by ID, or clear all ornaments when clearAll=true. Undoable.',
+    parameters: {
+      id: { type: 'string', description: 'Placement ID to remove.' },
+      clearAll: { type: 'boolean', description: 'If true, remove all placed ornaments.' },
+    },
+  },
+  {
     name: 'undo_edit',
     action: 'undo_edit',
     description: 'Undo the latest edit in Studio History (including material, param, body, or Draft edits).',

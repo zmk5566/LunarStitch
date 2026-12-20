@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import * as corePlugin from '@lunarstitch/core';
 import * as apparelPlugin from '@lunarstitch/plugin-apparel';
 import * as dslLunarPlugin from '@lunarstitch/plugin-dsl-lunar';
+import * as embellishmentPlugin from '@lunarstitch/plugin-embellishment';
 import * as fabricationPlugin from '@lunarstitch/plugin-fabrication';
 import * as leatherPlugin from '@lunarstitch/plugin-leather';
 import * as mannequinPlugin from '@lunarstitch/plugin-mannequin';
@@ -50,6 +51,7 @@ export async function apply(ctx: Context, config: LunarDshConfig = {}): Promise<
     await ctx.plugin(mannequinPlugin);
     await ctx.plugin(fabricationPlugin);
     await ctx.plugin(patternEditorPlugin);
+    await ctx.plugin(embellishmentPlugin);
     await ctx.plugin(physicsPlugin);
   }
 

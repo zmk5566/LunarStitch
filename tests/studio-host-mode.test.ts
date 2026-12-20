@@ -384,7 +384,7 @@ test('Project bundle round-trips .lunar source, mannequin overrides, arms, and D
   assert.throws(() => parseProjectBundle('{"schemaVersion":"wrong"}'), /Unsupported project bundle/);
 });
 
-test('Studio DSH server plugin defines 21 valid tools and assistant middleware serves live status & config', async () => {
+test('Studio DSH server plugin defines 25 valid tools and assistant middleware serves live status & config', async () => {
   const { buildStudioTools, allowsStudioCommand } = await import(
     '../apps/studio/server/lunar-studio-plugin/index.mjs'
   );
@@ -392,8 +392,9 @@ test('Studio DSH server plugin defines 21 valid tools and assistant middleware s
   const http = await import('node:http');
 
   const tools = buildStudioTools();
-  assert.equal(tools.length, 21);
+  assert.equal(tools.length, 25);
   assert.equal(allowsStudioCommand('edit_draft_curve'), true);
+  assert.equal(allowsStudioCommand('place_ornament'), true);
   assert.equal(allowsStudioCommand('inspect_studio'), true);
   assert.equal(allowsStudioCommand('rm_rf_host'), false);
 
@@ -431,7 +432,7 @@ test('Studio DSH server plugin defines 21 valid tools and assistant middleware s
     };
     assert.equal(status.ok, true);
     assert.equal(status.configured, false);
-    assert.equal(status.toolCount, 21);
+    assert.equal(status.toolCount, 25);
     assert.ok(status.token.length >= 32);
 
     // Reject missing token

@@ -1,3 +1,9 @@
+import {
+  cloneEmbellishmentState,
+  createEmptyEmbellishmentState,
+  embellishmentStatesEqual,
+  type EmbellishmentState,
+} from '@lunarstitch/plugin-embellishment';
 import type {
   MannequinArmMode,
   MannequinMeasurementsMm,
@@ -17,6 +23,7 @@ export interface StudioSnapshot {
   mannequinMeasurements: Partial<MannequinMeasurementsMm>;
   armDisplayMode: MannequinArmMode;
   patternDraftOverrides?: PatternDraftOverrides;
+  embellishments?: EmbellishmentState;
 }
 
 export interface HistoryEntry {
@@ -38,6 +45,9 @@ function cloneSnapshot(snap: StudioSnapshot): StudioSnapshot {
     patternDraftOverrides: snap.patternDraftOverrides
       ? cloneDraftOverrides(snap.patternDraftOverrides)
       : createEmptyDraftOverrides(),
+    embellishments: snap.embellishments
+      ? cloneEmbellishmentState(snap.embellishments)
+      : createEmptyEmbellishmentState(),
   };
 }
 
@@ -48,6 +58,9 @@ export function snapshotsEqual(a: StudioSnapshot, b: StudioSnapshot): boolean {
   const ovA = a.patternDraftOverrides ?? createEmptyDraftOverrides();
   const ovB = b.patternDraftOverrides ?? createEmptyDraftOverrides();
   if (!draftOverridesEqual(ovA, ovB)) return false;
+  const embA = a.embellishments ?? createEmptyEmbellishmentState();
+  const embB = b.embellishments ?? createEmptyEmbellishmentState();
+  if (!embellishmentStatesEqual(embA, embB)) return false;
   const keysA = Object.keys(a.mannequinMeasurements) as Array<keyof MannequinMeasurementsMm>;
   const keysB = Object.keys(b.mannequinMeasurements) as Array<keyof MannequinMeasurementsMm>;
   if (keysA.length !== keysB.length) return false;

@@ -19,6 +19,7 @@ import {
   type AvbdSolverOptions,
   type ClosureLiveState,
   type DynamicSupportBodyPose,
+  type LumpedPointMass,
   type ProSolveReport,
   type SolverMode,
   type SolverStepTelemetry,
@@ -256,6 +257,19 @@ export class PhysicsService extends Service {
     }
   }
 
+  private getOrnamentMassContext(): { pointMasses: LumpedPointMass[]; sig: string } {
+    const svc = this.ctx.get('embellishment' as never) as
+      | { getPhysicsPointMasses?: () => LumpedPointMass[]; getPhysicsSignature?: () => string }
+      | undefined;
+    if (!svc || typeof svc.getPhysicsPointMasses !== 'function') {
+      return { pointMasses: [], sig: '' };
+    }
+    return {
+      pointMasses: svc.getPhysicsPointMasses(),
+      sig: typeof svc.getPhysicsSignature === 'function' ? svc.getPhysicsSignature() : '',
+    };
+  }
+
   /**
    * Initializes (or re-initializes if scene/IR/mesher/forms/mode changed) the AVBD solver
    * directly from the active `SolverIR` and Stage A colliders.
@@ -282,6 +296,8 @@ export class PhysicsService extends Service {
 
     const mannequins = Object.values(mannequinSvc.getMannequins());
     const supportForms = mannequinSvc.getActiveSupportForms();
+    const ornamentMass = this.getOrnamentMassContext();
+    const pointMasses = options.pointMasses ?? ornamentMass.pointMasses;
     const pinnedCount = (solverIr.pinnedVertices ?? []).reduce((s, g) => s + g.localVertexIndices.length, 0);
     const closureSig = (solverIr.closures ?? [])
       .map((c) => `${c.closureName}:${c.kind}:${c.initiallyClosed}`)
@@ -290,7 +306,8 @@ export class PhysicsService extends Service {
       `${mode}:${ir.project.name}:${solverIr.arrangementMode}:${solverIr.strapPosture ?? 'none'}:${pinnedCount}:` +
       `${solverIr.totalVertices}:${solverIr.totalTriangles}:` +
       `${solverIr.totalDartSlits}:${solverIr.totalSeamZippers}:${closureSig}:` +
-      `${supportForms.map((f) => `${f.name}:${f.dynamics ?? 'static'}:${f.massKg ?? 0}`).join(',')}`;
+      `${supportForms.map((f) => `${f.name}:${f.dynamics ?? 'static'}:${f.massKg ?? 0}`).join(',')}:` +
+      `${ornamentMass.sig}`;
 
     this.basePanelMeshes = baseMeshes;
     this.boundSignature = sig;
@@ -299,6 +316,7 @@ export class PhysicsService extends Service {
     this.solver = new UnifiedAvbdThinShellSolver(solverIr, mannequins, supportForms, {
       ...options,
       mode,
+      pointMasses,
     });
     this.simMode = mode;
     this.lastSnapshot = this.buildSnapshot(this.solver.getTelemetry(), false);
@@ -313,6 +331,7 @@ export class PhysicsService extends Service {
     if (!solverIr) return null;
     const mode: SolverMode = modeOverride ?? this.activeSolverMode;
     const supportForms = mannequinSvc.getActiveSupportForms();
+    const ornamentMass = this.getOrnamentMassContext();
     const pinnedCount = (solverIr.pinnedVertices ?? []).reduce((s, g) => s + g.localVertexIndices.length, 0);
     const closureSig = (solverIr.closures ?? [])
       .map((c) => `${c.closureName}:${c.kind}:${c.initiallyClosed}`)
@@ -321,7 +340,8 @@ export class PhysicsService extends Service {
       `${mode}:${ir.project.name}:${solverIr.arrangementMode}:${solverIr.strapPosture ?? 'none'}:${pinnedCount}:` +
       `${solverIr.totalVertices}:${solverIr.totalTriangles}:` +
       `${solverIr.totalDartSlits}:${solverIr.totalSeamZippers}:${closureSig}:` +
-      `${supportForms.map((f) => `${f.name}:${f.dynamics ?? 'static'}:${f.massKg ?? 0}`).join(',')}`;
+      `${supportForms.map((f) => `${f.name}:${f.dynamics ?? 'static'}:${f.massKg ?? 0}`).join(',')}:` +
+      `${ornamentMass.sig}`;
 
     if (!this.solver || this.boundSignature !== sig) {
       this.initializeFromScene({ mode });
@@ -505,6 +525,10 @@ export class PhysicsService extends Service {
     return this.lastProReport;
   }
 
+  getTotalClothMassKg(): number {
+    return this.solver?.getTotalMassKg() ?? 0;
+  }
+
   /**
    * Returns the serializable SolverIR + Mannequin + base PanelMesh3D bundle needed
    * to initialize an off-main-thread `AvbdWorkerClient`.
@@ -514,6 +538,7 @@ export class PhysicsService extends Service {
     mannequins: import('@lunarstitch/plugin-mannequin').CompiledMannequin[];
     supportForms: import('@lunarstitch/core').CompiledSupportForm[];
     basePanelMeshes: PanelMesh3D[];
+    pointMasses: LumpedPointMass[];
   } | null {
     const mannequinSvc = this.ctx.get('mannequin');
     const solverIr = mannequinSvc?.getSolverIr() ?? null;
@@ -525,6 +550,7 @@ export class PhysicsService extends Service {
       mannequins: Object.values(mannequinSvc.getMannequins()),
       supportForms: mannequinSvc.getActiveSupportForms(),
       basePanelMeshes,
+      pointMasses: this.getOrnamentMassContext().pointMasses,
     };
   }
 

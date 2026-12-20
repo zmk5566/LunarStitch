@@ -17,6 +17,17 @@ import {
   type SuggestedControlLever,
 } from '@lunarstitch/plugin-dsh';
 import {
+  BUILTIN_ORNAMENT_CATALOG,
+  createEmptyEmbellishmentState,
+  getBuiltinCatalogEntry,
+  type BuiltinOrnamentId,
+  type EmbellishmentPlacement,
+  type EmbellishmentState,
+  type OrnamentFinish,
+  type OrnamentGeometryData,
+  type OrnamentMountKind,
+} from '@lunarstitch/plugin-embellishment';
+import {
   MANNEQUIN_PRESETS,
   type BagArrangementPreference,
   type MannequinArmMode,
@@ -59,6 +70,7 @@ import {
 } from './atelier-presets.ts';
 import { CoDesignerChat } from './CoDesignerChat.tsx';
 import { ColorWheelPicker } from './ColorWheelPicker.tsx';
+import { OrnamentsPanel, type OrnamentBrushTarget } from './OrnamentsPanel.tsx';
 import type { DshStudioCommand } from './dsh-bridge-client.ts';
 import {
   StudioHistory,
@@ -149,6 +161,11 @@ const PLUGIN_CATALOG: Array<{
     title: '@lunarstitch/plugin-pattern-editor',
     desc: 'Dedicated 2D Point + Cubic Bézier + Dart drafting table, non-destructive geometric overrides, Walk-Seam length audit, /draft VFS mount.',
   },
+  {
+    id: 'embellishment',
+    title: '@lunarstitch/plugin-embellishment',
+    desc: 'Surface-anchored 3D ornaments, built-in LunarStitch badge & sculpted flowers, user .STL upload/export, 2D EMBELLISH registration marks, and AVBD weight coupling.',
+  },
 ];
 
 export function App({ hostMode: explicitHostMode }: AppProps = {}) {
@@ -168,6 +185,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const [historyRev, setHistoryRev] = useState(0);
   const [draftRev, setDraftRev] = useState(0);
   const [draftShow3D, setDraftShow3D] = useState(true);
+  const [ornamentRev, setOrnamentRev] = useState(0);
+  const [selectedOrnamentId, setSelectedOrnamentId] = useState<string | null>(null);
+  const [pinOrnamentTarget, setPinOrnamentTarget] = useState<OrnamentBrushTarget | null>(null);
   const draftBaselineRef = useRef<StudioSnapshot | null>(null);
   const draftSeqRef = useRef(0);
   const centerStageRef = useRef<HTMLElement | null>(null);
@@ -192,7 +212,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   }, [explicitHostMode]);
 
   useEffect(() => {
-    if (!exportMenuOpen && !infoOpen && !historyOpen) return;
+    if (!exportMenuOpen && !infoOpen && !historyOpen && !pinOrnamentTarget) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (exportMenuOpen && exportMenuRef.current && !exportMenuRef.current.contains(target)) {
@@ -210,6 +230,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         setExportMenuOpen(false);
         setInfoOpen(false);
         setHistoryOpen(false);
+        setPinOrnamentTarget(null);
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
@@ -218,7 +239,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [exportMenuOpen, infoOpen, historyOpen]);
+  }, [exportMenuOpen, infoOpen, historyOpen, pinOrnamentTarget]);
 
   const [exampleId, setExampleId] = useState(STUDIO_EXAMPLES[0].id);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('materials');
@@ -252,6 +273,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     fabrication: true,
     physics: true,
     patternEditor: true,
+    embellishment: true,
   });
   const [mesherRev, setMesherRev] = useState(0);
   const [sceneRev, setSceneRev] = useState(0);
@@ -380,6 +402,24 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           // Ignore malformed persisted draft JSON
         }
       }
+      const savedOrnamentsPath = `/workspace/projects/${STUDIO_EXAMPLES[0].id}.ornaments.json`;
+      if (await runtime.vfs.exists(savedOrnamentsPath)) {
+        try {
+          const parsedEmb = JSON.parse(
+            await runtime.vfs.readText(savedOrnamentsPath),
+          ) as EmbellishmentState;
+          if (
+            parsedEmb?.schemaVersion === 'lunarstitch.embellishments/1' &&
+            Array.isArray(parsedEmb.placements)
+          ) {
+            runtime.embellishment?.setState(parsedEmb);
+            setOrnamentRev((r) => r + 1);
+            if (parsedEmb.placements.length > 0) restoredAny = true;
+          }
+        } catch {
+          // Ignore malformed persisted ornament JSON
+        }
+      }
       if (restoredAny) setHasSavedOverride(true);
       await refreshAll('/src/project.lunar');
     })();
@@ -423,6 +463,27 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     [runtime],
   );
 
+  const persistEmbellishmentsToOpfs = useCallback(
+    async (projId: string, embState: EmbellishmentState) => {
+      if (!opfsMountRef.current) return;
+      const ornPath = `/workspace/projects/${projId}.ornaments.json`;
+      try {
+        if (
+          embState.placements.length > 0 ||
+          Object.keys(embState.customAssets).length > 0
+        ) {
+          await runtime.vfs.writeText(ornPath, JSON.stringify(embState, null, 2));
+          setHasSavedOverride(true);
+        } else if (await runtime.vfs.exists(ornPath)) {
+          await runtime.vfs.delete(ornPath);
+        }
+      } catch {
+        // Ignore transient storage errors
+      }
+    },
+    [runtime],
+  );
+
   const stopAndResetPhysics = useCallback(() => {
     workerClientRef.current?.cancelPro();
     setSimRunning(false);
@@ -447,6 +508,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       patternDraftOverrides:
         override?.patternDraftOverrides ??
         (runtime.patternEditor?.getOverrides() ?? createEmptyDraftOverrides()),
+      embellishments:
+        override?.embellishments ??
+        (runtime.embellishment?.getState() ?? createEmptyEmbellishmentState()),
     }),
     [runtime],
   );
@@ -487,6 +551,13 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
       );
       setDraftRev((r) => r + 1);
+      const nextEmb = snap.embellishments ?? createEmptyEmbellishmentState();
+      runtime.embellishment?.setState(nextEmb);
+      await persistEmbellishmentsToOpfs(exampleId, nextEmb);
+      setOrnamentRev((r) => r + 1);
+      setSelectedOrnamentId((cur) =>
+        cur && nextEmb.placements.some((p) => p.id === cur) ? cur : null,
+      );
       setArmDisplayMode(snap.armDisplayMode);
       setSceneRev((r) => r + 1);
       await refreshAll('/src/project.lunar');
@@ -497,6 +568,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       stopAndResetPhysics,
       persistActiveProjectToOpfs,
       persistDraftOverridesToOpfs,
+      persistEmbellishmentsToOpfs,
       exampleId,
       refreshAll,
     ],
@@ -673,7 +745,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               initBundle.solverIr,
               initBundle.mannequins,
               initBundle.supportForms,
-              { mode: 'pro' },
+              { mode: 'pro', pointMasses: initBundle.pointMasses },
             );
             if (cancelled) return;
             const res = await client.solvePro(
@@ -937,6 +1009,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     draftBaselineRef.current = null;
     runtime.patternEditor?.clearAllOverrides();
     setDraftRev((r) => r + 1);
+    runtime.embellishment?.setState(createEmptyEmbellishmentState());
+    setOrnamentRev((r) => r + 1);
+    setSelectedOrnamentId(null);
+    setPinOrnamentTarget(null);
     setHistoryRev((r) => r + 1);
     setInfoOpen(false);
     setHistoryOpen(false);
@@ -979,6 +1055,24 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         // Ignore malformed persisted draft JSON
       }
     }
+    const savedOrnamentsPath = `/workspace/projects/${nextId}.ornaments.json`;
+    if (opfsMountRef.current && (await runtime.vfs.exists(savedOrnamentsPath))) {
+      try {
+        const parsedEmb = JSON.parse(
+          await runtime.vfs.readText(savedOrnamentsPath),
+        ) as EmbellishmentState;
+        if (
+          parsedEmb?.schemaVersion === 'lunarstitch.embellishments/1' &&
+          Array.isArray(parsedEmb.placements)
+        ) {
+          runtime.embellishment?.setState(parsedEmb);
+          setOrnamentRev((r) => r + 1);
+          if (parsedEmb.placements.length > 0) hasSaved = true;
+        }
+      } catch {
+        // Ignore malformed persisted ornament JSON
+      }
+    }
     setHasSavedOverride(hasSaved);
     await runtime.vfs.writeText('/src/project.lunar', sourceToLoad);
     const firstParam = sourceToLoad.split('\n').find((line) => line.trim().startsWith('param '));
@@ -1004,12 +1098,20 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     if (await runtime.vfs.exists(savedDraftPath)) {
       await runtime.vfs.delete(savedDraftPath);
     }
+    const savedOrnamentsPath = `/workspace/projects/${exampleId}.ornaments.json`;
+    if (await runtime.vfs.exists(savedOrnamentsPath)) {
+      await runtime.vfs.delete(savedOrnamentsPath);
+    }
     setHasSavedOverride(false);
     stopAndResetPhysics();
     historyRef.current.reset();
     draftBaselineRef.current = null;
     runtime.patternEditor?.clearAllOverrides();
     setDraftRev((r) => r + 1);
+    runtime.embellishment?.setState(createEmptyEmbellishmentState());
+    setOrnamentRev((r) => r + 1);
+    setSelectedOrnamentId(null);
+    setPinOrnamentTarget(null);
     setHistoryRev((r) => r + 1);
     await runtime.vfs.writeText('/src/project.lunar', example.source);
     await refreshAll('/src/project.lunar');
@@ -1026,6 +1128,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       mannequinMeasurements: snap.mannequinMeasurements,
       armDisplayMode: snap.armDisplayMode,
       patternDraftOverrides: snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
+      embellishments: snap.embellishments ?? createEmptyEmbellishmentState(),
     });
     const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -1063,6 +1166,11 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       runtime.patternEditor?.setOverrides(bundle.patternDraftOverrides);
       await persistDraftOverridesToOpfs(targetProjId, bundle.patternDraftOverrides);
       setDraftRev((r) => r + 1);
+      const nextEmb = bundle.embellishments ?? createEmptyEmbellishmentState();
+      runtime.embellishment?.setState(nextEmb);
+      await persistEmbellishmentsToOpfs(targetProjId, nextEmb);
+      setOrnamentRev((r) => r + 1);
+      setSelectedOrnamentId(nextEmb.placements[0]?.id ?? null);
       setSceneRev((r) => r + 1);
       await refreshAll('/src/project.lunar');
 
@@ -1074,6 +1182,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           mannequinMeasurements: bundle.mannequinMeasurements,
           armDisplayMode: bundle.armDisplayMode,
           patternDraftOverrides: bundle.patternDraftOverrides,
+          embellishments: nextEmb,
         }),
         `Open Project: ${bundle.projectLabel}`,
         'user',
@@ -1229,10 +1338,227 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     if (id === 'patternEditor' && !nextEnabled && layout.centerView === 'draft') {
       updateLayout({ centerView: 'split' });
     }
+    if (id === 'embellishment' && !nextEnabled) {
+      setPinOrnamentTarget(null);
+      setSelectedOrnamentId(null);
+    }
     setMesherRev((r) => r + 1);
     setDraftRev((r) => r + 1);
+    setOrnamentRev((r) => r + 1);
     await refreshAll();
   };
+
+  const refreshOrnamentVfsAndSvg = useCallback(async () => {
+    setOrnamentRev((r) => r + 1);
+    if (await runtime.vfs.exists('/out/project.svg')) {
+      setSvgText(await runtime.vfs.readText('/out/project.svg'));
+    }
+    setVfsFiles(await runtime.vfs.walk('/'));
+  }, [runtime]);
+
+  const computeDefaultOrnamentSpot = useCallback(
+    (panelOverride?: string | null): { panel: string; localXMm: number; localYMm: number } | null => {
+      const activeIr = runtime.lunar.getActiveIr();
+      if (!activeIr) return null;
+      const names = Object.keys(activeIr.panels);
+      if (names.length === 0) return null;
+      const chosen =
+        (panelOverride && activeIr.panels[panelOverride] ? panelOverride : null) ||
+        (selectedPanel && activeIr.panels[selectedPanel] ? selectedPanel : null) ||
+        names.find((n) => n === 'front_bodice' || n === 'front_left' || n === 'flap' || n === 'front') ||
+        names[0];
+      const p = activeIr.panels[chosen];
+      // Default to tailored left-chest badge position on full front bodices, or clean visual center on flaps/split fronts
+      const xFrac = chosen === 'front_bodice' ? 0.66 : chosen === 'front_left' ? 0.56 : 0.5;
+      const yFrac = chosen === 'front_bodice' || chosen === 'front_left' ? 0.72 : 0.52;
+      return {
+        panel: chosen,
+        localXMm: Number((p.width * xFrac).toFixed(1)),
+        localYMm: Number((p.height * yFrac).toFixed(1)),
+      };
+    },
+    [runtime, selectedPanel],
+  );
+
+  const handlePlaceOrnamentAt = useCallback(
+    async (
+      target: OrnamentBrushTarget,
+      panelName: string,
+      localXMm: number,
+      localYMm: number,
+      origin: HistoryOrigin = 'user',
+    ) => {
+      const emb = runtime.embellishment;
+      if (!emb) return;
+      const before = captureSnapshot();
+      const placement = emb.addPlacement({
+        panel: panelName,
+        kind: target.kind,
+        ...(target.kind === 'builtin'
+          ? { presetId: target.presetId }
+          : { assetId: target.assetId }),
+        localXMm,
+        localYMm,
+      });
+      const nextState = emb.getState();
+      setSelectedOrnamentId(placement.id);
+      setPinOrnamentTarget(null);
+      await persistEmbellishmentsToOpfs(exampleId, nextState);
+      await refreshOrnamentVfsAndSvg();
+      recordHistory(
+        before,
+        captureSnapshot({ embellishments: nextState }),
+        `Pin ${placement.name} on ${humanizeIdentifier(panelName)}`,
+        origin,
+      );
+    },
+    [
+      runtime,
+      captureSnapshot,
+      persistEmbellishmentsToOpfs,
+      exampleId,
+      refreshOrnamentVfsAndSvg,
+      recordHistory,
+    ],
+  );
+
+  const handleQuickPlaceOrnament = useCallback(
+    (target: OrnamentBrushTarget) => {
+      const spot = computeDefaultOrnamentSpot();
+      if (!spot) return;
+      void handlePlaceOrnamentAt(target, spot.panel, spot.localXMm, spot.localYMm, 'user');
+    },
+    [computeDefaultOrnamentSpot, handlePlaceOrnamentAt],
+  );
+
+  const handlePinOrnamentSurface = useCallback(
+    (panelName: string, localXMm: number, localYMm: number) => {
+      if (!pinOrnamentTarget) return;
+      void handlePlaceOrnamentAt(pinOrnamentTarget, panelName, localXMm, localYMm, 'user');
+    },
+    [pinOrnamentTarget, handlePlaceOrnamentAt],
+  );
+
+  const handleUploadOrnamentStl = useCallback(
+    async (file: File) => {
+      const emb = runtime.embellishment;
+      if (!emb) return;
+      setProposalError(null);
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const before = captureSnapshot();
+        const asset = emb.registerCustomStl(file.name, bytes);
+        const spot = computeDefaultOrnamentSpot();
+        let label = `Upload STL Ornament: ${asset.name}`;
+        if (spot) {
+          const placement = emb.addPlacement({
+            panel: spot.panel,
+            kind: 'stl',
+            assetId: asset.id,
+            localXMm: spot.localXMm,
+            localYMm: spot.localYMm,
+          });
+          setSelectedOrnamentId(placement.id);
+          label = `Pin STL ${asset.name} on ${humanizeIdentifier(spot.panel)}`;
+        }
+        const nextState = emb.getState();
+        await persistEmbellishmentsToOpfs(exampleId, nextState);
+        await refreshOrnamentVfsAndSvg();
+        recordHistory(before, captureSnapshot({ embellishments: nextState }), label, 'user');
+      } catch (error) {
+        setProposalError(error instanceof Error ? error.message : String(error));
+      }
+    },
+    [
+      runtime,
+      captureSnapshot,
+      computeDefaultOrnamentSpot,
+      persistEmbellishmentsToOpfs,
+      exampleId,
+      refreshOrnamentVfsAndSvg,
+      recordHistory,
+    ],
+  );
+
+  const handleUpdateOrnament = useCallback(
+    (
+      id: string,
+      patch: Partial<Omit<EmbellishmentPlacement, 'id'>>,
+      label: string,
+      coalesceKey?: string,
+    ) => {
+      const emb = runtime.embellishment;
+      if (!emb) return;
+      const before = captureSnapshot();
+      const updated = emb.updatePlacement(id, patch);
+      if (!updated) return;
+      const nextState = emb.getState();
+      recordHistory(
+        before,
+        captureSnapshot({ embellishments: nextState }),
+        label,
+        'user',
+        coalesceKey,
+      );
+      void persistEmbellishmentsToOpfs(exampleId, nextState);
+      void refreshOrnamentVfsAndSvg();
+    },
+    [
+      runtime,
+      captureSnapshot,
+      recordHistory,
+      persistEmbellishmentsToOpfs,
+      exampleId,
+      refreshOrnamentVfsAndSvg,
+    ],
+  );
+
+  const handleRemoveOrnament = useCallback(
+    (id: string) => {
+      const emb = runtime.embellishment;
+      if (!emb) return;
+      const existing = emb.getPlacement(id);
+      if (!existing) return;
+      const before = captureSnapshot();
+      emb.removePlacement(id);
+      const nextState = emb.getState();
+      if (selectedOrnamentId === id) setSelectedOrnamentId(null);
+      recordHistory(
+        before,
+        captureSnapshot({ embellishments: nextState }),
+        `Remove ${existing.name}`,
+        'user',
+      );
+      void persistEmbellishmentsToOpfs(exampleId, nextState);
+      void refreshOrnamentVfsAndSvg();
+    },
+    [
+      runtime,
+      captureSnapshot,
+      selectedOrnamentId,
+      recordHistory,
+      persistEmbellishmentsToOpfs,
+      exampleId,
+      refreshOrnamentVfsAndSvg,
+    ],
+  );
+
+  const handleExportOrnamentStl = useCallback(
+    (id: string) => {
+      const exported = runtime.embellishment?.exportPlacementStl(id);
+      if (!exported) return;
+      const copy = new Uint8Array(exported.bytes.byteLength);
+      copy.set(exported.bytes);
+      const blob = new Blob([copy], { type: 'model/stl' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = exported.fileName;
+      link.click();
+      URL.revokeObjectURL(url);
+    },
+    [runtime],
+  );
 
   const handleChangeMannequinPreset = useCallback(
     (preset: string) => {
@@ -2301,6 +2627,146 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       return { ok: true, view: command.view ?? layout.centerView, selectedPanel: command.selectPanel ?? selectedPanel };
     }
 
+    if (action === 'list_ornaments') {
+      const emb = runtime.embellishment;
+      if (!emb) throw new Error('Embellishment plugin is currently disabled.');
+      return {
+        catalog: BUILTIN_ORNAMENT_CATALOG,
+        placements: emb.listPlacements(),
+        customAssets: emb.listCustomAssets().map((a) => ({
+          id: a.id,
+          name: a.name,
+          fileName: a.fileName,
+          triangleCount: a.triangleCount,
+        })),
+      };
+    }
+
+    if (action === 'place_ornament') {
+      const emb = runtime.embellishment;
+      if (!emb) throw new Error('Embellishment plugin is currently disabled.');
+      const panelArg = String(command.panel ?? '').trim();
+      const spot = computeDefaultOrnamentSpot(panelArg || null);
+      if (!spot) throw new Error('No compiled panels available for placing ornaments.');
+      if (panelArg && activeIr && !activeIr.panels[panelArg]) {
+        throw new Error(
+          `Unknown panel '${panelArg}'. Available panels: ${Object.keys(activeIr.panels).join(', ')}`,
+        );
+      }
+      const before = captureSnapshot();
+      const assetId =
+        typeof command.assetId === 'string' && command.assetId.trim()
+          ? command.assetId.trim()
+          : undefined;
+      const presetId = (
+        typeof command.presetId === 'string' && command.presetId.trim()
+          ? command.presetId.trim()
+          : 'lunarstitch_badge'
+      ) as BuiltinOrnamentId;
+      const placement = emb.addPlacement({
+        panel: panelArg || spot.panel,
+        kind: assetId ? 'stl' : 'builtin',
+        ...(assetId ? { assetId } : { presetId }),
+        name: typeof command.name === 'string' ? command.name : undefined,
+        localXMm: typeof command.localXMm === 'number' ? command.localXMm : spot.localXMm,
+        localYMm: typeof command.localYMm === 'number' ? command.localYMm : spot.localYMm,
+        sizeMm: typeof command.sizeMm === 'number' ? command.sizeMm : undefined,
+        rotationDeg: typeof command.rotationDeg === 'number' ? command.rotationDeg : undefined,
+        finish: typeof command.finish === 'string' ? (command.finish as OrnamentFinish) : undefined,
+        colorHex: typeof command.colorHex === 'string' ? command.colorHex : undefined,
+        massGrams: typeof command.massGrams === 'number' ? command.massGrams : undefined,
+        mountKind:
+          typeof command.mountKind === 'string' ? (command.mountKind as OrnamentMountKind) : undefined,
+        presetParams:
+          typeof command.petals === 'number' ||
+          typeof command.layers === 'number' ||
+          typeof command.bloom === 'number'
+            ? {
+                ...(typeof command.petals === 'number' ? { petals: command.petals } : {}),
+                ...(typeof command.layers === 'number' ? { layers: command.layers } : {}),
+                ...(typeof command.bloom === 'number' ? { bloom: command.bloom } : {}),
+              }
+            : undefined,
+      });
+      const nextState = emb.getState();
+      setSelectedOrnamentId(placement.id);
+      await persistEmbellishmentsToOpfs(exampleId, nextState);
+      await refreshOrnamentVfsAndSvg();
+      recordHistory(
+        before,
+        captureSnapshot({ embellishments: nextState }),
+        `AI Pin ${placement.name} on ${humanizeIdentifier(placement.panel)}`,
+        'assistant',
+      );
+      return { ok: true, placement };
+    }
+
+    if (action === 'update_ornament') {
+      const emb = runtime.embellishment;
+      if (!emb) throw new Error('Embellishment plugin is currently disabled.');
+      const id = String(command.id ?? '').trim();
+      const before = captureSnapshot();
+      const updated = emb.updatePlacement(id, {
+        ...(typeof command.panel === 'string' ? { panel: command.panel } : {}),
+        ...(typeof command.localXMm === 'number' ? { localXMm: command.localXMm } : {}),
+        ...(typeof command.localYMm === 'number' ? { localYMm: command.localYMm } : {}),
+        ...(typeof command.sizeMm === 'number' ? { sizeMm: command.sizeMm } : {}),
+        ...(typeof command.rotationDeg === 'number' ? { rotationDeg: command.rotationDeg } : {}),
+        ...(typeof command.finish === 'string' ? { finish: command.finish as OrnamentFinish } : {}),
+        ...(typeof command.colorHex === 'string' ? { colorHex: command.colorHex } : {}),
+        ...(typeof command.massGrams === 'number' ? { massGrams: command.massGrams } : {}),
+        ...(typeof command.mountKind === 'string'
+          ? { mountKind: command.mountKind as OrnamentMountKind }
+          : {}),
+        ...(typeof command.petals === 'number' ||
+        typeof command.layers === 'number' ||
+        typeof command.bloom === 'number'
+          ? {
+              presetParams: {
+                ...(typeof command.petals === 'number' ? { petals: command.petals } : {}),
+                ...(typeof command.layers === 'number' ? { layers: command.layers } : {}),
+                ...(typeof command.bloom === 'number' ? { bloom: command.bloom } : {}),
+              },
+            }
+          : {}),
+      });
+      if (!updated) throw new Error(`Unknown ornament placement '${id}'.`);
+      const nextState = emb.getState();
+      await persistEmbellishmentsToOpfs(exampleId, nextState);
+      await refreshOrnamentVfsAndSvg();
+      recordHistory(
+        before,
+        captureSnapshot({ embellishments: nextState }),
+        `AI Update ${updated.name}`,
+        'assistant',
+      );
+      return { ok: true, placement: updated };
+    }
+
+    if (action === 'remove_ornament') {
+      const emb = runtime.embellishment;
+      if (!emb) throw new Error('Embellishment plugin is currently disabled.');
+      const before = captureSnapshot();
+      if (command.clearAll === true) {
+        emb.clearPlacements();
+        setSelectedOrnamentId(null);
+      } else {
+        const id = String(command.id ?? '').trim();
+        if (!emb.removePlacement(id)) throw new Error(`Unknown ornament placement '${id}'.`);
+        if (selectedOrnamentId === id) setSelectedOrnamentId(null);
+      }
+      const nextState = emb.getState();
+      await persistEmbellishmentsToOpfs(exampleId, nextState);
+      await refreshOrnamentVfsAndSvg();
+      recordHistory(
+        before,
+        captureSnapshot({ embellishments: nextState }),
+        command.clearAll === true ? 'AI Clear Ornaments' : 'AI Remove Ornament',
+        'assistant',
+      );
+      return { ok: true, remaining: nextState.placements.length };
+    }
+
     if (action === 'undo_edit') {
       if (!historyRef.current.canUndo()) return { ok: false, message: 'Nothing to undo.' };
       await handleUndo();
@@ -2402,6 +2868,34 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const seamWalkAudit = patternEditorActive
     ? (runtime.patternEditor?.getSeamWalkAudit() ?? null)
     : null;
+  const embellishmentActive = Boolean(pluginState.embellishment && runtime.embellishment);
+  const ornamentPlacements = useMemo(
+    () => (embellishmentActive ? (runtime.embellishment?.listPlacements() ?? []) : []),
+    [embellishmentActive, runtime, ornamentRev],
+  );
+  const ornamentCustomAssets = useMemo(
+    () => (embellishmentActive ? (runtime.embellishment?.listCustomAssets() ?? []) : []),
+    [embellishmentActive, runtime, ornamentRev],
+  );
+  const renderedOrnaments = useMemo(() => {
+    if (!embellishmentActive || !runtime.embellishment) return [];
+    const out: Array<{ placement: EmbellishmentPlacement; geometry: OrnamentGeometryData }> = [];
+    for (const placement of ornamentPlacements) {
+      const geometry = runtime.embellishment.resolveGeometry(placement);
+      if (geometry) out.push({ placement, geometry });
+    }
+    return out;
+  }, [embellishmentActive, runtime, ornamentPlacements]);
+  const pinOrnamentLabel = useMemo(() => {
+    if (!pinOrnamentTarget) return 'Ornament';
+    if (pinOrnamentTarget.kind === 'builtin') {
+      return getBuiltinCatalogEntry(pinOrnamentTarget.presetId).name;
+    }
+    return (
+      ornamentCustomAssets.find((a) => a.id === pinOrnamentTarget.assetId)?.name ??
+      'Custom STL Ornament'
+    );
+  }, [pinOrnamentTarget, ornamentCustomAssets]);
   const activePanelAppearance =
     ir && activePanelName ? resolvePanelAppearance(ir, activePanelName) : null;
   const activePanelStrain = activePanelName ? strainFields[activePanelName] : undefined;
@@ -3675,6 +4169,22 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                       );
                     })()}
 
+                    <OrnamentsPanel
+                      enabled={embellishmentActive}
+                      ir={ir}
+                      placements={ornamentPlacements}
+                      customAssets={ornamentCustomAssets}
+                      selectedOrnamentId={selectedOrnamentId}
+                      pinModeTarget={pinOrnamentTarget}
+                      onStartPinMode={setPinOrnamentTarget}
+                      onQuickPlace={handleQuickPlaceOrnament}
+                      onUploadStl={(f) => void handleUploadOrnamentStl(f)}
+                      onSelectOrnament={setSelectedOrnamentId}
+                      onUpdateOrnament={handleUpdateOrnament}
+                      onRemoveOrnament={handleRemoveOrnament}
+                      onExportStl={handleExportOrnamentStl}
+                    />
+
                     <section className="calm-section">
                       <div className="calm-section-head">
                         <span>Pattern Pieces ({panelNames.length})</span>
@@ -4030,6 +4540,22 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     </div>
                   );
                 })()}
+
+                <OrnamentsPanel
+                  enabled={embellishmentActive}
+                  ir={ir}
+                  placements={ornamentPlacements}
+                  customAssets={ornamentCustomAssets}
+                  selectedOrnamentId={selectedOrnamentId}
+                  pinModeTarget={pinOrnamentTarget}
+                  onStartPinMode={setPinOrnamentTarget}
+                  onQuickPlace={handleQuickPlaceOrnament}
+                  onUploadStl={(f) => void handleUploadOrnamentStl(f)}
+                  onSelectOrnament={setSelectedOrnamentId}
+                  onUpdateOrnament={handleUpdateOrnament}
+                  onRemoveOrnament={handleRemoveOrnament}
+                  onExportStl={handleExportOrnamentStl}
+                />
 
                 <div className="section-label">Materials ({materialNames.length})</div>
                 {materialNames.map((mName) => {
@@ -5021,6 +5547,13 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     isMaximized={false}
                     onToggleMaximize={() => setCenterView('3d')}
                     onCollapsePane={() => setDraftShow3D(false)}
+                    ornaments={renderedOrnaments}
+                    selectedOrnamentId={selectedOrnamentId}
+                    pinOrnamentMode={pinOrnamentTarget !== null}
+                    pinOrnamentLabel={pinOrnamentLabel}
+                    onPinOrnamentSurface={handlePinOrnamentSurface}
+                    onCancelPinOrnament={() => setPinOrnamentTarget(null)}
+                    onSelectOrnament={setSelectedOrnamentId}
                   />
                 </div>
               )}
@@ -5097,6 +5630,13 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                       setCenterView(layout.centerView === '3d' ? 'split' : '3d')
                     }
                     onCollapsePane={() => setCenterView('2d')}
+                    ornaments={renderedOrnaments}
+                    selectedOrnamentId={selectedOrnamentId}
+                    pinOrnamentMode={pinOrnamentTarget !== null}
+                    pinOrnamentLabel={pinOrnamentLabel}
+                    onPinOrnamentSurface={handlePinOrnamentSurface}
+                    onCancelPinOrnament={() => setPinOrnamentTarget(null)}
+                    onSelectOrnament={setSelectedOrnamentId}
                   />
                 </div>
               )}
@@ -5268,6 +5808,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 onChangeMannequinPreset={handleChangeMannequinPreset}
                 onImportDxfFile={handleImportDxfFile}
                 onLoadStlFile={handleLoadStlFile}
+                onUploadOrnamentStl={(f) => void handleUploadOrnamentStl(f)}
                 activeView={layout.centerView}
                 selectedPanel={selectedPanel}
                 onExecuteDshTool={handleExecuteDshTool}

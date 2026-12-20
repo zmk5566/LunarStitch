@@ -147,6 +147,7 @@ export interface CoDesignerChatProps {
   onChangeMannequinPreset: (preset: string) => void;
   onImportDxfFile: (file: File) => Promise<void>;
   onLoadStlFile: (file: File) => void;
+  onUploadOrnamentStl?: (file: File) => void;
   activeView?: string;
   selectedPanel?: string | null;
   onExecuteDshTool?: (command: DshStudioCommand) => Promise<unknown>;
@@ -343,6 +344,7 @@ export function CoDesignerChat({
   onChangeMannequinPreset,
   onImportDxfFile,
   onLoadStlFile,
+  onUploadOrnamentStl,
   activeView = 'split',
   selectedPanel = null,
   onExecuteDshTool,
@@ -1494,13 +1496,26 @@ export function CoDesignerChat({
                               </button>
                             )}
                             {att.kind === 'stl' && att.file && (
-                              <button
-                                type="button"
-                                className="chat-inline-load"
-                                onClick={() => onLoadStlFile(att.file!)}
-                              >
-                                Load
-                              </button>
+                              <>
+                                {onUploadOrnamentStl && (
+                                  <button
+                                    type="button"
+                                    className="chat-inline-load"
+                                    title="Pin this .STL mesh onto the garment or bag as a 3D ornament"
+                                    onClick={() => onUploadOrnamentStl(att.file!)}
+                                  >
+                                    Pin
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="chat-inline-load"
+                                  title="Load this .STL mesh as a bag interior support form"
+                                  onClick={() => onLoadStlFile(att.file!)}
+                                >
+                                  Form
+                                </button>
+                              </>
                             )}
                           </div>
                         ),

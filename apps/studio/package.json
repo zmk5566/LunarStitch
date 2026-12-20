@@ -19,6 +19,7 @@
     "@lunarstitch/plugin-mannequin": "2.0.0-beta.1",
     "@lunarstitch/plugin-fabrication": "2.0.0-beta.1",
     "@lunarstitch/plugin-pattern-editor": "2.0.0-beta.1",
+    "@lunarstitch/plugin-embellishment": "2.0.0-beta.1",
     "@lunarstitch/plugin-physics": "2.0.0-beta.1",
     "@lunarstitch/plugin-dsh": "2.0.0-beta.1",
     "react": "^19.0.0",

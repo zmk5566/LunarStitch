@@ -3,6 +3,8 @@ import * as corePlugin from '@lunarstitch/core';
 import type { LunarService } from '@lunarstitch/core';
 import * as apparelPlugin from '@lunarstitch/plugin-apparel';
 import * as dslLunarPlugin from '@lunarstitch/plugin-dsl-lunar';
+import * as embellishmentPlugin from '@lunarstitch/plugin-embellishment';
+import type { EmbellishmentService } from '@lunarstitch/plugin-embellishment';
 import * as fabricationPlugin from '@lunarstitch/plugin-fabrication';
 import type { FabricationService } from '@lunarstitch/plugin-fabrication';
 import * as leatherPlugin from '@lunarstitch/plugin-leather';
@@ -25,6 +27,7 @@ export interface LunarPluginFlags {
   fabrication?: boolean;
   physics?: boolean;
   patternEditor?: boolean;
+  embellishment?: boolean;
 }
 
 export interface CreateLunarRuntimeOptions {
@@ -44,6 +47,7 @@ export interface LunarRuntimeHandle {
   readonly fabrication: FabricationService | undefined;
   readonly physics: PhysicsService | undefined;
   readonly patternEditor: PatternEditorService | undefined;
+  readonly embellishment: EmbellishmentService | undefined;
   forks: Record<string, Fiber>;
   togglePlugin(pluginId: keyof LunarPluginFlags, enabled: boolean): Promise<boolean>;
   isPluginEnabled(pluginId: keyof LunarPluginFlags): boolean;
@@ -58,6 +62,7 @@ const OPTIONAL_PLUGINS = {
   fabrication: fabricationPlugin,
   physics: physicsPlugin,
   patternEditor: patternEditorPlugin,
+  embellishment: embellishmentPlugin,
 } as const;
 
 /**
@@ -77,6 +82,7 @@ export function createLunarRuntime(options: CreateLunarRuntimeOptions = {}): Lun
     fabrication: options.plugins?.fabrication ?? true,
     physics: options.plugins?.physics ?? true,
     patternEditor: options.plugins?.patternEditor ?? true,
+    embellishment: options.plugins?.embellishment ?? true,
   };
 
   const forks: Record<string, Fiber> = {};
@@ -141,6 +147,9 @@ export function createLunarRuntime(options: CreateLunarRuntimeOptions = {}): Lun
     },
     get patternEditor(): PatternEditorService | undefined {
       return ctx.get('patternEditor');
+    },
+    get embellishment(): EmbellishmentService | undefined {
+      return ctx.get('embellishment');
     },
     forks,
     togglePlugin,

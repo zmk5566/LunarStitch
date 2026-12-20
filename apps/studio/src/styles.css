@@ -3081,3 +3081,262 @@ button.danger {
   border-color: rgba(248, 113, 113, 0.35);
   color: var(--err);
 }
+
+/* ============ Surface-Anchored 3D Ornaments & Badges ============ */
+.pin-ornament-banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  color: var(--text);
+  font-size: 12px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.38);
+}
+
+.pin-ornament-banner button {
+  padding: 3px 9px;
+  font-size: 11px;
+}
+
+.ornament-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.ornament-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.ornament-custom-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ornament-preset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ornament-preset-btn.active {
+  border-color: var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+}
+
+.ornament-stl-tag {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.ornament-action-row {
+  display: grid;
+  grid-template-columns: 1fr 0.85fr 1fr;
+  gap: 6px;
+}
+
+.ornament-action-row button {
+  font-size: 11px;
+  padding: 5px 6px;
+  white-space: nowrap;
+}
+
+.ornament-placed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.ornament-placed-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.ornament-placed-row.selected {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.ornament-placed-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.ornament-placed-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ornament-placed-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.ornament-row-remove {
+  padding: 1px 6px;
+  font-size: 13px;
+  line-height: 1.1;
+  min-width: auto;
+  border-radius: 5px;
+}
+
+.ornament-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.ornament-inspector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.ornament-panel-tag {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ornament-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ornament-slider-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ornament-slider-label span:last-child {
+  font-family: var(--mono);
+  color: var(--text);
+  font-size: 10.5px;
+}
+
+.ornament-slider-row input[type='range'] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.ornament-pos-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ornament-swatch-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ornament-swatch-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  flex-shrink: 0;
+}
+
+.ornament-swatch-btn.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-dim);
+}
+
+.ornament-color-input {
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  margin-left: auto;
+}
+
+.ornament-rosette-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.ornament-rosette-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.ornament-footer-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr 0.75fr;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.ornament-footer-actions button {
+  font-size: 11px;
+  padding: 5px 6px;
+  white-space: nowrap;
+}

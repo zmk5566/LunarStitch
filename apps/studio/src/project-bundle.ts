@@ -1,3 +1,7 @@
+import {
+  createEmptyEmbellishmentState,
+  type EmbellishmentState,
+} from '@lunarstitch/plugin-embellishment';
 import type {
   MannequinArmMode,
   MannequinMeasurementsMm,
@@ -17,6 +21,7 @@ export interface LunarProjectBundle {
   mannequinMeasurements: Partial<MannequinMeasurementsMm>;
   armDisplayMode: MannequinArmMode;
   patternDraftOverrides: PatternDraftOverrides;
+  embellishments?: EmbellishmentState;
 }
 
 export function serializeProjectBundle(input: Omit<LunarProjectBundle, 'schemaVersion' | 'savedAt'>): string {
@@ -58,6 +63,22 @@ export function parseProjectBundle(rawText: string): LunarProjectBundle {
   const armDisplayMode: MannequinArmMode =
     obj.armDisplayMode === 'half' || obj.armDisplayMode === 'full' ? obj.armDisplayMode : 'off';
 
+  const rawEmb = obj.embellishments;
+  const embellishments: EmbellishmentState =
+    rawEmb &&
+    typeof rawEmb === 'object' &&
+    rawEmb.schemaVersion === 'lunarstitch.embellishments/1' &&
+    Array.isArray(rawEmb.placements)
+      ? {
+          schemaVersion: 'lunarstitch.embellishments/1',
+          placements: rawEmb.placements,
+          customAssets:
+            rawEmb.customAssets && typeof rawEmb.customAssets === 'object'
+              ? rawEmb.customAssets
+              : {},
+        }
+      : createEmptyEmbellishmentState();
+
   return {
     schemaVersion: 'lunarstitch.project-bundle/1',
     savedAt: typeof obj.savedAt === 'string' ? obj.savedAt : new Date().toISOString(),
@@ -74,5 +95,6 @@ export function parseProjectBundle(rawText: string): LunarProjectBundle {
         : {},
     armDisplayMode,
     patternDraftOverrides,
+    embellishments,
   };
 }

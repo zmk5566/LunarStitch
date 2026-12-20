@@ -1,6 +1,12 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { CompileResult, LunarIr } from '@lunarstitch/core';
 import {
+  BUILTIN_ORNAMENT_CATALOG,
+  type BuiltinOrnamentId,
+  type OrnamentFinish,
+  type OrnamentMountKind,
+} from '@lunarstitch/plugin-embellishment';
+import {
   setAnchorNodePosition,
   setDartGeometryEdit,
   setSegmentHandlePosition,
@@ -1237,6 +1243,167 @@ export function buildLunarTools(
           reset: panel ?? 'all',
           seamWalk: editor.getSeamWalkAudit(),
         };
+      },
+    },
+    {
+      name: 'lunar_list_ornaments',
+      description:
+        'List placed 3D surface ornaments, built-in procedural ornament presets (lunarstitch_badge, sculpted_rosette, atelier_bow, seal_charm), and custom uploaded .stl ornament assets.',
+      parameters: {},
+      async execute() {
+        const emb = ctx.get('embellishment');
+        if (!emb) throw new Error('embellishment plugin is not loaded.');
+        return {
+          catalog: BUILTIN_ORNAMENT_CATALOG,
+          placements: emb.listPlacements(),
+          customAssets: emb.listCustomAssets().map((a) => ({
+            id: a.id,
+            name: a.name,
+            fileName: a.fileName,
+            triangleCount: a.triangleCount,
+          })),
+          vfsMount: '/ornaments',
+        };
+      },
+    },
+    {
+      name: 'lunar_place_ornament',
+      description:
+        'Pin or sew a 3D surface ornament (built-in LunarStitch Emblem Badge, parametric Sculpted Rosette flower, Atelier Bow, Wax Seal, or uploaded .stl asset) onto a panel. Automatically registers 2D fabrication marks and couples physical mass into AVBD simulation.',
+      parameters: {
+        panel: { type: 'string', required: true, description: 'Target panel name.' },
+        presetId: {
+          type: 'string',
+          description: 'Built-in preset: lunarstitch_badge | sculpted_rosette | atelier_bow | seal_charm.',
+        },
+        assetId: { type: 'string', description: 'Custom uploaded .stl asset ID (if placing custom STL).' },
+        name: { type: 'string', description: 'Optional display name.' },
+        localXMm: { type: 'number', description: 'Panel-local X coordinate in mm (optional; defaults to panel chest/center).' },
+        localYMm: { type: 'number', description: 'Panel-local Y coordinate in mm (optional; defaults to panel chest/center).' },
+        sizeMm: { type: 'number', description: 'Face diameter in mm (8..160).' },
+        rotationDeg: { type: 'number', description: 'In-plane rotation in degrees.' },
+        finish: {
+          type: 'string',
+          description: 'Finish: antique_brass | silver_nickel | matte_black | enamel | porcelain | fabric_matte.',
+        },
+        colorHex: { type: 'string', description: 'Hex color string.' },
+        massGrams: { type: 'number', description: 'Physical mass in grams (0..250).' },
+        mountKind: { type: 'string', description: '2D mount style: pin | sew | rivet.' },
+        petals: { type: 'number', description: 'Rosette petal count (5..12).' },
+        layers: { type: 'number', description: 'Rosette layers (2..5).' },
+        bloom: { type: 'number', description: 'Rosette bloom openness (0.3..1.0).' },
+      },
+      async execute(args) {
+        const emb = ctx.get('embellishment');
+        if (!emb) throw new Error('embellishment plugin is not loaded.');
+        const ir = getLunar().getActiveIr();
+        const panelName = String(args.panel ?? '');
+        const panel = ir?.panels[panelName];
+        if (ir && !panel) {
+          throw new Error(
+            `Unknown panel '${panelName}'. Available panels: ${Object.keys(ir.panels).join(', ')}`,
+          );
+        }
+        const defaultX = panel ? panel.width * 0.62 : 0;
+        const defaultY = panel ? panel.height * 0.66 : 0;
+        const placement = emb.addPlacement({
+          panel: panelName,
+          kind: typeof args.assetId === 'string' && args.assetId ? 'stl' : 'builtin',
+          presetId: (typeof args.presetId === 'string' ? args.presetId : 'lunarstitch_badge') as BuiltinOrnamentId,
+          assetId: typeof args.assetId === 'string' ? args.assetId : undefined,
+          name: typeof args.name === 'string' ? args.name : undefined,
+          localXMm: typeof args.localXMm === 'number' ? args.localXMm : defaultX,
+          localYMm: typeof args.localYMm === 'number' ? args.localYMm : defaultY,
+          sizeMm: typeof args.sizeMm === 'number' ? args.sizeMm : undefined,
+          rotationDeg: typeof args.rotationDeg === 'number' ? args.rotationDeg : undefined,
+          finish: typeof args.finish === 'string' ? (args.finish as OrnamentFinish) : undefined,
+          colorHex: typeof args.colorHex === 'string' ? args.colorHex : undefined,
+          massGrams: typeof args.massGrams === 'number' ? args.massGrams : undefined,
+          mountKind: typeof args.mountKind === 'string' ? (args.mountKind as OrnamentMountKind) : undefined,
+          presetParams:
+            typeof args.petals === 'number' ||
+            typeof args.layers === 'number' ||
+            typeof args.bloom === 'number'
+              ? {
+                  ...(typeof args.petals === 'number' ? { petals: args.petals } : {}),
+                  ...(typeof args.layers === 'number' ? { layers: args.layers } : {}),
+                  ...(typeof args.bloom === 'number' ? { bloom: args.bloom } : {}),
+                }
+              : undefined,
+        });
+        return {
+          ok: true,
+          placement,
+          stlVfsPath: `/ornaments/stl/${placement.id}.stl`,
+        };
+      },
+    },
+    {
+      name: 'lunar_update_ornament',
+      description: 'Update an existing placed 3D ornament by ID (position, size, rotation, finish, color, mass, or rosette geometry).',
+      parameters: {
+        id: { type: 'string', required: true, description: 'Placement ID.' },
+        panel: { type: 'string', description: 'Optional new target panel.' },
+        localXMm: { type: 'number', description: 'New panel-local X coordinate in mm.' },
+        localYMm: { type: 'number', description: 'New panel-local Y coordinate in mm.' },
+        sizeMm: { type: 'number', description: 'New face diameter in mm (8..160).' },
+        rotationDeg: { type: 'number', description: 'New rotation in degrees.' },
+        finish: { type: 'string', description: 'New finish.' },
+        colorHex: { type: 'string', description: 'New hex color.' },
+        massGrams: { type: 'number', description: 'New weight in grams (0..250).' },
+        mountKind: { type: 'string', description: 'New 2D mount kind (pin | sew | rivet).' },
+        petals: { type: 'number', description: 'Rosette petals (5..12).' },
+        layers: { type: 'number', description: 'Rosette layers (2..5).' },
+        bloom: { type: 'number', description: 'Rosette bloom (0.3..1.0).' },
+      },
+      async execute(args) {
+        const emb = ctx.get('embellishment');
+        if (!emb) throw new Error('embellishment plugin is not loaded.');
+        const id = String(args.id ?? '');
+        const updated = emb.updatePlacement(id, {
+          ...(typeof args.panel === 'string' ? { panel: args.panel } : {}),
+          ...(typeof args.localXMm === 'number' ? { localXMm: args.localXMm } : {}),
+          ...(typeof args.localYMm === 'number' ? { localYMm: args.localYMm } : {}),
+          ...(typeof args.sizeMm === 'number' ? { sizeMm: args.sizeMm } : {}),
+          ...(typeof args.rotationDeg === 'number' ? { rotationDeg: args.rotationDeg } : {}),
+          ...(typeof args.finish === 'string' ? { finish: args.finish as OrnamentFinish } : {}),
+          ...(typeof args.colorHex === 'string' ? { colorHex: args.colorHex } : {}),
+          ...(typeof args.massGrams === 'number' ? { massGrams: args.massGrams } : {}),
+          ...(typeof args.mountKind === 'string' ? { mountKind: args.mountKind as OrnamentMountKind } : {}),
+          ...(typeof args.petals === 'number' ||
+          typeof args.layers === 'number' ||
+          typeof args.bloom === 'number'
+            ? {
+                presetParams: {
+                  ...(typeof args.petals === 'number' ? { petals: args.petals } : {}),
+                  ...(typeof args.layers === 'number' ? { layers: args.layers } : {}),
+                  ...(typeof args.bloom === 'number' ? { bloom: args.bloom } : {}),
+                },
+              }
+            : {}),
+        });
+        if (!updated) throw new Error(`Unknown ornament placement '${id}'.`);
+        return { ok: true, placement: updated };
+      },
+    },
+    {
+      name: 'lunar_remove_ornament',
+      description: 'Remove a placed ornament by ID, or remove all ornaments when clearAll is true.',
+      parameters: {
+        id: { type: 'string', description: 'Placement ID to remove.' },
+        clearAll: { type: 'boolean', description: 'Set true to remove all ornaments.' },
+      },
+      async execute(args) {
+        const emb = ctx.get('embellishment');
+        if (!emb) throw new Error('embellishment plugin is not loaded.');
+        if (args.clearAll === true) {
+          emb.clearPlacements();
+          return { ok: true, clearedAll: true, remaining: 0 };
+        }
+        const id = String(args.id ?? '');
+        const removed = emb.removePlacement(id);
+        if (!removed) throw new Error(`Unknown ornament placement '${id}'.`);
+        return { ok: true, removedId: id, remaining: emb.listPlacements().length };
       },
     },
   ];

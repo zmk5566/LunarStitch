@@ -10,6 +10,11 @@ import {
   type PanelMesh3D,
   type SceneSeamAudit,
 } from '@lunarstitch/core';
+import type {
+  EmbellishmentPlacement,
+  EvaluateSurfaceFrameOptions,
+  OrnamentGeometryData,
+} from '@lunarstitch/plugin-embellishment';
 import {
   MANNEQUIN_PRESETS,
   type BagArrangementPreference,
@@ -25,6 +30,11 @@ import {
 } from '@lunarstitch/plugin-mannequin';
 import type { MesherConfig, SceneMeshQualityAudit } from '@lunarstitch/plugin-mesher';
 import type { PhysicsFrameSnapshot, SolverMode } from '@lunarstitch/plugin-physics';
+import {
+  buildOrnamentMeshEntry,
+  updateOrnamentTransform,
+  type RenderedOrnamentEntry,
+} from './ornament-renderer.ts';
 import { linearRgbToHex } from './source-patcher.ts';
 import {
   applySeamCreaseNormals,
@@ -139,6 +149,13 @@ interface Viewport3DProps {
   isMaximized?: boolean;
   onToggleMaximize?: () => void;
   onCollapsePane?: () => void;
+  ornaments?: Array<{ placement: EmbellishmentPlacement; geometry: OrnamentGeometryData }>;
+  selectedOrnamentId?: string | null;
+  pinOrnamentMode?: boolean;
+  pinOrnamentLabel?: string;
+  onPinOrnamentSurface?: (panelName: string, localXMm: number, localYMm: number) => void;
+  onCancelPinOrnament?: () => void;
+  onSelectOrnament?: (id: string | null) => void;
 }
 
 const STRAIN_STOPS = {
@@ -346,6 +363,13 @@ export function Viewport3D({
   isMaximized = false,
   onToggleMaximize,
   onCollapsePane,
+  ornaments = [],
+  selectedOrnamentId = null,
+  pinOrnamentMode = false,
+  pinOrnamentLabel = 'Ornament',
+  onPinOrnamentSurface,
+  onCancelPinOrnament,
+  onSelectOrnament,
 }: Viewport3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stlInputRef = useRef<HTMLInputElement | null>(null);
@@ -412,6 +436,9 @@ export function Viewport3D({
     Map<string, { mesh: THREE.Mesh; restCenter: [number, number, number] }>
   >(new Map());
   const closureMeshListRef = useRef<ClosureMeshEntry[]>([]);
+  const ornamentGroupRef = useRef<THREE.Group | null>(null);
+  const ornamentMeshMapRef = useRef<Map<string, RenderedOrnamentEntry>>(new Map());
+  const baseNormalsCacheRef = useRef<Map<string, Float32Array>>(new Map());
   const linkedMarkerRef = useRef<ReturnType<typeof createLinkedSurfaceMarker> | null>(null);
   const lastCameraKeyRef = useRef<string | null>(null);
 
@@ -420,22 +447,28 @@ export function Viewport3D({
     strainFields,
     grabMode,
     physicsActive,
+    pinOrnamentMode,
     onSelectPanel,
     onHoverSurface,
     onBeginGrab,
     onMoveGrab,
     onEndGrab,
+    onPinOrnamentSurface,
+    onSelectOrnament,
   });
   latestRef.current = {
     ir,
     strainFields,
     grabMode,
     physicsActive,
+    pinOrnamentMode,
     onSelectPanel,
     onHoverSurface,
     onBeginGrab,
     onMoveGrab,
     onEndGrab,
+    onPinOrnamentSurface,
+    onSelectOrnament,
   };
 
   useEffect(() => {
@@ -582,6 +615,10 @@ export function Viewport3D({
     scene.add(contentGroup);
     contentGroupRef.current = contentGroup;
 
+    const ornamentGroup = new THREE.Group();
+    scene.add(ornamentGroup);
+    ornamentGroupRef.current = ornamentGroup;
+
     // Permanent 3D linked hover reticle (never rebuilt on mousemove)
     const linkedMarker = createLinkedSurfaceMarker();
     scene.add(linkedMarker.group);
@@ -721,6 +758,54 @@ export function Viewport3D({
         return;
       }
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 5) return;
+
+      if (latestRef.current.pinOrnamentMode) {
+        const hits = castToPanels(e);
+        if (hits.length > 0 && hits[0].face && latestRef.current.ir) {
+          const hit = hits[0];
+          const face = hit.face!;
+          const panelName = String(hit.object.userData.panelName ?? '');
+          const pm = panelMeshDataMapRef.current.get(panelName);
+          if (pm) {
+            const linked = map3dTriangleHitToLinkedSurface(
+              latestRef.current.ir,
+              pm,
+              [face.a, face.b, face.c],
+              [hit.point.x, hit.point.y, hit.point.z],
+              latestRef.current.strainFields[panelName],
+            );
+            if (linked) {
+              latestRef.current.onPinOrnamentSurface?.(
+                linked.panelName,
+                linked.localXMm,
+                linked.localYMm,
+              );
+              return;
+            }
+          }
+        }
+        return;
+      }
+
+      // Check direct click on a 3D ornament mesh first
+      if (ornamentMeshMapRef.current.size > 0) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        const ornMeshes = [...ornamentMeshMapRef.current.values()].map((entry) => entry.mesh);
+        const ornHits = raycaster.intersectObjects(ornMeshes, false);
+        if (ornHits.length > 0) {
+          const ornId = String(ornHits[0].object.userData.ornamentId ?? '');
+          const panelName = String(ornHits[0].object.userData.panelName ?? '');
+          if (ornId) {
+            latestRef.current.onSelectOrnament?.(ornId);
+            if (panelName) latestRef.current.onSelectPanel(panelName);
+            return;
+          }
+        }
+      }
+
       const hits = castToPanels(e);
       if (hits.length > 0) {
         const panelName = String(hits[0].object.userData.panelName ?? '');
@@ -1047,6 +1132,7 @@ export function Viewport3D({
       const geo = new THREE.BufferGeometry();
       const baseNormals = computeSmoothNormals(pm.positions, pm.indices);
       baseNormalsByPanel.set(pm.panelName, baseNormals);
+      baseNormalsCacheRef.current.set(pm.panelName, baseNormals);
 
       const creaseProfile = craft?.creasesByPanel.get(pm.panelName);
       const rimSpec = rimByPanel.get(pm.panelName);
@@ -1598,6 +1684,7 @@ export function Viewport3D({
 
       const baseNormals = computeSmoothNormals(pm.positions, pm.indices);
       baseNormalsByPanel.set(pm.panelName, baseNormals);
+      baseNormalsCacheRef.current.set(pm.panelName, baseNormals);
 
       const backEntry = leatherBackShellMapRef.current.get(pm.panelName);
       const rimEntry = leatherRimMapRef.current.get(pm.panelName);
@@ -1759,7 +1846,114 @@ export function Viewport3D({
         }
       }
     }
-  }, [panelMeshes, strainFields, displayMode, showStitches, mannequin, physicsSnapshot]);
+
+    // Update all surface-anchored 3D ornaments smoothly at 60fps as cloth & leather deform!
+    if (ornamentMeshMapRef.current.size > 0) {
+      let outwardRef: EvaluateSurfaceFrameOptions['outwardRef'];
+      if (mannequin) {
+        outwardRef = {
+          kind: 'cylindrical-torso',
+          centerZ:
+            (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5,
+        };
+      } else if (arrangementMode === 'seam-graph-fold') {
+        let sx = 0;
+        let sy = 0;
+        let sz = 0;
+        let cnt = 0;
+        for (const pm of panelMeshes) {
+          for (let i = 0; i < pm.positions.length; i += 3) {
+            sx += pm.positions[i];
+            sy += pm.positions[i + 1];
+            sz += pm.positions[i + 2];
+            cnt += 1;
+          }
+        }
+        if (cnt > 0) {
+          outwardRef = { kind: 'radial-point', point: [sx / cnt, sy / cnt, sz / cnt] };
+        }
+      }
+      for (const entry of ornamentMeshMapRef.current.values()) {
+        const pm = panelMeshDataMapRef.current.get(entry.placement.panel);
+        const leatherBack = leatherBackShellMapRef.current.get(entry.placement.panel);
+        const halfLeatherMm = leatherBack ? leatherBack.thicknessM * 500 : 0;
+        updateOrnamentTransform(
+          entry,
+          pm,
+          baseNormalsByPanel.get(entry.placement.panel) ??
+            baseNormalsCacheRef.current.get(entry.placement.panel),
+          outwardRef,
+          halfLeatherMm,
+        );
+      }
+    }
+  }, [panelMeshes, strainFields, displayMode, showStitches, mannequin, physicsSnapshot, arrangementMode]);
+
+  // Rebuild lightweight 3D ornament meshes ONLY when placements, geometry, or topology change
+  // (never resets camera or rebuilds the garment/mannequin scene!)
+  useEffect(() => {
+    const oGroup = ornamentGroupRef.current;
+    if (!oGroup) return;
+
+    while (oGroup.children.length > 0) {
+      const child = oGroup.children.pop()!;
+      oGroup.remove(child);
+      child.traverse((obj) => {
+        if ((obj as THREE.Mesh).geometry) (obj as THREE.Mesh).geometry.dispose();
+        const mat = (obj as THREE.Mesh).material;
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+        else if (mat) mat.dispose();
+      });
+    }
+    ornamentMeshMapRef.current.clear();
+
+    if (ornaments.length === 0) return;
+
+    let outwardRef: EvaluateSurfaceFrameOptions['outwardRef'];
+    if (mannequin) {
+      outwardRef = {
+        kind: 'cylindrical-torso',
+        centerZ:
+          (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5,
+      };
+    } else if (arrangementMode === 'seam-graph-fold') {
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      let cnt = 0;
+      for (const pm of latestMeshesRef.current.panelMeshes) {
+        for (let i = 0; i < pm.positions.length; i += 3) {
+          sx += pm.positions[i];
+          sy += pm.positions[i + 1];
+          sz += pm.positions[i + 2];
+          cnt += 1;
+        }
+      }
+      if (cnt > 0) {
+        outwardRef = { kind: 'radial-point', point: [sx / cnt, sy / cnt, sz / cnt] };
+      }
+    }
+
+    for (const item of ornaments) {
+      const pm = panelMeshDataMapRef.current.get(item.placement.panel);
+      const entry = buildOrnamentMeshEntry(
+        item.placement,
+        item.geometry,
+        pm,
+        item.placement.id === selectedOrnamentId,
+      );
+      const leatherBack = leatherBackShellMapRef.current.get(item.placement.panel);
+      const halfLeatherMm = leatherBack ? leatherBack.thicknessM * 500 : 0;
+      let smoothNorms = baseNormalsCacheRef.current.get(item.placement.panel);
+      if (!smoothNorms && pm) {
+        smoothNorms = computeSmoothNormals(pm.positions, pm.indices);
+        baseNormalsCacheRef.current.set(item.placement.panel, smoothNorms);
+      }
+      updateOrnamentTransform(entry, pm, smoothNorms, outwardRef, halfLeatherMm);
+      oGroup.add(entry.group);
+      ornamentMeshMapRef.current.set(item.placement.id, entry);
+    }
+  }, [ornaments, selectedOrnamentId, topologyKey, mannequin, arrangementMode]);
 
   // Lightweight 60fps imperative update for linked 3D surface reticle & hover/selection highlight
   useEffect(() => {
@@ -2102,6 +2296,19 @@ export function Viewport3D({
 
       {/* Pure unobstructed WebGL canvas area */}
       <div className="viewport-canvas-wrap">
+        {pinOrnamentMode && (
+          <div className="pin-ornament-banner" role="status" aria-live="polite">
+            <span>
+              Pinning <strong>{pinOrnamentLabel}</strong> — click any garment or bag surface
+            </span>
+            {onCancelPinOrnament && (
+              <button type="button" onClick={onCancelPinOrnament}>
+                Cancel
+              </button>
+            )}
+          </div>
+        )}
+
         {hoveredSurface && hoveredAppearance && (
           <div className="hover-surface-hud" role="status" aria-live="polite">
             <span

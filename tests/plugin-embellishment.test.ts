@@ -1,0 +1,306 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import test from 'node:test';
+import { Context, Service } from '@deepseek-ai/cordis';
+import * as dshPlugin from '@lunarstitch/plugin-dsh';
+import { createLunarRuntime } from '@lunarstitch/plugin-dsh';
+import {
+  BUILTIN_ORNAMENT_CATALOG,
+  evaluateSurfaceFrame,
+  findBarycentricAttachment,
+  generateBuiltinOrnament,
+  parseStlToNormalizedGeometry,
+  serializeGeometryToBinaryStl,
+  type BuiltinOrnamentId,
+} from '@lunarstitch/plugin-embellishment';
+import { StudioHistory, type StudioSnapshot } from '../apps/studio/src/edit-history.ts';
+import { parseProjectBundle, serializeProjectBundle } from '../apps/studio/src/project-bundle.ts';
+import { allowsStudioCommand, buildStudioTools } from '../apps/studio/server/lunar-studio-plugin/index.mjs';
+
+test('procedural ornament library builds valid, finite, z=0 aligned meshes for all 4 presets', () => {
+  assert.equal(BUILTIN_ORNAMENT_CATALOG.length, 4);
+
+  for (const entry of BUILTIN_ORNAMENT_CATALOG) {
+    const geo = generateBuiltinOrnament(entry.id as BuiltinOrnamentId);
+    assert.ok(geo.triangleCount >= 120, `${entry.id} should have rich sculpted geometry`);
+    assert.equal(geo.positions.length, geo.triangleCount * 9);
+    assert.equal(geo.normals.length, geo.triangleCount * 9);
+
+    let minZ = Number.POSITIVE_INFINITY;
+    let maxZ = Number.NEGATIVE_INFINITY;
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+
+    for (let i = 0; i < geo.positions.length; i += 3) {
+      const x = geo.positions[i];
+      const y = geo.positions[i + 1];
+      const z = geo.positions[i + 2];
+      assert.ok(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z));
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+
+    // Back plane flush at z=0, max XY span normalized to 1.0
+    assert.ok(Math.abs(minZ) < 1e-4, `${entry.id} minZ=${minZ} should be 0`);
+    assert.ok(maxZ > 0.05, `${entry.id} should have real 3D relief depth`);
+    const maxFaceSpan = Math.max(maxX - minX, maxY - minY);
+    assert.ok(Math.abs(maxFaceSpan - 1.0) < 1e-3, `${entry.id} face span=${maxFaceSpan} should be 1.0`);
+  }
+
+  // Parametric rosette customization changes mesh complexity cleanly
+  const rSmall = generateBuiltinOrnament('sculpted_rosette', { petals: 5, layers: 2, bloom: 0.45 });
+  const rLush = generateBuiltinOrnament('sculpted_rosette', { petals: 11, layers: 4, bloom: 0.92 });
+  assert.ok(rLush.triangleCount > rSmall.triangleCount);
+});
+
+test('Binary & ASCII STL export and import round-trip preserves dimensions and flush z=0 alignment', () => {
+  const badge = generateBuiltinOrnament('lunarstitch_badge');
+  const binStl = serializeGeometryToBinaryStl(badge, 40, 'LunarStitch Emblem');
+  assert.equal(binStl.byteLength, 84 + badge.triangleCount * 50);
+
+  const reparsed = parseStlToNormalizedGeometry(binStl, 'emblem-40mm.stl');
+  assert.equal(reparsed.triangleCount, badge.triangleCount);
+  assert.ok(Math.abs(reparsed.normalizedBounds.width - badge.normalizedBounds.width) < 1e-3);
+  assert.ok(Math.abs(reparsed.normalizedBounds.depth - badge.normalizedBounds.depth) < 1e-3);
+
+  // ASCII STL pyramid test
+  const asciiStl = `solid test_charm
+  facet normal 0 0 -1
+    outer loop
+      vertex 0 0 10
+      vertex 20 0 10
+      vertex 10 20 10
+    endloop
+  endfacet
+  facet normal 0 -0.5 0.866
+    outer loop
+      vertex 0 0 10
+      vertex 10 10 18
+      vertex 20 0 10
+    endloop
+  endfacet
+endsolid test_charm
+`;
+  const parsedAscii = parseStlToNormalizedGeometry(new TextEncoder().encode(asciiStl), 'charm.stl');
+  assert.equal(parsedAscii.triangleCount, 2);
+  let minZ = Number.POSITIVE_INFINITY;
+  for (let i = 2; i < parsedAscii.positions.length; i += 3) {
+    if (parsedAscii.positions[i] < minZ) minZ = parsedAscii.positions[i];
+  }
+  assert.ok(Math.abs(minZ) < 1e-5, 'ASCII STL back face should align cleanly to z=0');
+});
+
+test('barycentric surface anchoring, AVBD physical mass coupling, 2D EMBELLISH export, and VFS hot-unload', async () => {
+  const bodiceSource = await readFile(
+    resolve(import.meta.dirname, '../examples/apparel/tailored-bodice-block.lunar'),
+    'utf8',
+  );
+  const rt = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': bodiceSource },
+    autoCompile: false,
+  });
+  await rt.ready;
+  const compiled = await rt.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(compiled.ok, true);
+
+  const emb = rt.embellishment!;
+  const physics = rt.physics!;
+  const mannequinSvc = rt.mannequin!;
+  assert.ok(emb, 'EmbellishmentService should be active');
+
+  // Baseline cloth total mass before pinning any ornaments
+  physics.initializeFromScene({ mode: 'pro' });
+  const baseMassKg = physics.getTotalClothMassKg();
+  assert.ok(baseMassKg > 0.01);
+
+  const ir = rt.lunar.getActiveIr()!;
+  const frontPanel = ir.panels.front_bodice;
+  assert.ok(frontPanel);
+
+  // Pin a 35g brass LunarStitch Emblem Badge on left chest + a 6g rosette near shoulder
+  const badge = emb.addPlacement({
+    panel: 'front_bodice',
+    presetId: 'lunarstitch_badge',
+    localXMm: frontPanel.width * 0.66,
+    localYMm: frontPanel.height * 0.72,
+    sizeMm: 38,
+    massGrams: 35,
+    mountKind: 'pin',
+  });
+  const rosette = emb.addPlacement({
+    panel: 'front_bodice',
+    presetId: 'sculpted_rosette',
+    localXMm: frontPanel.width * 0.34,
+    localYMm: frontPanel.height * 0.78,
+    sizeMm: 44,
+    massGrams: 6,
+    mountKind: 'sew',
+    presetParams: { petals: 8, layers: 3, bloom: 0.8 },
+  });
+
+  // Verify 2D SVG & DXF contain EMBELLISH registration marks for both ornaments
+  const svg = await rt.vfs.readText('/out/project.svg');
+  assert.ok(svg.includes('id="EMBELLISH"'), 'SVG should contain EMBELLISH registration layer');
+  assert.ok(svg.includes(`data-ornament="${badge.id}"`));
+  assert.ok(svg.includes(`data-ornament="${rosette.id}"`));
+  const dxf = await rt.vfs.readText('/out/project.dxf');
+  assert.ok(dxf.includes('EMBELLISH'), 'DXF should contain EMBELLISH layer');
+
+  // Verify VFS /ornaments mount exposes placements.json, library.json, and printable binary STL
+  const ornEntries = await rt.vfs.list('/ornaments');
+  assert.ok(ornEntries.some((e) => e.name === 'placements.json'));
+  assert.ok(ornEntries.some((e) => e.name === 'library.json'));
+  const badgeStlBytes = await rt.vfs.readBytes(`/ornaments/stl/${badge.id}.stl`);
+  assert.ok(badgeStlBytes.byteLength > 1000, 'VFS should expose printable binary STL for badge');
+
+  // Verify AVBD solver couples the exact 35g + 6g = 41g physical ornament mass and converges stably!
+  const solved = physics.solveProEquilibrium({ maxFrames: 90 });
+  assert.ok(solved);
+  assert.equal(solved.report.converged, true);
+  const loadedMassKg = physics.getTotalClothMassKg();
+  const deltaMassKg = loadedMassKg - baseMassKg;
+  assert.ok(
+    Math.abs(deltaMassKg - 0.041) < 1e-4,
+    `Expected +0.041kg lumped ornament mass, got +${deltaMassKg.toFixed(6)}kg`,
+  );
+
+  // Verify barycentric frame on solved 3D cloth mesh is orthonormal and faces outward away from torso
+  const solvedFront = solved.snapshot.panelMeshes.find((m) => m.panelName === 'front_bodice')!;
+  const att = findBarycentricAttachment(solvedFront, badge.localXMm, badge.localYMm)!;
+  assert.ok(att);
+  assert.ok(att.distMm < 1.0);
+  const primaryMan = mannequinSvc.getPrimaryMannequin()!;
+  const manCenterZ =
+    (primaryMan.colliderProxy.bounds.min.z + primaryMan.colliderProxy.bounds.max.z) * 0.5;
+  const frame = evaluateSurfaceFrame(solvedFront, att, {
+    outwardRef: { kind: 'cylindrical-torso', centerZ: manCenterZ },
+    liftMm: badge.liftMm,
+  });
+  const dotOut = frame.normal[0] * frame.origin[0] + frame.normal[2] * (frame.origin[2] - manCenterZ);
+  assert.ok(dotOut > 0, 'Ornament normal must face outward away from torso');
+  const dotUV =
+    frame.tangentU[0] * frame.bitangentV[0] +
+    frame.tangentU[1] * frame.bitangentV[1] +
+    frame.tangentU[2] * frame.bitangentV[2];
+  assert.ok(Math.abs(dotUV) < 1e-5, 'Surface frame tangentU and bitangentV must be orthogonal');
+
+  // Verify Cordis hot-unload cleanly removes /ornaments mount & EMBELLISH export layer
+  await rt.togglePlugin('embellishment', false);
+  assert.equal(rt.embellishment, undefined);
+  assert.equal(await rt.vfs.exists('/ornaments/placements.json'), false);
+  const svgAfterUnload = await rt.vfs.readText('/out/project.svg');
+  assert.equal(svgAfterUnload.includes('id="EMBELLISH"'), false);
+
+  await rt.dispose();
+});
+
+test('DSH tools, Studio DSH server tool schemas, StudioHistory Undo/Redo, and project bundle preserve ornaments', async () => {
+  // 1. Validate all 25 Studio DSH tools compile cleanly under strict @deepseek-ai/dsh-tools schema
+  const studioTools = buildStudioTools();
+  assert.equal(studioTools.length, 25);
+  assert.equal(allowsStudioCommand('list_ornaments'), true);
+  assert.equal(allowsStudioCommand('place_ornament'), true);
+  assert.equal(allowsStudioCommand('update_ornament'), true);
+  assert.equal(allowsStudioCommand('remove_ornament'), true);
+
+  // 2. Headless plugin-dsh ornament tools execute cleanly end-to-end
+  const bodiceSource = await readFile(
+    resolve(import.meta.dirname, '../examples/apparel/tailored-bodice-block.lunar'),
+    'utf8',
+  );
+  class MockTools extends Service {
+    readonly registered: Array<{ name: string; execute: (args: Record<string, unknown>) => Promise<string> }> = [];
+    constructor(ctx: Context) {
+      super(ctx, 'tools');
+    }
+    register(tool: { name: string; execute: (args: Record<string, unknown>) => Promise<string> }) {
+      this.registered.push(tool);
+      return () => {};
+    }
+  }
+  const host = new Context();
+  await host.plugin(MockTools);
+  const fork = await host.plugin(dshPlugin, {
+    initialFiles: { '/src/project.lunar': bodiceSource },
+  });
+  await host.get('lunar')!.compileFromVfs('/src/project.lunar');
+  const tools = (host.get('tools') as MockTools).registered;
+  const placeTool = tools.find((t) => t.name === 'lunar_place_ornament')!;
+  const updateTool = tools.find((t) => t.name === 'lunar_update_ornament')!;
+  const listTool = tools.find((t) => t.name === 'lunar_list_ornaments')!;
+  const removeTool = tools.find((t) => t.name === 'lunar_remove_ornament')!;
+
+  const placed = JSON.parse(
+    await placeTool.execute({
+      panel: 'front_bodice',
+      presetId: 'sculpted_rosette',
+      sizeMm: 50,
+      petals: 9,
+      layers: 3,
+      colorHex: '#d9777f',
+    }),
+  );
+  assert.equal(placed.ok, true);
+  assert.equal(placed.placement.presetId, 'sculpted_rosette');
+  assert.equal(placed.placement.presetParams.petals, 9);
+
+  const updated = JSON.parse(
+    await updateTool.execute({ id: placed.placement.id, sizeMm: 58, rotationDeg: 25 }),
+  );
+  assert.equal(updated.placement.sizeMm, 58);
+  assert.equal(updated.placement.rotationDeg, 25);
+
+  const listed = JSON.parse(await listTool.execute({}));
+  assert.equal(listed.placements.length, 1);
+
+  // 3. Project bundle & StudioHistory round-trip preserve ornaments & custom STL assets
+  const embSvc = host.get('embellishment')!;
+  const stlBytes = serializeGeometryToBinaryStl(generateBuiltinOrnament('seal_charm'), 30, 'Seal');
+  const custom = embSvc.registerCustomStl('my-seal.stl', stlBytes);
+  embSvc.addPlacement({ panel: 'front_bodice', kind: 'stl', assetId: custom.id, localXMm: 90, localYMm: 140 });
+  const stateWithTwo = embSvc.getState();
+
+  const bundleJson = serializeProjectBundle({
+    exampleId: 'tailored-bodice-block',
+    projectLabel: 'Tailored Linen Bodice Block',
+    source: bodiceSource,
+    mannequinPreset: 'female-m',
+    mannequinMeasurements: {},
+    armDisplayMode: 'off',
+    patternDraftOverrides: { schemaVersion: 'lunarstitch.pattern-draft/1', panels: {} },
+    embellishments: stateWithTwo,
+  });
+  const parsedBundle = parseProjectBundle(bundleJson);
+  assert.equal(parsedBundle.embellishments?.placements.length, 2);
+  assert.ok(parsedBundle.embellishments?.customAssets[custom.id]);
+
+  const history = new StudioHistory();
+  const snapA: StudioSnapshot = {
+    source: bodiceSource,
+    mannequinPreset: null,
+    mannequinMeasurements: {},
+    armDisplayMode: 'off',
+    embellishments: { schemaVersion: 'lunarstitch.embellishments/1', placements: [], customAssets: {} },
+  };
+  const snapB: StudioSnapshot = {
+    ...snapA,
+    embellishments: stateWithTwo,
+  };
+  assert.equal(history.push(snapA, snapB, 'Pin ornaments', 'user'), true);
+  const undone = history.undo();
+  assert.equal(undone?.snapshot.embellishments?.placements.length, 0);
+  const redone = history.redo();
+  assert.equal(redone?.snapshot.embellishments?.placements.length, 2);
+
+  const removed = JSON.parse(await removeTool.execute({ clearAll: true }));
+  assert.equal(removed.remaining, 0);
+
+  await fork.dispose();
+});
