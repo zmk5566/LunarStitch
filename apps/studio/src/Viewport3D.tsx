@@ -59,6 +59,8 @@ import {
   createTackButtonGeometry,
   createTriGlideFrameGeometry,
   createTriGlideWebbingGeometry,
+  createUnifiedRibbonBindingGeometry,
+  createUnifiedRoutedStrapGeometry,
   createTuckLockBoxGeometry,
   createTuckLockTongueGeometry,
   createTurnLockBezelGeometry,
@@ -77,6 +79,7 @@ import {
   type ClosureMeshEntry,
   type CompiledCraftVisuals,
   type LeatherEdgeRimSpec,
+  type RoutedStrapVisualData,
   type SeamBridgeSpec,
 } from './seam-craft-renderer.ts';
 import {
@@ -1781,6 +1784,40 @@ export function Viewport3D({
             webbingMesh.renderOrder = 12;
             webbingMesh.userData.closureName = cl.name;
 
+            // Build the unified 84-segment Closure-Routed EOL Sliding Ribbon (+ optional twin contrast double-fold
+            // bias binding rails) for ALL `tri_glide` sliders (both dedicated strap panels AND integral strap lobes)!
+            const unifiedRibbonMesh = new THREE.Mesh(
+              createUnifiedRoutedStrapGeometry(),
+              cloneFabricMat(cl.panelA),
+            );
+            unifiedRibbonMesh.frustumCulled = false;
+            unifiedRibbonMesh.renderOrder = 12;
+            unifiedRibbonMesh.visible = false;
+            unifiedRibbonMesh.userData.closureName = cl.name;
+            unifiedRibbonMesh.userData.panelName = cl.panelA;
+            group.add(unifiedRibbonMesh);
+
+            let ribbonBindingMesh: THREE.Mesh | undefined;
+            if (cl.bindingColorHexA !== undefined) {
+              const rbMat = new THREE.MeshPhysicalMaterial({
+                color: cl.bindingColorHexA,
+                roughness: 0.88,
+                metalness: 0.0,
+                sheen: 0.25,
+                sheenRoughness: 0.85,
+                side: THREE.DoubleSide,
+                polygonOffset: true,
+                polygonOffsetFactor: -1,
+                polygonOffsetUnits: -1,
+              });
+              ribbonBindingMesh = new THREE.Mesh(createUnifiedRibbonBindingGeometry(), rbMat);
+              ribbonBindingMesh.frustumCulled = false;
+              ribbonBindingMesh.renderOrder = 12;
+              ribbonBindingMesh.visible = false;
+              ribbonBindingMesh.userData.closureName = cl.name;
+              group.add(ribbonBindingMesh);
+            }
+
             group.add(anchorTabMesh, frameMesh, beltLoopMesh, webbingMesh, tipClampMesh);
             closureMeshListRef.current.push({
               spec: cl,
@@ -1788,6 +1825,8 @@ export function Viewport3D({
               partB: beltLoopMesh,
               anchorTabMesh,
               webbingMesh,
+              unifiedRibbonMesh,
+              ...(ribbonBindingMesh ? { ribbonBindingMesh } : {}),
               tipClampMesh,
               hitMesh,
             });
@@ -1901,25 +1940,37 @@ export function Viewport3D({
             });
           }
         }
+        const initRoutedMap = new Map<string, RoutedStrapVisualData>(
+          (physicsSnapshot?.routedStraps ?? []).map((rs) => [rs.closureName, rs]),
+        );
+        const initReplacedPanelsBuild = new Set<string>(
+          (physicsSnapshot?.routedStraps ?? []).filter((rs) => rs.replacesPanelA).map((rs) => rs.panelA),
+        );
         updateClosureVisualMeshes(
           closureMeshListRef.current,
           panelMeshDataMapRef.current,
           baseNormalsByPanel,
           engagedMap,
           liveStateMap,
+          initRoutedMap,
         );
-        // Apply hybrid cloth-tail index masking for any initially engaged `tri_glide` sliders!
-        const initMaskSig = craft.closures
-          .filter((c) => c.kind === 'tri_glide')
-          .map((c) => {
-            const st = liveStateMap.get(c.name);
-            return `${c.name}:${st?.engaged ?? c.initiallyClosed}:${(st?.activeOffsetMm ?? c.activeOffsetMm ?? 0).toFixed(1)}`;
-          })
-          .join('|');
+        for (const [pName, pMesh] of panelObjectMapRef.current.entries()) {
+          pMesh.visible = !initReplacedPanelsBuild.has(pName);
+        }
+        // Apply hybrid cloth-tail & routed-lobe index masking for `tri_glide` sliders!
+        const initRoutedList = physicsSnapshot?.routedStraps ?? [];
+        const initMaskSig =
+          craft.closures
+            .filter((c) => c.kind === 'tri_glide')
+            .map((c) => {
+              const st = liveStateMap.get(c.name);
+              return `${c.name}:${st?.engaged ?? c.initiallyClosed}:${(st?.activeOffsetMm ?? c.activeOffsetMm ?? 0).toFixed(1)}`;
+            })
+            .join('|') + `::r${initRoutedList.length}`;
         closureMaskSigRef.current = initMaskSig;
         if (initMaskSig) {
           for (const pm of currentMeshes) {
-            const masked = computeMaskedPanelIndicesForClosures(pm, craft.closures, liveStateMap);
+            const masked = computeMaskedPanelIndicesForClosures(pm, craft.closures, liveStateMap, initRoutedList);
             const mesh = panelObjectMapRef.current.get(pm.panelName);
             if (mesh && masked) {
               mesh.geometry.setIndex(new THREE.BufferAttribute(masked, 1));
@@ -1932,6 +1983,9 @@ export function Viewport3D({
         mannequin && mannequin.species !== 'canine'
           ? (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5
           : null;
+      const initReplacedPanels = new Set<string>(
+        (physicsSnapshot?.routedStraps ?? []).filter((rs) => rs.replacesPanelA).map((rs) => rs.panelA),
+      );
       updateCraftInstancedMeshes(
         craft,
         stitchInst,
@@ -1944,6 +1998,8 @@ export function Viewport3D({
         manCenterZ,
         true,
         initLiveStateMap,
+        initReplacedPanels,
+        physicsSnapshot?.routedStraps,
       );
       updateDRingAndZipperMeshes(
         craft,
@@ -1968,6 +2024,7 @@ export function Viewport3D({
           bNorm,
           craft.closures,
           initLiveStateMap,
+          physicsSnapshot?.routedStraps,
         );
         const bbMat = new THREE.MeshPhysicalMaterial({
           color: bbSpec.colorHex,
@@ -1982,6 +2039,7 @@ export function Viewport3D({
         });
         const bbMesh = new THREE.Mesh(bbGeo, bbMat);
         bbMesh.userData.panelName = bbSpec.panelName;
+        bbMesh.visible = !initReplacedPanels.has(bbSpec.panelName);
         group.add(bbMesh);
         biasBindingMapRef.current.set(bbSpec.panelName, { mesh: bbMesh, spec: bbSpec });
       }
@@ -2165,7 +2223,19 @@ export function Viewport3D({
       geo.computeBoundingSphere();
     }
 
-    // Update all 3D barycentric stitches & leather pricking punches in-place at 60fps!
+    // Update all 3D barycentric stitches, closures & unified EOL ribbons in-place at 60fps!
+    const routedMap = new Map<string, RoutedStrapVisualData>(
+      (physicsSnapshot?.routedStraps ?? []).map((rs) => [rs.closureName, rs]),
+    );
+    const activeReplacedPanels = new Set<string>(
+      displayMode === 'material' && showStitches
+        ? (physicsSnapshot?.routedStraps ?? []).filter((rs) => rs.replacesPanelA).map((rs) => rs.panelA)
+        : [],
+    );
+    for (const [pName, pMesh] of panelObjectMapRef.current.entries()) {
+      pMesh.visible = !activeReplacedPanels.has(pName);
+    }
+
     if (craft && displayMode === 'material' && showStitches) {
       const manCenterZ =
         mannequin && mannequin.species !== 'canine'
@@ -2186,6 +2256,8 @@ export function Viewport3D({
         manCenterZ,
         false,
         liveStateMap,
+        activeReplacedPanels,
+        physicsSnapshot?.routedStraps,
       );
       updateDRingAndZipperMeshes(
         craft,
@@ -2217,20 +2289,23 @@ export function Viewport3D({
           baseNormalsByPanel,
           engagedMap,
           liveStateMap,
+          routedMap,
         );
-        const nextMaskSig = craft.closures
-          .filter((c) => c.kind === 'tri_glide')
-          .map((c) => {
-            const st = liveStateMap.get(c.name);
-            return `${c.name}:${st?.engaged ?? c.initiallyClosed}:${(st?.activeOffsetMm ?? c.activeOffsetMm ?? 0).toFixed(1)}`;
-          })
-          .join('|');
+        const liveRoutedList = physicsSnapshot?.routedStraps ?? [];
+        const nextMaskSig =
+          craft.closures
+            .filter((c) => c.kind === 'tri_glide')
+            .map((c) => {
+              const st = liveStateMap.get(c.name);
+              return `${c.name}:${st?.engaged ?? c.initiallyClosed}:${(st?.activeOffsetMm ?? c.activeOffsetMm ?? 0).toFixed(1)}`;
+            })
+            .join('|') + `::r${liveRoutedList.length}`;
         if (nextMaskSig !== closureMaskSigRef.current) {
           closureMaskSigRef.current = nextMaskSig;
           for (const pm of panelMeshes) {
             const mesh = panelObjectMapRef.current.get(pm.panelName);
             if (!mesh) continue;
-            const masked = computeMaskedPanelIndicesForClosures(pm, craft.closures, liveStateMap);
+            const masked = computeMaskedPanelIndicesForClosures(pm, craft.closures, liveStateMap, liveRoutedList);
             if (masked) {
               mesh.geometry.setIndex(new THREE.BufferAttribute(masked, 1));
             } else {
@@ -2243,6 +2318,11 @@ export function Viewport3D({
       // Update 3D double-fold contrast bias binding ribbons smoothly at 60fps alongside cloth & Tri-Glide sliders
       if (biasBindingMapRef.current.size > 0) {
         for (const [panelName, bbEntry] of biasBindingMapRef.current.entries()) {
+          if (activeReplacedPanels.has(panelName)) {
+            bbEntry.mesh.visible = false;
+            continue;
+          }
+          bbEntry.mesh.visible = true;
           const pm = panelMeshDataMapRef.current.get(panelName);
           const bNorm = baseNormalsByPanel.get(panelName);
           if (!pm || !bNorm) continue;
@@ -2253,6 +2333,7 @@ export function Viewport3D({
             bNorm,
             craft.closures,
             liveStateMap,
+            physicsSnapshot?.routedStraps,
           );
         }
       }
@@ -2503,6 +2584,7 @@ export function Viewport3D({
         }
       };
       syncEmissive(entry.webbingMesh, entry.spec.panelA);
+      syncEmissive(entry.unifiedRibbonMesh, entry.spec.panelA);
       if (entry.spec.kind === 'tri_glide') {
         syncEmissive(entry.anchorTabMesh, entry.spec.panelB);
         syncEmissive(entry.partB, entry.spec.panelB);

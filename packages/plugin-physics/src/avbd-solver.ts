@@ -3,6 +3,7 @@ import type { CompiledMannequin } from '@lunarstitch/plugin-mannequin';
 import {
   buildFastMannequinCollider,
   buildFastSupportFormCollider,
+  closestPointOnTriangle3D,
   TriangleSpatialHash,
   type ColliderQueryResult,
   type FastCollider,
@@ -72,6 +73,42 @@ export interface ProSolveReport {
     potentialEnergyJ: number;
     maxVelocityMs: number;
   }>;
+}
+
+/**
+ * First-class Closure-Routed Eulerian-on-Lagrangian (EOL) Sliding Ribbon snapshot.
+ * Unifies Zone 1 (free physical strap with strict over-layer routing across the host hem),
+ * Zone 2 (Eulerian sliding buckle node s*), and Zone 3 (conserved surface-conformal tail)
+ * into a single continuous 3D strap without coarse triangle masking or hem-through-strap clipping!
+ */
+export interface RoutedStrapLobeMask2D {
+  rootXMm: number;
+  rootYMm: number;
+  axisX: number;
+  axisY: number;
+  halfWidthMm: number;
+  minSMm: number;
+}
+
+export interface RoutedStrapSnapshot {
+  closureName: string;
+  panelA: string;
+  panelB: string;
+  engaged: boolean;
+  /** True when the entire `panelA` mesh is superseded visually by this continuous EOL ribbon. */
+  replacesPanelA: boolean;
+  /** When `panelA === panelB` (integral strap lobe), defines the 2D lobe region superseded by this ribbon. */
+  replacedLobe2D?: RoutedStrapLobeMask2D;
+  widthM: number;
+  halfThicknessM: number;
+  /** Current Zone 1 working length (m) from root seam to buckle entry (or full cut length when released). */
+  workingLengthM: number;
+  cutLengthM: number;
+  stationCount: number;
+  /** Flattened [x,y,z,...] world positions along Zone 1 (length = stationCount * 3). */
+  centerPositions: number[];
+  /** Flattened [nx,ny,nz,...] smooth outward unit normals along Zone 1 (length = stationCount * 3). */
+  outwardNormals: number[];
 }
 
 interface MembraneTri {
@@ -153,6 +190,8 @@ interface SeamZipperPair {
   lx: number;
   ly: number;
   lz: number;
+  /** True when one side of this seam is a dedicated strap driven by `RoutedStrapRuntime`. */
+  routedManaged?: boolean;
 }
 
 interface SeamFoldSpring {
@@ -275,6 +314,59 @@ interface ClosureConstraint {
   lastGapMm: number;
   // Start-of-substep scalar stretch C = max(0, d - targetDist) for exact central-force Rayleigh damping
   cPrev: number;
+  /** True when this closure's Zone 1 physics is driven by a unified `RoutedStrapRuntime`. */
+  routedManaged?: boolean;
+}
+
+interface BaryTriAnchor {
+  v0: number;
+  v1: number;
+  v2: number;
+  w0: number;
+  w1: number;
+  w2: number;
+}
+
+interface RoutedStrapRuntime {
+  closureName: string;
+  panelA: string;
+  panelB: string;
+  panelIdxA: number;
+  panelIdxB: number;
+  primaryClosureIdx: number;
+  allClosureIndices: number[];
+  replacesPanelA: boolean;
+  replacedLobe2D?: RoutedStrapLobeMask2D;
+  widthM: number;
+  halfThicknessM: number;
+  cutLengthM: number;
+  baseWorkingLengthM: number;
+  curWorkingLengthM: number;
+  halfBuckleLenM: number;
+  rootAnchorsB: BaryTriAnchor[];
+  entryAnchorB: BaryTriAnchor;
+  buckleAnchorsB: BaryTriAnchor[];
+  stationCount: number;
+  pos: Float64Array;
+  prevPos: Float64Array;
+  vel: Float64Array;
+  initPos: Float64Array;
+  normals: Float64Array;
+  /** Precomputed local (sM, latM) mapping for each vertex of `panelA` so audits stay synced & collision-free. */
+  panelAVertMapping: Array<{ dof: number; sM: number; latM: number }>;
+  /** Sign (+1 or -1) aligning `zDir = tan x norm` with `panelA`'s 2D transverse axis `(-ay, ax)`. */
+  latSign: number;
+  /** Triangle range [triStart, triEnd) in `this.triV0/V1/V2` belonging to host `panelB`. */
+  hostTriStart: number;
+  hostTriEnd: number;
+  /** Initial 3D rest chord distance (m) between root seam and buckle entry on `panelB`. */
+  initChordM: number;
+  /** Nominal Stage-A rest arc length (m) along Zone 1 so `activeOffsetMm = 0` starts with natural snug tension. */
+  initRestArcM: number;
+  smoothTensionN: number;
+  /** Variational Newton's 3rd Law reaction forces (N) fed cleanly into VBD Step 1 `yTarget` (zero post-step fighting!). */
+  rootForce: [number, number, number];
+  buckleForce: [number, number, number];
 }
 
 /**
@@ -522,6 +614,18 @@ export class UnifiedAvbdThinShellSolver {
   private readonly contactEffMargin: Float64Array;
   /** 1 = excess strap tail vertex parked analytically inside/past an engaged `tri_glide` (exempt from self-contact & gravity sag). */
   private readonly parkedTailVertex: Uint8Array;
+  /** 1 = coarse cloth vertex of a dedicated strap panel managed by a unified `RoutedStrapRuntime` EOL ribbon. */
+  private readonly routedStrapVertexMask: Uint8Array;
+  private readonly routedStraps: RoutedStrapRuntime[] = [];
+  private readonly routedCpScratch = {
+    distSq: 0,
+    qx: 0,
+    qy: 0,
+    qz: 0,
+    w0: 0,
+    w1: 0,
+    w2: 0,
+  };
 
   // Elements
   private readonly membraneTris: MembraneTri[] = [];
@@ -705,6 +809,7 @@ export class UnifiedAvbdThinShellSolver {
     this.contactLocalNz = new Float64Array(this.vertexCount);
     this.contactEffMargin = new Float64Array(this.vertexCount);
     this.parkedTailVertex = new Uint8Array(this.vertexCount);
+    this.routedStrapVertexMask = new Uint8Array(this.vertexCount);
 
     for (const m of mannequins) {
       this.colliders.push(buildFastMannequinCollider(m));
@@ -833,6 +938,9 @@ export class UnifiedAvbdThinShellSolver {
       this.prevPos.set(this.pos);
       this.inertiaTarget.set(this.pos);
     }
+
+    // Build unified Closure-Routed EOL Sliding Ribbons for dedicated `tri_glide` strap panels
+    this.initRoutedStraps();
 
     // Apply solver-agnostic fixture pins from SolverIR (e.g., hanging strap apex on hook)
     // AND build Long-Range Attachment (LRA) inextensible tethers along each pinned strap panel
@@ -1963,6 +2071,7 @@ export class UnifiedAvbdThinShellSolver {
     // 6. Vertex -> Paired Closures (extracted so live slot/length re-anchoring rebuilds incidence in O(V+C))
     this.rebuildClosureIncidence();
     this.rebuildParkedTailMask();
+    this.resetRoutedStraps();
   }
 
   /**
@@ -2019,6 +2128,7 @@ export class UnifiedAvbdThinShellSolver {
     const cDeg = new Int32Array(nV);
     for (let c = 0; c < this.closures.length; c += 1) {
       const cl = this.closures[c];
+      if (cl.routedManaged) continue;
       if (cl.wa0 > 1e-4) cDeg[cl.a0] += 1;
       if (cl.wa1 > 1e-4) cDeg[cl.a1] += 1;
       if (cl.wa2 > 1e-4) cDeg[cl.a2] += 1;
@@ -2042,6 +2152,7 @@ export class UnifiedAvbdThinShellSolver {
     };
     for (let c = 0; c < this.closures.length; c += 1) {
       const cl = this.closures[c];
+      if (cl.routedManaged) continue;
       pushCl(cl.a0, c, 0, cl.wa0);
       pushCl(cl.a1, c, 0, cl.wa1);
       pushCl(cl.a2, c, 0, cl.wa2);
@@ -2248,6 +2359,7 @@ export class UnifiedAvbdThinShellSolver {
       }
     }
     this.rebuildParkedTailMask();
+    this.resetRoutedStraps();
     for (const dp of this.dartPairs) {
       dp.mu = dp.baseMu;
       dp.lx = 0;
@@ -2572,6 +2684,7 @@ export class UnifiedAvbdThinShellSolver {
     if (topologyChanged) {
       this.rebuildClosureIncidence();
       this.rebuildParkedTailMask();
+    this.resetRoutedStraps();
     }
     if (changed) {
       this.stableFrameStreak = 0;
@@ -2614,6 +2727,7 @@ export class UnifiedAvbdThinShellSolver {
       }
     }
     this.rebuildParkedTailMask();
+    this.resetRoutedStraps();
     this.stableFrameStreak = 0;
     return true;
   }
@@ -2669,6 +2783,7 @@ export class UnifiedAvbdThinShellSolver {
       }
     }
     this.rebuildParkedTailMask();
+    this.resetRoutedStraps();
     this.stableFrameStreak = 0;
   }
 
@@ -2728,6 +2843,7 @@ export class UnifiedAvbdThinShellSolver {
 
     for (let c = 0; c < this.closures.length; c += 1) {
       const cl = this.closures[c];
+      if (cl.routedManaged) continue;
       if (!cl.engaged) {
         cl.cPrev = 0;
         continue;
@@ -3094,7 +3210,11 @@ export class UnifiedAvbdThinShellSolver {
           this.parkedTailVertex[c.v] ||
           this.parkedTailVertex[c.a] ||
           this.parkedTailVertex[c.b] ||
-          this.parkedTailVertex[c.c]
+          this.parkedTailVertex[c.c] ||
+          this.routedStrapVertexMask[c.v] ||
+          this.routedStrapVertexMask[c.a] ||
+          this.routedStrapVertexMask[c.b] ||
+          this.routedStrapVertexMask[c.c]
         ) {
           continue;
         }
@@ -3119,7 +3239,7 @@ export class UnifiedAvbdThinShellSolver {
     frictionScale: number,
   ): boolean {
     const mV = this.mass[vi];
-    if (mV <= 1e-12) return false;
+    if (mV <= 1e-12 || this.routedStrapVertexMask[vi] === 1) return false;
     const pinned = this.pinnedVertices.get(vi);
     const v3 = vi * 3;
     const pos = this.pos;
@@ -3342,6 +3462,7 @@ export class UnifiedAvbdThinShellSolver {
     const sEnd = this.vSeamOff[vi + 1];
     for (let ptr = this.vSeamOff[vi]; ptr < sEnd; ptr += 1) {
       const sp = this.seamPairs[this.vSeamIdx[ptr]];
+      if (sp.routedManaged) continue;
       const isB = this.vSeamSide[ptr] === 1;
       const bw = this.vSeamWeight[ptr];
       const targetDist = sp.targetGapM + (sp.initialDistM - sp.targetGapM) * (1 - stitchProgress);
@@ -3446,7 +3567,7 @@ export class UnifiedAvbdThinShellSolver {
     if (cEnd > this.vClosureOff[vi]) {
       for (let ptr = this.vClosureOff[vi]; ptr < cEnd; ptr += 1) {
         const cl = this.closures[this.vClosureIdx[ptr]];
-        if (!cl.engaged) continue;
+        if (!cl.engaged || cl.routedManaged) continue;
         const isB = this.vClosureSide[ptr] === 1;
         const bw = this.vClosureWeight[ptr];
 
@@ -3834,7 +3955,7 @@ export class UnifiedAvbdThinShellSolver {
 
     for (let k = 0; k < this.seamPairs.length; k += 1) {
       const sp = this.seamPairs[k];
-      if (sp.targetGapM > 1e-6) continue;
+      if (sp.routedManaged || sp.targetGapM > 1e-6) continue;
       const a0 = sp.a0 * 3;
       const a1 = sp.a1 * 3;
       const a2 = sp.a2 * 3;
@@ -4391,6 +4512,7 @@ export class UnifiedAvbdThinShellSolver {
     const pos = this.pos;
     for (let c = 0; c < this.closures.length; c += 1) {
       const cl = this.closures[c];
+      if (cl.routedManaged) continue;
       if (cl.cooldownSec > 0) cl.cooldownSec = Math.max(0, cl.cooldownSec - h);
       if (cl.rampGapM > cl.restGapM) {
         cl.rampGapM = Math.max(cl.restGapM, cl.rampGapM - 0.38 * h);
@@ -4516,6 +4638,15 @@ export class UnifiedAvbdThinShellSolver {
         prevPos[i3 + 1] = pos[i3 + 1];
         prevPos[i3 + 2] = pos[i3 + 2];
 
+        if (this.routedStrapVertexMask[i] === 1) {
+          yTarget[i3] = pos[i3];
+          yTarget[i3 + 1] = pos[i3 + 1];
+          yTarget[i3 + 2] = pos[i3 + 2];
+          vel[i3] = 0;
+          vel[i3 + 1] = 0;
+          vel[i3 + 2] = 0;
+          continue;
+        }
         const pinned = this.pinnedVertices.get(i);
         const layerStartSec = this.maxDelayedLayerOrder > 0 ? this.layerDelayOfVertex[i] : 0;
         if (pinned || (layerStartSec > 0 && this.simTimeSeconds < layerStartSec)) {
@@ -4553,6 +4684,9 @@ export class UnifiedAvbdThinShellSolver {
         pos[i3 + 1] += (vy * h + localGy * h * h) * 0.5;
         pos[i3 + 2] += vz * h * 0.5;
       }
+      if (this.routedStraps.length > 0) {
+        this.applyRoutedStrapForcesToYTarget(h);
+      }
 
       // 2. Symmetric Vertex Block Descent Iterations (alternating forward/backward sweeps eliminate order bias!)
       for (let iter = 0; iter < this.iterations; iter += 1) {
@@ -4584,9 +4718,19 @@ export class UnifiedAvbdThinShellSolver {
       this.updateAvbdDuals(stitchProgress);
       this.updateClosureStates(h, stitchProgress);
 
+      // 4b. Solve unified Closure-Routed EOL Sliding Ribbons (Zone 1 over-layer routing + bi-directional buckle pull!)
+      if (this.routedStraps.length > 0) {
+        this.solveRoutedStraps(h, effGy);
+      }
+
       // 5. Enforce strict zero-penetration clearance
       if (this.colliders.length > 0 || this.enableGroundPlane) {
         this.enforceStrictColliderClearance();
+      }
+
+      // 5b. Sync managed dedicated-strap panel vertices cleanly onto live EOL Ribbons (zero collision / accurate audits)
+      if (this.routedStraps.length > 0) {
+        this.syncRoutedStrapPanelVertices();
       }
 
       // 6. Implicit Euler velocity update v^(n+1) = (x^(n+1) - x^n) / h
@@ -4595,7 +4739,7 @@ export class UnifiedAvbdThinShellSolver {
       const maxSpeedSq = maxSpeed * maxSpeed;
       for (let i = 0; i < nVerts; i += 1) {
         const i3 = i * 3;
-        if (this.invMass[i] === 0 || this.pinnedVertices.has(i)) {
+        if (this.invMass[i] === 0 || this.pinnedVertices.has(i) || this.routedStrapVertexMask[i] === 1) {
           vel[i3] = 0;
           vel[i3 + 1] = 0;
           vel[i3 + 2] = 0;
@@ -4622,7 +4766,14 @@ export class UnifiedAvbdThinShellSolver {
     let maxV = 0;
     let sumV2 = 0;
     for (let i = 0; i < nVerts; i += 1) {
-      if (this.invMass[i] === 0 || this.pinnedVertices.has(i) || this.parkedTailVertex[i] === 1) continue;
+      if (
+        this.invMass[i] === 0 ||
+        this.pinnedVertices.has(i) ||
+        this.parkedTailVertex[i] === 1 ||
+        this.routedStrapVertexMask[i] === 1
+      ) {
+        continue;
+      }
       const v2 = vel[i * 3] ** 2 + vel[i * 3 + 1] ** 2 + vel[i * 3 + 2] ** 2;
       ke += 0.5 * this.mass[i] * v2;
       sumV2 += v2;
@@ -4780,6 +4931,7 @@ export class UnifiedAvbdThinShellSolver {
     this.simTimeSeconds = Math.max(this.simTimeSeconds, simTimeSeconds);
     this.lastTelemetry.simTimeSeconds = this.simTimeSeconds;
     this.lastTelemetry.stitchProgress = 1;
+    this.reseedRoutedStrapsFromCurrentPos();
   }
 
   /**
@@ -4980,5 +5132,1101 @@ export class UnifiedAvbdThinShellSolver {
       meanGapMm: Number((countAll > 0 ? sum / countAll : 0).toFixed(2)),
       maxGapMm: Number(max.toFixed(2)),
     };
+  }
+
+  /**
+   * Exports live snapshots of all Closure-Routed EOL Sliding Ribbons for 60fps 3D rendering & worker transfer.
+   */
+  getRoutedStraps(): RoutedStrapSnapshot[] {
+    const out: RoutedStrapSnapshot[] = [];
+    for (const rs of this.routedStraps) {
+      const cl = this.closures[rs.primaryClosureIdx];
+      out.push({
+        closureName: rs.closureName,
+        panelA: rs.panelA,
+        panelB: rs.panelB,
+        engaged: cl ? cl.engaged : true,
+        replacesPanelA: rs.replacesPanelA,
+        ...(rs.replacedLobe2D ? { replacedLobe2D: rs.replacedLobe2D } : {}),
+        widthM: rs.widthM,
+        halfThicknessM: rs.halfThicknessM,
+        workingLengthM: Number(rs.curWorkingLengthM.toFixed(5)),
+        cutLengthM: Number(rs.cutLengthM.toFixed(5)),
+        stationCount: rs.stationCount,
+        centerPositions: Array.from(rs.pos),
+        outwardNormals: Array.from(rs.normals),
+      });
+    }
+    return out;
+  }
+
+  private readonly routedOutQueryScratch: ColliderQueryResult = { distanceM: 0, nx: 0, ny: 1, nz: 0 };
+
+  private evalOutwardRadial(px: number, py: number, pz: number, out: [number, number, number]): void {
+    // Prefer exact 3D analytical mannequin SDF outward normal so front brisket, shoulders, flanks,
+    // and belly ALL get true 3D perpendicular normals without cylindrical axis singularities!
+    if (this.colliders.length > 0) {
+      const q = this.routedOutQueryScratch;
+      if (this.colliders[0].query(px, py, pz, q)) {
+        const l = Math.hypot(q.nx, q.ny, q.nz);
+        if (l > 1e-5) {
+          out[0] = q.nx / l;
+          out[1] = q.ny / l;
+          out[2] = q.nz / l;
+          return;
+        }
+      }
+    }
+    if (this.bodyIsCanine) {
+      const dx = px;
+      const dy = py - this.bodySpineY;
+      const len = Math.hypot(dx, dy);
+      if (len > 1e-6) {
+        out[0] = dx / len;
+        out[1] = dy / len;
+        out[2] = 0;
+      } else {
+        out[0] = 0;
+        out[1] = -1;
+        out[2] = 0;
+      }
+    } else {
+      const dx = px;
+      const dz = pz - this.bodyCenterZ;
+      const len = Math.hypot(dx, dz);
+      if (len > 1e-6) {
+        out[0] = dx / len;
+        out[1] = 0;
+        out[2] = dz / len;
+      } else {
+        out[0] = 0;
+        out[1] = 0;
+        out[2] = 1;
+      }
+    }
+  }
+
+  private locatePointInPanelSpec2D(
+    pSpec: SolverIR['panels'][number],
+    xMm: number,
+    yMm: number,
+  ): BaryTriAnchor | null {
+    const ir = this.solverIr;
+    let bestAnchor: BaryTriAnchor | null = null;
+    let bestDistSq = Number.POSITIVE_INFINITY;
+    for (let lt = 0; lt < pSpec.triangleCount; lt += 1) {
+      const tBase = (pSpec.triangleOffset + lt) * 3;
+      const ov0 = ir.triangles[tBase];
+      const ov1 = ir.triangles[tBase + 1];
+      const ov2 = ir.triangles[tBase + 2];
+      const ax = ir.restCoordsMm[ov0 * 2];
+      const ay = ir.restCoordsMm[ov0 * 2 + 1];
+      const bx = ir.restCoordsMm[ov1 * 2];
+      const by = ir.restCoordsMm[ov1 * 2 + 1];
+      const cx = ir.restCoordsMm[ov2 * 2];
+      const cy = ir.restCoordsMm[ov2 * 2 + 1];
+
+      const v0x = bx - ax, v0y = by - ay;
+      const v1x = cx - ax, v1y = cy - ay;
+      const v2x = xMm - ax, v2y = yMm - ay;
+      const denom = v0x * v1y - v1x * v0y;
+      if (Math.abs(denom) < 1e-9) continue;
+      const u = (v2x * v1y - v1x * v2y) / denom;
+      const v = (v0x * v2y - v2x * v0y) / denom;
+      const w = 1 - u - v;
+      if (w >= -1e-4 && u >= -1e-4 && v >= -1e-4) {
+        const cw = Math.max(0, w);
+        const cu = Math.max(0, u);
+        const cv = Math.max(0, v);
+        const s = cw + cu + cv || 1;
+        return {
+          v0: this.dofOfVertex[ov0],
+          v1: this.dofOfVertex[ov1],
+          v2: this.dofOfVertex[ov2],
+          w0: cw / s,
+          w1: cu / s,
+          w2: cv / s,
+        };
+      }
+      const mx = (ax + bx + cx) / 3;
+      const my = (ay + by + cy) / 3;
+      const dSq = (xMm - mx) * (xMm - mx) + (yMm - my) * (yMm - my);
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        const cw = Math.max(0, w);
+        const cu = Math.max(0, u);
+        const cv = Math.max(0, v);
+        const s = cw + cu + cv || 1;
+        bestAnchor = {
+          v0: this.dofOfVertex[ov0],
+          v1: this.dofOfVertex[ov1],
+          v2: this.dofOfVertex[ov2],
+          w0: cw / s,
+          w1: cu / s,
+          w2: cv / s,
+        };
+      }
+    }
+    return bestAnchor;
+  }
+
+  private evalBaryPos(a: BaryTriAnchor, out: [number, number, number]): void {
+    const p = this.pos;
+    const i0 = a.v0 * 3, i1 = a.v1 * 3, i2 = a.v2 * 3;
+    out[0] = a.w0 * p[i0] + a.w1 * p[i1] + a.w2 * p[i2];
+    out[1] = a.w0 * p[i0 + 1] + a.w1 * p[i1 + 1] + a.w2 * p[i2 + 1];
+    out[2] = a.w0 * p[i0 + 2] + a.w1 * p[i1 + 2] + a.w2 * p[i2 + 2];
+  }
+
+  /**
+   * Builds first-class Closure-Routed EOL Sliding Ribbons for every dedicated strap panel (`panelA !== panelB`)
+   * terminating in a `tri_glide` buckle on a host garment/bag panel (`panelB`).
+   */
+  private initRoutedStraps(): void {
+    const ir = this.solverIr;
+    const panelIndexByName = new Map(ir.panels.map((p, idx) => [p.panelName, idx]));
+
+    for (let cIdx = 0; cIdx < this.closures.length; cIdx += 1) {
+      const cl = this.closures[cIdx];
+      if (cl.kind !== 'tri_glide' || cl.isSubAnchor) continue;
+      if (
+        cl.baseLocalXA === undefined ||
+        cl.baseLocalYA === undefined ||
+        cl.baseLocalXB === undefined ||
+        cl.baseLocalYB === undefined
+      ) {
+        continue;
+      }
+
+      const panelIdxA = panelIndexByName.get(cl.panelA);
+      const panelIdxB = panelIndexByName.get(cl.panelB);
+      if (panelIdxA === undefined || panelIdxB === undefined) continue;
+      const pA = ir.panels[panelIdxA];
+      const pB = ir.panels[panelIdxB];
+      const isIntegralLobe = cl.panelA === cl.panelB;
+
+      let rootAnchorsB: BaryTriAnchor[] = [];
+      let rootLocalXA = 0;
+      let rootLocalYA = 0;
+      let ax = Math.cos(cl.adjustAxisAngleRad);
+      let ay = Math.sin(cl.adjustAxisAngleRad);
+      let rootSeamName: string | null = null;
+      let replacedLobe2D: RoutedStrapLobeMask2D | undefined;
+
+      if (!isIntegralLobe) {
+        // Dedicated strap panel: find the root seam connecting `panelA` <-> `panelB`
+        const rootSeam = ir.seamZippers.find(
+          (sz) =>
+            (sz.panelA === cl.panelA && sz.panelB === cl.panelB) ||
+            (sz.panelA === cl.panelB && sz.panelB === cl.panelA),
+        );
+        if (!rootSeam || rootSeam.pairs.length === 0) continue;
+        rootSeamName = rootSeam.seamName;
+
+        const aIsFirst = rootSeam.panelA === cl.panelA;
+        for (const pair of rootSeam.pairs) {
+          const triBLocal = aIsFirst ? pair.triB : pair.triA;
+          const baryB = aIsFirst ? pair.baryB : pair.baryA;
+          const triALocal = aIsFirst ? pair.triA : pair.triB;
+          const baryA = aIsFirst ? pair.baryA : pair.baryB;
+          const tB = (pB.triangleOffset + triBLocal) * 3;
+          const tA = (pA.triangleOffset + triALocal) * 3;
+          if (tB + 2 >= ir.triangles.length || tA + 2 >= ir.triangles.length) continue;
+          rootAnchorsB.push({
+            v0: this.dofOfVertex[ir.triangles[tB]],
+            v1: this.dofOfVertex[ir.triangles[tB + 1]],
+            v2: this.dofOfVertex[ir.triangles[tB + 2]],
+            w0: baryB[0],
+            w1: baryB[1],
+            w2: baryB[2],
+          });
+          const oa0 = ir.triangles[tA], oa1 = ir.triangles[tA + 1], oa2 = ir.triangles[tA + 2];
+          rootLocalXA +=
+            baryA[0] * ir.restCoordsMm[oa0 * 2] +
+            baryA[1] * ir.restCoordsMm[oa1 * 2] +
+            baryA[2] * ir.restCoordsMm[oa2 * 2];
+          rootLocalYA +=
+            baryA[0] * ir.restCoordsMm[oa0 * 2 + 1] +
+            baryA[1] * ir.restCoordsMm[oa1 * 2 + 1] +
+            baryA[2] * ir.restCoordsMm[oa2 * 2 + 1];
+        }
+        if (rootAnchorsB.length === 0) continue;
+        rootLocalXA /= rootAnchorsB.length;
+        rootLocalYA /= rootAnchorsB.length;
+        if ((cl.baseLocalXA - rootLocalXA) * ax + (cl.baseLocalYA - rootLocalYA) * ay < 0) {
+          ax = -ax;
+          ay = -ay;
+        }
+      } else {
+        // Integral cantilevered strap lobe (`panelA === panelB`, e.g. front-chest wrap tab):
+        // derive root cleanly `baseWorkingLengthMm` upstream of `(baseLocalXA, baseLocalYA)` along `-adjustAxis`!
+        const lobeLenMm = cl.baseWorkingLengthMm ?? 0;
+        if (lobeLenMm < 40) continue;
+        rootLocalXA = cl.baseLocalXA - ax * lobeLenMm;
+        rootLocalYA = cl.baseLocalYA - ay * lobeLenMm;
+        const ltx = -ay;
+        const lty = ax;
+        const halfW = (cl.barWidthMm ?? 46) * 0.5;
+        // Anchor Station 0 4mm onto the solid shoulder body (strictly outside masked lobe `s > 2mm`)
+        for (const latOff of [-halfW * 0.58, 0, halfW * 0.58]) {
+          const ra = this.locatePointInPanelSpec2D(
+            pA,
+            rootLocalXA - ax * 4 + ltx * latOff,
+            rootLocalYA - ay * 4 + lty * latOff,
+          );
+          if (ra) rootAnchorsB.push(ra);
+        }
+        if (rootAnchorsB.length === 0) continue;
+        replacedLobe2D = {
+          rootXMm: rootLocalXA,
+          rootYMm: rootLocalYA,
+          axisX: ax,
+          axisY: ay,
+          halfWidthMm: halfW + 4,
+          minSMm: 2,
+        };
+      }
+      const tx = -ay;
+      const ty = ax;
+
+      // Determine `tailDirB` (unit 2D travel direction on `panelB` matching `panelA`'s 3D strap tangent)
+      const pA0Anchor = this.locatePointInPanelSpec2D(pA, cl.baseLocalXA - ax * 6, cl.baseLocalYA - ay * 6);
+      const pA1Anchor = this.locatePointInPanelSpec2D(pA, cl.baseLocalXA + ax * 6, cl.baseLocalYA + ay * 6);
+      const wA0: [number, number, number] = [0, 0, 0];
+      const wA1: [number, number, number] = [0, 0, 0];
+      let dirA3x = 0, dirA3y = 1, dirA3z = 0;
+      if (pA0Anchor && pA1Anchor) {
+        this.evalBaryPos(pA0Anchor, wA0);
+        this.evalBaryPos(pA1Anchor, wA1);
+        const dl = Math.hypot(wA1[0] - wA0[0], wA1[1] - wA0[1], wA1[2] - wA0[2]) || 1;
+        dirA3x = (wA1[0] - wA0[0]) / dl;
+        dirA3y = (wA1[1] - wA0[1]) / dl;
+        dirA3z = (wA1[2] - wA0[2]) / dl;
+      }
+
+      const epsMm = 5;
+      const bpXp = this.locatePointInPanelSpec2D(pB, cl.baseLocalXB + epsMm, cl.baseLocalYB);
+      const bpXm = this.locatePointInPanelSpec2D(pB, cl.baseLocalXB - epsMm, cl.baseLocalYB);
+      const bpYp = this.locatePointInPanelSpec2D(pB, cl.baseLocalXB, cl.baseLocalYB + epsMm);
+      const bpYm = this.locatePointInPanelSpec2D(pB, cl.baseLocalXB, cl.baseLocalYB - epsMm);
+      const q0: [number, number, number] = [0, 0, 0];
+      const q1: [number, number, number] = [0, 0, 0];
+      let bx = -1, by = 0;
+      if (bpXp && bpXm && bpYp && bpYm) {
+        this.evalBaryPos(bpXp, q1);
+        this.evalBaryPos(bpXm, q0);
+        const dPdxX = (q1[0] - q0[0]) / (2 * epsMm);
+        const dPdxY = (q1[1] - q0[1]) / (2 * epsMm);
+        const dPdxZ = (q1[2] - q0[2]) / (2 * epsMm);
+        this.evalBaryPos(bpYp, q1);
+        this.evalBaryPos(bpYm, q0);
+        const dPdyX = (q1[0] - q0[0]) / (2 * epsMm);
+        const dPdyY = (q1[1] - q0[1]) / (2 * epsMm);
+        const dPdyZ = (q1[2] - q0[2]) / (2 * epsMm);
+        bx = dPdxX * dirA3x + dPdxY * dirA3y + dPdxZ * dirA3z;
+        by = dPdyX * dirA3x + dPdyY * dirA3y + dPdyZ * dirA3z;
+        const bl = Math.hypot(bx, by);
+        if (bl > 1e-6) {
+          bx /= bl;
+          by /= bl;
+        }
+      }
+
+      const halfBuckleLenM = 0.013;
+      const centerAnchorB: BaryTriAnchor = {
+        v0: cl.b0,
+        v1: cl.b1,
+        v2: cl.b2,
+        w0: cl.wb0,
+        w1: cl.wb1,
+        w2: cl.wb2,
+      };
+      const entryAnchorB =
+        this.locatePointInPanelSpec2D(
+          pB,
+          cl.baseLocalXB - bx * (halfBuckleLenM * 1000),
+          cl.baseLocalYB - by * (halfBuckleLenM * 1000),
+        ) ?? centerAnchorB;
+
+      // Collect center + lateral crossbar anchors on `panelB` for full-width reaction distribution
+      const allClosureIndices: number[] = [];
+      const buckleAnchorsB: BaryTriAnchor[] = [];
+      for (let j = 0; j < this.closures.length; j += 1) {
+        const cj = this.closures[j];
+        if (cj.name !== cl.name) continue;
+        allClosureIndices.push(j);
+        cj.routedManaged = true;
+        buckleAnchorsB.push({
+          v0: cj.b0,
+          v1: cj.b1,
+          v2: cj.b2,
+          w0: cj.wb0,
+          w1: cj.wb1,
+          w2: cj.wb2,
+        });
+      }
+
+      // Compute host `panelB` triangle range in `this.triPanel`
+      let hostTriStart = 0;
+      let hostTriEnd = 0;
+      let foundHost = false;
+      for (let t = 0; t < this.triCount; t += 1) {
+        if (this.triPanel[t] === panelIdxB) {
+          if (!foundHost) {
+            hostTriStart = t;
+            foundHost = true;
+          }
+          hostTriEnd = t + 1;
+        }
+      }
+
+      const widthM = (cl.barWidthMm ?? 46) * 0.001;
+      const halfThicknessM = Math.max(0.00055, (pA.mechanics.thicknessM ?? 0.0007) * 0.85);
+      const baseWorkingMm = cl.baseWorkingLengthMm ?? Math.hypot(cl.baseLocalXA - rootLocalXA, cl.baseLocalYA - rootLocalYA);
+      const cutLengthMm = cl.cutLengthMm ?? baseWorkingMm + cl.adjustRangeMm * 0.5 + 20;
+      const initZone1LenMm = Math.max(
+        50,
+        cl.engaged ? baseWorkingMm + cl.activeOffsetMm - halfBuckleLenM * 1000 : cutLengthMm,
+      );
+
+      // Sample N = 29 uniformly spaced Stage-A stations along Zone 1 of `panelA`
+      const stationCount = 29;
+      const rPos = new Float64Array(stationCount * 3);
+      const rPrev = new Float64Array(stationCount * 3);
+      const rVel = new Float64Array(stationCount * 3);
+      const rInit = new Float64Array(stationCount * 3);
+      const rNorm = new Float64Array(stationCount * 3);
+      const tmpP: [number, number, number] = [0, 0, 0];
+      const tmpN: [number, number, number] = [0, 0, 0];
+
+      for (let s = 0; s < stationCount; s += 1) {
+        const f = s / (stationCount - 1);
+        const sMm = f * initZone1LenMm;
+        const anc = this.locatePointInPanelSpec2D(pA, rootLocalXA + ax * sMm, rootLocalYA + ay * sMm);
+        if (anc) {
+          this.evalBaryPos(anc, tmpP);
+        } else {
+          this.evalBaryPos(entryAnchorB, tmpP);
+        }
+        rPos[s * 3] = tmpP[0];
+        rPos[s * 3 + 1] = tmpP[1];
+        rPos[s * 3 + 2] = tmpP[2];
+        this.evalOutwardRadial(tmpP[0], tmpP[1], tmpP[2], tmpN);
+        rNorm[s * 3] = tmpN[0];
+        rNorm[s * 3 + 1] = tmpN[1];
+        rNorm[s * 3 + 2] = tmpN[2];
+      }
+      rPrev.set(rPos);
+      rInit.set(rPos);
+
+      // Mark managed strap vertices (all of `panelA` for dedicated panels, or ONLY lobe vertices for integral lobes)
+      const panelAVertMapping: Array<{ dof: number; sM: number; latM: number }> = [];
+      const seenDofs = new Set<number>();
+      for (let lv = 0; lv < pA.vertexCount; lv += 1) {
+        const origV = pA.vertexOffset + lv;
+        const dof = this.dofOfVertex[origV];
+        if (seenDofs.has(dof)) continue;
+        seenDofs.add(dof);
+        if (this.panelIdOfVertex[dof] !== panelIdxA) continue;
+        const rxMm = ir.restCoordsMm[origV * 2] - rootLocalXA;
+        const ryMm = ir.restCoordsMm[origV * 2 + 1] - rootLocalYA;
+        const sMmRaw = rxMm * ax + ryMm * ay;
+        const latMmRaw = rxMm * tx + ryMm * ty;
+        if (replacedLobe2D) {
+          if (sMmRaw <= replacedLobe2D.minSMm || Math.abs(latMmRaw) > replacedLobe2D.halfWidthMm + 2) {
+            continue;
+          }
+        }
+        this.routedStrapVertexMask[dof] = 1;
+        const sM = Math.max(0, sMmRaw * 0.001);
+        const latM = latMmRaw * 0.001;
+        panelAVertMapping.push({ dof, sM, latM });
+      }
+
+      // Mark any AVBD `seamPairs` belonging to `rootSeam` as routed-managed so they never fight `RoutedStrapRuntime`
+      if (rootSeamName) {
+        for (const sp of this.seamPairs) {
+          if (sp.seamName === rootSeamName) {
+            sp.routedManaged = true;
+          }
+        }
+      }
+
+      // Compute exact `latSign` aligning `zDir = tan x norm` with `panelA`'s 3D lateral direction `(tx, ty)`
+      let latSign = 1;
+      const pLatM = this.locatePointInPanelSpec2D(pA, rootLocalXA + ax * 15 - tx * 8, rootLocalYA + ay * 15 - ty * 8);
+      const pLatP = this.locatePointInPanelSpec2D(pA, rootLocalXA + ax * 15 + tx * 8, rootLocalYA + ay * 15 + ty * 8);
+      if (pLatM && pLatP && stationCount >= 3) {
+        const wLm: [number, number, number] = [0, 0, 0];
+        const wLp: [number, number, number] = [0, 0, 0];
+        this.evalBaryPos(pLatM, wLm);
+        this.evalBaryPos(pLatP, wLp);
+        const ldx = wLp[0] - wLm[0];
+        const ldy = wLp[1] - wLm[1];
+        const ldz = wLp[2] - wLm[2];
+        const t0x = rPos[6] - rPos[0];
+        const t0y = rPos[7] - rPos[1];
+        const t0z = rPos[8] - rPos[2];
+        const n0x = rNorm[3], n0y = rNorm[4], n0z = rNorm[5];
+        const z0x = t0y * n0z - t0z * n0y;
+        const z0y = t0z * n0x - t0x * n0z;
+        const z0z = t0x * n0y - t0y * n0x;
+        if (z0x * ldx + z0y * ldy + z0z * ldz < 0) {
+          latSign = -1;
+        }
+      }
+
+      const initRootP: [number, number, number] = [0, 0, 0];
+      let irx = 0, iry = 0, irz = 0;
+      for (const ra of rootAnchorsB) {
+        this.evalBaryPos(ra, initRootP);
+        irx += initRootP[0];
+        iry += initRootP[1];
+        irz += initRootP[2];
+      }
+      irx /= rootAnchorsB.length;
+      iry /= rootAnchorsB.length;
+      irz /= rootAnchorsB.length;
+      const initEntP: [number, number, number] = [0, 0, 0];
+      this.evalBaryPos(entryAnchorB, initEntP);
+      const initChordM = Math.max(0.05, Math.hypot(initEntP[0] - irx, initEntP[1] - iry, initEntP[2] - irz));
+
+      let initArcM = 0;
+      for (let s = 0; s < stationCount - 1; s += 1) {
+        const a3 = s * 3, b3 = (s + 1) * 3;
+        initArcM += Math.hypot(rPos[b3] - rPos[a3], rPos[b3 + 1] - rPos[a3 + 1], rPos[b3 + 2] - rPos[a3 + 2]);
+      }
+      const initRestArcM = Math.max(baseWorkingMm * 0.001 - halfBuckleLenM, initArcM - 0.012, initChordM * 1.12);
+
+      this.routedStraps.push({
+        closureName: cl.name,
+        panelA: cl.panelA,
+        panelB: cl.panelB,
+        panelIdxA,
+        panelIdxB,
+        primaryClosureIdx: cIdx,
+        allClosureIndices,
+        replacesPanelA: !isIntegralLobe,
+        ...(replacedLobe2D ? { replacedLobe2D } : {}),
+        widthM,
+        halfThicknessM,
+        cutLengthM: cutLengthMm * 0.001,
+        baseWorkingLengthM: baseWorkingMm * 0.001,
+        curWorkingLengthM: cl.engaged ? Math.max(0.055, initRestArcM + cl.activeOffsetMm * 0.001) : cutLengthMm * 0.001,
+        halfBuckleLenM,
+        rootAnchorsB,
+        entryAnchorB,
+        buckleAnchorsB,
+        stationCount,
+        pos: rPos,
+        prevPos: rPrev,
+        vel: rVel,
+        initPos: rInit,
+        normals: rNorm,
+        panelAVertMapping,
+        latSign,
+        hostTriStart,
+        hostTriEnd,
+        initChordM,
+        initRestArcM,
+        smoothTensionN: 0,
+        rootForce: [0, 0, 0],
+        buckleForce: [0, 0, 0],
+      });
+    }
+
+    if (this.routedStraps.length > 0) {
+      // Decouple coarse membrane & bending stencils touching routed-managed strap/lobe vertices
+      // so shoulder/seam boundary rows on integral lobes never fight the smooth EOL ribbon!
+      for (const mt of this.membraneTris) {
+        if (
+          this.routedStrapVertexMask[mt.i0] === 1 ||
+          this.routedStrapVertexMask[mt.i1] === 1 ||
+          this.routedStrapVertexMask[mt.i2] === 1
+        ) {
+          mt.ku = 0;
+          mt.kv = 0;
+          mt.ks = 0;
+        }
+      }
+      for (const bh of this.hinges) {
+        if (
+          this.routedStrapVertexMask[bh.v0] === 1 ||
+          this.routedStrapVertexMask[bh.v1] === 1 ||
+          this.routedStrapVertexMask[bh.v2] === 1 ||
+          this.routedStrapVertexMask[bh.v3] === 1
+        ) {
+          bh.kIso = 0;
+        }
+      }
+      this.syncRoutedStrapPanelVertices();
+    }
+  }
+
+  private resetRoutedStraps(): void {
+    for (const rs of this.routedStraps) {
+      const cl = this.closures[rs.primaryClosureIdx];
+      rs.pos.set(rs.initPos);
+      rs.prevPos.set(rs.initPos);
+      rs.vel.fill(0);
+      rs.rootForce = [0, 0, 0];
+      rs.buckleForce = [0, 0, 0];
+      const engaged = cl ? cl.engaged : true;
+      const offM = (cl ? cl.activeOffsetMm : 0) * 0.001;
+      rs.curWorkingLengthM = engaged
+        ? Math.max(0.05, rs.initRestArcM + offM)
+        : rs.cutLengthM;
+      rs.smoothTensionN = 0;
+      rs.rootForce = [0, 0, 0];
+      rs.buckleForce = [0, 0, 0];
+    }
+    if (this.routedStraps.length > 0) {
+      this.syncRoutedStrapPanelVertices();
+    }
+  }
+
+  private reseedRoutedStrapsFromCurrentPos(): void {
+    const tmpR: [number, number, number] = [0, 0, 0];
+    const tmpE: [number, number, number] = [0, 0, 0];
+    const tmpN: [number, number, number] = [0, 0, 0];
+    for (const rs of this.routedStraps) {
+      const cl = this.closures[rs.primaryClosureIdx];
+      const engaged = cl ? cl.engaged : true;
+      const offM = (cl ? cl.activeOffsetMm : 0) * 0.001;
+      rs.curWorkingLengthM = engaged
+        ? Math.max(0.05, rs.initRestArcM + offM)
+        : rs.cutLengthM;
+      rs.vel.fill(0);
+      rs.rootForce = [0, 0, 0];
+      rs.buckleForce = [0, 0, 0];
+      // Keep station 0 & N-1 anchored to hydrated `panelB` while preserving intermediate shape
+      let rx = 0, ry = 0, rz = 0;
+      for (const anc of rs.rootAnchorsB) {
+        this.evalBaryPos(anc, tmpR);
+        rx += tmpR[0];
+        ry += tmpR[1];
+        rz += tmpR[2];
+      }
+      const invR = 1 / Math.max(1, rs.rootAnchorsB.length);
+      rs.pos[0] = rx * invR;
+      rs.pos[1] = ry * invR;
+      rs.pos[2] = rz * invR;
+      if (engaged) {
+        this.evalBaryPos(rs.entryAnchorB, tmpE);
+        this.evalOutwardRadial(tmpE[0], tmpE[1], tmpE[2], tmpN);
+        const last = (rs.stationCount - 1) * 3;
+        rs.pos[last] = tmpE[0] + tmpN[0] * 0.0022;
+        rs.pos[last + 1] = tmpE[1] + tmpN[1] * 0.0022;
+        rs.pos[last + 2] = tmpE[2] + tmpN[2] * 0.0022;
+      }
+      rs.prevPos.set(rs.pos);
+    }
+  }
+
+  /**
+   * Feeds each EOL Sliding Ribbon's balanced Newton's 3rd Law reaction forces (`rootForce` & `buckleForce`)
+   * directly into VBD Step 1 `yTarget` (`y_i += h^2 * F_i / m_i`), identically to gravity!
+   * Because the force enters the variational potential energy rather than mutating cloth positions post-solve,
+   * Pro mode converges monotonically to `v = 0` with zero oscillation!
+   */
+  private applyRoutedStrapForcesToYTarget(h: number): void {
+    const h2 = h * h;
+    const yTarget = this.inertiaTarget;
+    for (const rs of this.routedStraps) {
+      const cl = this.closures[rs.primaryClosureIdx];
+      if (!cl || !cl.engaged) continue;
+      const rootCount = Math.max(1, rs.rootAnchorsB.length);
+      const hostCount = Math.max(1, rs.buckleAnchorsB.length);
+      const rScale = h2 / rootCount;
+      const bScale = h2 / hostCount;
+      const rfx = rs.rootForce[0], rfy = rs.rootForce[1], rfz = rs.rootForce[2];
+      if (rfx * rfx + rfy * rfy + rfz * rfz > 1e-10) {
+        for (const ra of rs.rootAnchorsB) {
+          const addR = (vIdx: number, bw: number) => {
+            const im = this.invMass[vIdx];
+            if (im === 0 || this.pinnedVertices.has(vIdx) || this.routedStrapVertexMask[vIdx] === 1) return;
+            const d3 = vIdx * 3;
+            const k = im * bw * rScale;
+            yTarget[d3] += rfx * k;
+            yTarget[d3 + 1] += rfy * k;
+            yTarget[d3 + 2] += rfz * k;
+          };
+          addR(ra.v0, ra.w0);
+          addR(ra.v1, ra.w1);
+          addR(ra.v2, ra.w2);
+        }
+      }
+      const bfx = rs.buckleForce[0], bfy = rs.buckleForce[1], bfz = rs.buckleForce[2];
+      if (bfx * bfx + bfy * bfy + bfz * bfz > 1e-10) {
+        for (const ba of rs.buckleAnchorsB) {
+          const addB = (vIdx: number, bw: number) => {
+            const im = this.invMass[vIdx];
+            if (im === 0 || this.pinnedVertices.has(vIdx) || this.routedStrapVertexMask[vIdx] === 1) return;
+            const d3 = vIdx * 3;
+            const k = im * bw * bScale;
+            yTarget[d3] += bfx * k;
+            yTarget[d3 + 1] += bfy * k;
+            yTarget[d3 + 2] += bfz * k;
+          };
+          addB(ba.v0, ba.w0);
+          addB(ba.v1, ba.w1);
+          addB(ba.v2, ba.w2);
+        }
+      }
+    }
+  }
+
+  /**
+   * Advances all Closure-Routed EOL Sliding Ribbons by one substep `h`:
+   *  - Continuously re-parameterizes Zone 1 rest segment length as the user slides `s*` (Eulerian flow)
+   *  - Enforces mannequin SDF clearance AND strict Over-Layer Routing outside `panelB` (including bound lower hem!)
+   *  - Computes balanced bi-directional Newton's 3rd Law reaction forces for VBD Step 1
+   */
+  private solveRoutedStraps(h: number, effGy: number): void {
+    const tmpR: [number, number, number] = [0, 0, 0];
+    const tmpE: [number, number, number] = [0, 0, 0];
+    const tmpN: [number, number, number] = [0, 0, 0];
+    const outQ: [number, number, number] = [0, 0, 0];
+    const colOut: ColliderQueryResult = { distanceM: 0, nx: 0, ny: 1, nz: 0 };
+    const cp = this.routedCpScratch;
+    const invH = 1 / h;
+    const velCarry = this.mode === 'pro' ? 0.78 : 0.88;
+    const rampRate = this.mode === 'pro' ? 2.8 : 0.72;
+    const clothPos = this.pos;
+
+    for (const rs of this.routedStraps) {
+      const cl = this.closures[rs.primaryClosureIdx];
+      if (!cl) continue;
+      const engaged = cl.engaged;
+      const targetLenM = engaged
+        ? Math.max(0.055, rs.initRestArcM + cl.activeOffsetMm * 0.001)
+        : rs.cutLengthM;
+      const lenDiff = targetLenM - rs.curWorkingLengthM;
+      const maxLenStep = rampRate * h;
+      if (Math.abs(lenDiff) <= maxLenStep) {
+        rs.curWorkingLengthM = targetLenM;
+      } else {
+        rs.curWorkingLengthM += Math.sign(lenDiff) * maxLenStep;
+      }
+
+      const N = rs.stationCount;
+      const segLen = rs.curWorkingLengthM / Math.max(1, N - 1);
+      const rPos = rs.pos;
+      const rPrev = rs.prevPos;
+      const rVel = rs.vel;
+
+      // Evaluate live root seam position on `panelB` (flush at Station 0 -> zero step & zero seam gap!)
+      let rootX = 0, rootY = 0, rootZ = 0;
+      for (const anc of rs.rootAnchorsB) {
+        this.evalBaryPos(anc, tmpR);
+        rootX += tmpR[0];
+        rootY += tmpR[1];
+        rootZ += tmpR[2];
+      }
+      const invR = 1 / Math.max(1, rs.rootAnchorsB.length);
+      rootX *= invR;
+      rootY *= invR;
+      rootZ *= invR;
+
+      // Evaluate live buckle rear-entry target on `panelB` (matches over-layer clearance for G1-smooth buckle entry!)
+      this.evalBaryPos(rs.entryAnchorB, tmpE);
+      this.evalOutwardRadial(tmpE[0], tmpE[1], tmpE[2], tmpN);
+      const targetEX = tmpE[0] + tmpN[0] * 0.0030;
+      const targetEY = tmpE[1] + tmpN[1] * 0.0030;
+      const targetEZ = tmpE[2] + tmpN[2] * 0.0030;
+
+      // 1. Inertial prediction
+      rPrev.set(rPos);
+      rPos[0] = rootX;
+      rPos[1] = rootY;
+      rPos[2] = rootZ;
+      for (let i = 1; i < N; i += 1) {
+        const i3 = i * 3;
+        rPos[i3] += rVel[i3] * velCarry * h;
+        rPos[i3 + 1] += rVel[i3 + 1] * velCarry * h + effGy * h * h;
+        rPos[i3 + 2] += rVel[i3 + 2] * velCarry * h;
+      }
+
+      // 2. Coupled XPBD Eulerian Stretch + Bending + Mannequin SDF + STRICT Over-Layer Host Routing
+      const segMass = Math.max(0.0008, 0.28 * rs.widthM * segLen);
+      const invM = 1 / segMass;
+      // Woven twill axial compliance (EA = 1600 N) -> realistic crisp strap without explosion
+      const alphaTilde = segLen / (1600 * h * h);
+      const iters = this.mode === 'pro' ? 14 : 10;
+      const halfProbeW = rs.widthM * 0.44;
+      const aabbPad = halfProbeW + 0.018;
+
+      for (let iter = 0; iter < iters; iter += 1) {
+        // Pin Station 0 to root seam on `panelB`
+        rPos[0] = rootX;
+        rPos[1] = rootY;
+        rPos[2] = rootZ;
+
+        // Pin Station N-1 to buckle rear entry on `panelB` when engaged
+        if (engaged) {
+          const last = (N - 1) * 3;
+          rPos[last] = targetEX;
+          rPos[last + 1] = targetEY;
+          rPos[last + 2] = targetEZ;
+        }
+
+        // Alternating forward/backward XPBD Eulerian distance constraints
+        const forward = (iter & 1) === 0;
+        const iStart = forward ? 0 : N - 2;
+        const iEnd = forward ? N - 1 : -1;
+        const iStep = forward ? 1 : -1;
+        for (let i = iStart; i !== iEnd; i += iStep) {
+          const a3 = i * 3;
+          const b3 = (i + 1) * 3;
+          const wA = i === 0 ? 0 : invM;
+          const wB = engaged && i + 1 === N - 1 ? 0 : invM;
+          const wSum = wA + wB;
+          if (wSum <= 0) continue;
+          const dx = rPos[b3] - rPos[a3];
+          const dy = rPos[b3 + 1] - rPos[a3 + 1];
+          const dz = rPos[b3 + 2] - rPos[a3 + 2];
+          const dist = Math.hypot(dx, dy, dz);
+          if (dist < 1e-8) continue;
+          const C = dist - segLen;
+          const dLambda = -C / (wSum + alphaTilde);
+          const scale = dLambda / dist;
+          if (wA > 0) {
+            rPos[a3] -= dx * scale * wA;
+            rPos[a3 + 1] -= dy * scale * wA;
+            rPos[a3 + 2] -= dz * scale * wA;
+          }
+          if (wB > 0) {
+            rPos[b3] += dx * scale * wB;
+            rPos[b3 + 1] += dy * scale * wB;
+            rPos[b3 + 2] += dz * scale * wB;
+          }
+        }
+
+        // Gentle woven-twill bending smoothness across internal stations
+        for (let i = 1; i < N - 1; i += 1) {
+          const p3 = (i - 1) * 3;
+          const c3 = i * 3;
+          const n3 = (i + 1) * 3;
+          const mx = 0.5 * (rPos[p3] + rPos[n3]);
+          const my = 0.5 * (rPos[p3 + 1] + rPos[n3 + 1]);
+          const mz = 0.5 * (rPos[p3 + 2] + rPos[n3 + 2]);
+          rPos[c3] += (mx - rPos[c3]) * 0.08;
+          rPos[c3 + 1] += (my - rPos[c3 + 1]) * 0.08;
+          rPos[c3 + 2] += (mz - rPos[c3 + 2]) * 0.08;
+        }
+
+        // Analytical mannequin / ground SDF clearance (probed at center + ±halfProbeW so 46mm edges never clip body!)
+        const bodyMargin = rs.halfThicknessM + 0.0024;
+        for (let i = 1; i < N; i += 1) {
+          const i3 = i * 3;
+          const p3 = Math.max(0, i - 1) * 3;
+          const n3 = Math.min(N - 1, i + 1) * 3;
+          let tx3 = rPos[n3] - rPos[p3];
+          let ty3 = rPos[n3 + 1] - rPos[p3 + 1];
+          let tz3 = rPos[n3 + 2] - rPos[p3 + 2];
+          const tl = Math.hypot(tx3, ty3, tz3) || 1;
+          tx3 /= tl;
+          ty3 /= tl;
+          tz3 /= tl;
+          this.evalOutwardRadial(rPos[i3], rPos[i3 + 1], rPos[i3 + 2], tmpN);
+          let zx = ty3 * tmpN[2] - tz3 * tmpN[1];
+          let zy = tz3 * tmpN[0] - tx3 * tmpN[2];
+          let zz = tx3 * tmpN[1] - ty3 * tmpN[0];
+          const zl = Math.hypot(zx, zy, zz);
+          if (zl > 1e-6) {
+            zx /= zl;
+            zy /= zl;
+            zz /= zl;
+          } else {
+            zx = 0;
+            zy = 0;
+            zz = 1;
+          }
+          for (let ci = 0; ci < this.colliders.length; ci += 1) {
+            let maxPush = 0;
+            let pnx = 0, pny = 0, pnz = 0;
+            for (let pSign = -1; pSign <= 1; pSign += 1) {
+              const qx = rPos[i3] + zx * (pSign * halfProbeW);
+              const qy = rPos[i3 + 1] + zy * (pSign * halfProbeW);
+              const qz = rPos[i3 + 2] + zz * (pSign * halfProbeW);
+              if (this.colliders[ci].query(qx, qy, qz, colOut)) {
+                if (colOut.distanceM < bodyMargin) {
+                  const push = bodyMargin - colOut.distanceM;
+                  if (push > maxPush) {
+                    maxPush = push;
+                    pnx = colOut.nx;
+                    pny = colOut.ny;
+                    pnz = colOut.nz;
+                  }
+                }
+              }
+            }
+            if (maxPush > 0) {
+              rPos[i3] += pnx * maxPush;
+              rPos[i3 + 1] += pny * maxPush;
+              rPos[i3 + 2] += pnz * maxPush;
+              // Real Coulomb friction against mannequin / fur (stops asymmetric badge twist around torso!)
+              const dx = rPos[i3] - rPrev[i3];
+              const dy = rPos[i3 + 1] - rPrev[i3 + 1];
+              const dz = rPos[i3 + 2] - rPrev[i3 + 2];
+              const dn = dx * pnx + dy * pny + dz * pnz;
+              const fric = 0.65;
+              rPos[i3] -= (dx - dn * pnx) * fric;
+              rPos[i3 + 1] -= (dy - dn * pny) * fric;
+              rPos[i3 + 2] -= (dz - dn * pnz) * fric;
+            }
+          }
+          if ((this.enableGroundPlane || this.bodyIsCanine) && rPos[i3 + 1] < this.groundY + bodyMargin) {
+            rPos[i3 + 1] = this.groundY + bodyMargin;
+          }
+        }
+
+        // STRICT OVER-LAYER ROUTING OUTSIDE HOST `panelB` (INCLUDING BOUND LOWER HEM EDGE!)
+        // Probe center + ±0.44*width across the 46mm strap so ZERO hem edge can ever slice through the strap!
+        if (rs.hostTriEnd > rs.hostTriStart) {
+          for (let i = 1; i < N; i += 1) {
+            const i3 = i * 3;
+            const px = rPos[i3], py = rPos[i3 + 1], pz = rPos[i3 + 2];
+            const prev3 = Math.max(0, i - 1) * 3;
+            const next3 = Math.min(N - 1, i + 1) * 3;
+            let tx3 = rPos[next3] - rPos[prev3];
+            let ty3 = rPos[next3 + 1] - rPos[prev3 + 1];
+            let tz3 = rPos[next3 + 2] - rPos[prev3 + 2];
+            const tl = Math.hypot(tx3, ty3, tz3) || 1;
+            tx3 /= tl;
+            ty3 /= tl;
+            tz3 /= tl;
+
+            this.evalOutwardRadial(px, py, pz, tmpN);
+            let zx = ty3 * tmpN[2] - tz3 * tmpN[1];
+            let zy = tz3 * tmpN[0] - tx3 * tmpN[2];
+            let zz = tx3 * tmpN[1] - ty3 * tmpN[0];
+            const zl = Math.hypot(zx, zy, zz);
+            if (zl > 1e-6) {
+              zx /= zl;
+              zy /= zl;
+              zz /= zl;
+            } else {
+              zx = 0;
+              zy = 0;
+              zz = 1;
+            }
+
+            // Ramp required clearance smoothly from root seam (i=0) to full 3.1mm (coat + 0.95mm bias binding + strap!)
+            const overClear = 0.0005 + 0.0026 * Math.min(1, i / 4);
+            let maxDeficit = 0;
+            let pushNx = tmpN[0], pushNy = tmpN[1], pushNz = tmpN[2];
+
+            for (let t = rs.hostTriStart; t < rs.hostTriEnd; t += 1) {
+              const tv0 = this.triV0[t];
+              const tv1 = this.triV1[t];
+              const tv2 = this.triV2[t];
+              if (
+                this.routedStrapVertexMask[tv0] === 1 ||
+                this.routedStrapVertexMask[tv1] === 1 ||
+                this.routedStrapVertexMask[tv2] === 1
+              ) {
+                continue;
+              }
+              const a3 = tv0 * 3;
+              const b3 = tv1 * 3;
+              const c3 = tv2 * 3;
+              const ax = clothPos[a3], ay = clothPos[a3 + 1], az = clothPos[a3 + 2];
+              const bx = clothPos[b3], by = clothPos[b3 + 1], bz = clothPos[b3 + 2];
+              const cx = clothPos[c3], cy = clothPos[c3 + 1], cz = clothPos[c3 + 2];
+              if (
+                px < Math.min(ax, bx, cx) - aabbPad ||
+                px > Math.max(ax, bx, cx) + aabbPad ||
+                py < Math.min(ay, by, cy) - aabbPad ||
+                py > Math.max(ay, by, cy) + aabbPad ||
+                pz < Math.min(az, bz, cz) - aabbPad ||
+                pz > Math.max(az, bz, cz) + aabbPad
+              ) {
+                continue;
+              }
+              for (let pSign = -1; pSign <= 1; pSign += 1) {
+                const qpx = px + zx * (pSign * halfProbeW);
+                const qpy = py + zy * (pSign * halfProbeW);
+                const qpz = pz + zz * (pSign * halfProbeW);
+                closestPointOnTriangle3D(qpx, qpy, qpz, ax, ay, az, bx, by, bz, cx, cy, cz, cp);
+                if (cp.distSq > 0.018 * 0.018) continue;
+                this.evalOutwardRadial(cp.qx, cp.qy, cp.qz, outQ);
+                const dx = qpx - cp.qx;
+                const dy = qpy - cp.qy;
+                const dz = qpz - cp.qz;
+                const sep = dx * outQ[0] + dy * outQ[1] + dz * outQ[2];
+                const tangSq = Math.max(0, cp.distSq - sep * sep);
+                // Active over BOTH interior triangles AND the bound lower hem boundary edge (`tangDist < 10mm`)!
+                if (tangSq < 0.010 * 0.010 && sep < overClear) {
+                  const deficit = overClear - sep;
+                  if (deficit > maxDeficit) {
+                    maxDeficit = deficit;
+                    pushNx = outQ[0];
+                    pushNy = outQ[1];
+                    pushNz = outQ[2];
+                  }
+                }
+              }
+            }
+
+            if (maxDeficit > 0) {
+              rPos[i3] += pushNx * maxDeficit;
+              rPos[i3 + 1] += pushNy * maxDeficit;
+              rPos[i3 + 2] += pushNz * maxDeficit;
+            }
+          }
+        }
+      }
+
+      // 2b. Measure true tensile strain along Zone 1 & update smoothed variational reaction forces for VBD Step 1
+      let totalArcLen = 0;
+      for (let i = 0; i < N - 1; i += 1) {
+        const a3 = i * 3, b3 = (i + 1) * 3;
+        totalArcLen += Math.hypot(rPos[b3] - rPos[a3], rPos[b3 + 1] - rPos[a3 + 1], rPos[b3 + 2] - rPos[a3 + 2]);
+      }
+      const stretchM = Math.max(0, totalArcLen - rs.curWorkingLengthM);
+      const strain = stretchM / Math.max(0.05, rs.curWorkingLengthM);
+      // Realistic woven-twill progressive elasticity: ~1N slack -> ~7-9N snug -> ~20-26N tight!
+      const rawTensionN = engaged
+        ? Math.max(0.35, Math.min(cl.holdingForceN, 0.4 + 62 * strain + 95 * strain * strain))
+        : 0;
+
+      const forceAlpha = this.mode === 'pro' ? 0.16 : 0.28;
+      // Compute conservative unilateral cinch tension between `rootAnchorsB` and `buckleAnchorsB`
+      // (zero net force, zero net torque, strictly dissipative with velocity damping!)
+      const cdx = targetEX - rootX;
+      const cdy = targetEY - rootY;
+      const cdz = targetEZ - rootZ;
+      const chordDist = Math.hypot(cdx, cdy, cdz) || 1;
+      const targetChordM =
+        rs.initChordM *
+        Math.max(0.76, Math.min(1.15, (rs.baseWorkingLengthM + cl.activeOffsetMm * 0.001) / Math.max(0.05, rs.baseWorkingLengthM)));
+      const chordExcess = Math.max(0, chordDist - targetChordM);
+      if (engaged && chordExcess > 1e-4) {
+        const kCinch = 120; // N/m conservative unilateral cinch across belly
+        const pullF = Math.min(6.0, kCinch * chordExcess);
+        const ux = cdx / chordDist, uy = cdy / chordDist, uz = cdz / chordDist;
+        rs.rootForce[0] += (ux * pullF - rs.rootForce[0]) * forceAlpha;
+        rs.rootForce[1] += (uy * pullF - rs.rootForce[1]) * forceAlpha;
+        rs.rootForce[2] += (uz * pullF - rs.rootForce[2]) * forceAlpha;
+        rs.buckleForce[0] += (-ux * pullF - rs.buckleForce[0]) * forceAlpha;
+        rs.buckleForce[1] += (-uy * pullF - rs.buckleForce[1]) * forceAlpha;
+        rs.buckleForce[2] += (-uz * pullF - rs.buckleForce[2]) * forceAlpha;
+      } else {
+        rs.rootForce[0] *= 1 - forceAlpha;
+        rs.rootForce[1] *= 1 - forceAlpha;
+        rs.rootForce[2] *= 1 - forceAlpha;
+        rs.buckleForce[0] *= 1 - forceAlpha;
+        rs.buckleForce[1] *= 1 - forceAlpha;
+        rs.buckleForce[2] *= 1 - forceAlpha;
+      }
+
+      // 3. Implicit Euler velocity update + smooth outward normal recomputation
+      const maxSpd = 1.8;
+      const maxSpdSq = maxSpd * maxSpd;
+      for (let i = 0; i < N; i += 1) {
+        const i3 = i * 3;
+        let vx = (rPos[i3] - rPrev[i3]) * invH;
+        let vy = (rPos[i3 + 1] - rPrev[i3 + 1]) * invH;
+        let vz = (rPos[i3 + 2] - rPrev[i3 + 2]) * invH;
+        const v2 = vx * vx + vy * vy + vz * vz;
+        if (v2 > maxSpdSq) {
+          const s = maxSpd / Math.sqrt(v2);
+          vx *= s;
+          vy *= s;
+          vz *= s;
+        }
+        rVel[i3] = vx;
+        rVel[i3 + 1] = vy;
+        rVel[i3 + 2] = vz;
+
+        // Smooth radial outward normal orthogonalized to strap tangent (never twists or flips!)
+        const p3 = Math.max(0, i - 1) * 3;
+        const n3 = Math.min(N - 1, i + 1) * 3;
+        let tx3 = rPos[n3] - rPos[p3];
+        let ty3 = rPos[n3 + 1] - rPos[p3 + 1];
+        let tz3 = rPos[n3 + 2] - rPos[p3 + 2];
+        const tl = Math.hypot(tx3, ty3, tz3) || 1;
+        tx3 /= tl;
+        ty3 /= tl;
+        tz3 /= tl;
+        this.evalOutwardRadial(rPos[i3], rPos[i3 + 1], rPos[i3 + 2], tmpN);
+        const dotT = tmpN[0] * tx3 + tmpN[1] * ty3 + tmpN[2] * tz3;
+        let nx = tmpN[0] - dotT * tx3;
+        let ny = tmpN[1] - dotT * ty3;
+        let nz = tmpN[2] - dotT * tz3;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        rs.normals[i3] = nx / nl;
+        rs.normals[i3 + 1] = ny / nl;
+        rs.normals[i3 + 2] = nz / nl;
+      }
+
+      // 4. Report real physical strap tension (N) & entry gap (mm) onto primary closure
+      const last = (N - 1) * 3;
+      const gapMm = Math.hypot(targetEX - rPos[last], targetEY - rPos[last + 1], targetEZ - rPos[last + 2]) * 1000;
+      rs.smoothTensionN = rs.smoothTensionN * 0.8 + rawTensionN * 0.2;
+      cl.lastTensionN = engaged ? Number(rs.smoothTensionN.toFixed(2)) : 0;
+      cl.lastGapMm = Number(gapMm.toFixed(2));
+      for (const idx of rs.allClosureIndices) {
+        if (idx === rs.primaryClosureIdx) continue;
+        this.closures[idx].lastTensionN = 0;
+        this.closures[idx].lastGapMm = cl.lastGapMm;
+      }
+    }
+  }
+
+  /**
+   * Projects managed dedicated-strap panel vertices smoothly onto the live EOL Ribbon so
+   * `PanelMesh3D`, collision audits, seam gap audits, and 2D-3D picking remain 100% consistent!
+   */
+  private syncRoutedStrapPanelVertices(): void {
+    const clothPos = this.pos;
+    for (const rs of this.routedStraps) {
+      const N = rs.stationCount;
+      const rPos = rs.pos;
+      const rNorm = rs.normals;
+      const lenM = Math.max(1e-4, rs.curWorkingLengthM);
+      for (const m of rs.panelAVertMapping) {
+        const u = Math.max(0, Math.min(1, m.sM / lenM));
+        const fIdx = u * (N - 1);
+        const i0 = Math.min(N - 2, Math.floor(fIdx));
+        const i1 = i0 + 1;
+        const frac = fIdx - i0;
+        const a3 = i0 * 3, b3 = i1 * 3;
+        const cx = rPos[a3] + (rPos[b3] - rPos[a3]) * frac;
+        const cy = rPos[a3 + 1] + (rPos[b3 + 1] - rPos[a3 + 1]) * frac;
+        const cz = rPos[a3 + 2] + (rPos[b3 + 2] - rPos[a3 + 2]) * frac;
+        let nx = rNorm[a3] + (rNorm[b3] - rNorm[a3]) * frac;
+        let ny = rNorm[a3 + 1] + (rNorm[b3 + 1] - rNorm[a3 + 1]) * frac;
+        let nz = rNorm[a3 + 2] + (rNorm[b3 + 2] - rNorm[a3 + 2]) * frac;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        nx /= nl;
+        ny /= nl;
+        nz /= nl;
+
+        let tx = rPos[b3] - rPos[a3];
+        let ty = rPos[b3 + 1] - rPos[a3 + 1];
+        let tz = rPos[b3 + 2] - rPos[a3 + 2];
+        const tl = Math.hypot(tx, ty, tz) || 1;
+        tx /= tl;
+        ty /= tl;
+        tz /= tl;
+
+        // Lateral axis zDir = tan x norm
+        let zx = ty * nz - tz * ny;
+        let zy = tz * nx - tx * nz;
+        let zz = tx * ny - ty * nx;
+        const zl = Math.hypot(zx, zy, zz) || 1;
+        zx /= zl;
+        zy /= zl;
+        zz /= zl;
+
+        const d3 = m.dof * 3;
+        const latSigned = m.latM * rs.latSign;
+        clothPos[d3] = cx + zx * latSigned;
+        clothPos[d3 + 1] = cy + zy * latSigned;
+        clothPos[d3 + 2] = cz + zz * latSigned;
+      }
+    }
   }
 }

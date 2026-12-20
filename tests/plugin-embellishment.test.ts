@@ -14,6 +14,7 @@ import {
   serializeGeometryToBinaryStl,
   type BuiltinOrnamentId,
 } from '@lunarstitch/plugin-embellishment';
+import { buildFastMannequinCollider, closestPointOnTriangle3D } from '@lunarstitch/plugin-physics';
 import { StudioHistory, type StudioSnapshot } from '../apps/studio/src/edit-history.ts';
 import { parseProjectBundle, serializeProjectBundle } from '../apps/studio/src/project-bundle.ts';
 import { allowsStudioCommand, buildStudioTools } from '../apps/studio/server/lunar-studio-plugin/index.mjs';
@@ -366,6 +367,60 @@ test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu for
   );
   assert.equal(solved.snapshot.collisionAudit?.totalPenetratingVertices, 0);
 
+  // Verify Closure-Routed EOL Sliding Ribbon strictly routes Zone 1 OUTSIDE `coat_body`'s bound lower hem!
+  const manCol = buildFastMannequinCollider(man);
+  const qOut = { distanceM: 0, nx: 0, ny: 1, nz: 0 };
+  const measureMinHostClearanceMm = (snap: typeof solved.snapshot): number => {
+    const rs = snap.routedStraps?.find((r) => r.closureName === 'belly_clasp');
+    const coat = snap.panelMeshes.find((m) => m.panelName === 'coat_body');
+    assert.ok(rs && coat, 'expected routedStrap for belly_clasp and coat_body panel mesh');
+    assert.equal(rs.replacesPanelA, true);
+    assert.equal(rs.stationCount, 29);
+    const cp = { qx: 0, qy: 0, qz: 0, distSq: 0, w0: 0, w1: 0, w2: 0 };
+    let minSepMm = Number.POSITIVE_INFINITY;
+    for (let i = 4; i < rs.stationCount; i += 1) {
+      const px = rs.centerPositions[i * 3];
+      const py = rs.centerPositions[i * 3 + 1];
+      const pz = rs.centerPositions[i * 3 + 2];
+      for (let t = 0; t < coat.indices.length; t += 3) {
+        const a = coat.indices[t] * 3;
+        const b = coat.indices[t + 1] * 3;
+        const c = coat.indices[t + 2] * 3;
+        closestPointOnTriangle3D(
+          px,
+          py,
+          pz,
+          coat.positions[a],
+          coat.positions[a + 1],
+          coat.positions[a + 2],
+          coat.positions[b],
+          coat.positions[b + 1],
+          coat.positions[b + 2],
+          coat.positions[c],
+          coat.positions[c + 1],
+          coat.positions[c + 2],
+          cp,
+        );
+        if (cp.distSq > 0.014 * 0.014) continue;
+        manCol.query(cp.qx, cp.qy, cp.qz, qOut);
+        const sep = (px - cp.qx) * qOut.nx + (py - cp.qy) * qOut.ny + (pz - cp.qz) * qOut.nz;
+        const tangSq = Math.max(0, cp.distSq - sep * sep);
+        if (tangSq < 0.008 * 0.008 && sep * 1000 < minSepMm) {
+          minSepMm = sep * 1000;
+        }
+      }
+    }
+    return minSepMm;
+  };
+  const proOverClearMm = measureMinHostClearanceMm(solved.snapshot);
+  assert.ok(
+    proOverClearMm >= 2.0,
+    `expected Belly Strap routed strictly OUTSIDE coat_body hem (>=2.0mm) in Pro mode, got ${proOverClearMm.toFixed(2)}mm`,
+  );
+  const chestRouted = solved.snapshot.routedStraps?.find((r) => r.closureName === 'chest_clasp');
+  assert.ok(chestRouted && chestRouted.replacedLobe2D, 'expected integral chest lobe EOL ribbon for chest_clasp');
+  assert.equal(chestRouted.stationCount, 29);
+
   // Verify authentic 2-piece contrast double-fold bias binding (`edge_finish = bias_bound`) in IR & 2D SVG
   assert.equal(Object.keys(ir.panels).length, 2);
   assert.equal(ir.panels.coat_body?.edgeFinish?.kind, 'bias_bound');
@@ -389,6 +444,12 @@ test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu for
   assert.equal((tightBelly?.effectiveLengthMm ?? 0) + (tightBelly?.tailLengthMm ?? 0), tightBelly?.cutLengthMm);
   const afterTight = rt.physics!.stepMany(70)!;
   const tightTension = afterTight.closureStates?.find((c) => c.name === 'belly_clasp')?.tensionN ?? 0;
+  const tightOverClearMm = measureMinHostClearanceMm(afterTight);
+  assert.ok(
+    tightOverClearMm >= 2.2,
+    `expected Tight (205mm) Belly Strap strictly OUTSIDE coat_body hem (>=2.2mm), got ${tightOverClearMm.toFixed(2)}mm`,
+  );
+  assert.equal(afterTight.collisionAudit?.totalPenetratingVertices, 0);
 
   const looseSnap = rt.physics!.setClosureAdjustment('belly_clasp', +30)!;
   const looseBelly = looseSnap.closureStates?.find((c) => c.name === 'belly_clasp');
@@ -400,6 +461,20 @@ test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu for
     tightTension > looseTension,
     `Tight (-30mm, 205mm) belt tension (${tightTension.toFixed(2)}N) should exceed Loose (+30mm, 265mm) (${looseTension.toFixed(2)}N)`,
   );
+
+  // Verify Release unbuckles the full cut-length EOL ribbon cleanly above the floor with zero collisions
+  rt.physics!.setClosureEngaged('belly_clasp', false);
+  const afterRelease = rt.physics!.stepMany(60)!;
+  const relStrap = afterRelease.routedStraps?.find((r) => r.closureName === 'belly_clasp');
+  assert.equal(relStrap?.engaged, false);
+  assert.ok(
+    Math.abs((relStrap?.workingLengthM ?? 0) * 1000 - 285) <= 2.0,
+    `expected released ribbon to unfold full 285mm cut length, got ${((relStrap?.workingLengthM ?? 0) * 1000).toFixed(1)}mm`,
+  );
+  const relTipY = relStrap!.centerPositions[(relStrap!.stationCount - 1) * 3 + 1];
+  assert.ok(relTipY >= 0, `expected released strap tip above floor (y>=0), got ${(relTipY * 1000).toFixed(1)}mm`);
+  assert.equal(afterRelease.collisionAudit?.totalPenetratingVertices, 0);
+  rt.physics!.setClosureEngaged('belly_clasp', true);
 
   // Verify independent single-buckle release/fasten (`setClosureEngaged`) leaves sibling buckle engaged
   const relChest = rt.physics!.setClosureEngaged('chest_clasp', false)!;

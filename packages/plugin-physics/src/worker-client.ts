@@ -106,6 +106,7 @@ export class AvbdWorkerClient {
       telemetry: tel ?? s.getTelemetry(),
       supportFormPoses: s.getSupportFormPoses(),
       closureStates: s.getClosureStates(),
+      routedStraps: s.getRoutedStraps(),
       seamGapSummary: s.evaluateCurrentSeamGaps(),
       dartGapSummary: s.evaluateCurrentDartGaps(),
     };

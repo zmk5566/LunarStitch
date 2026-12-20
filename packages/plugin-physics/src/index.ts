@@ -21,6 +21,7 @@ import {
   type DynamicSupportBodyPose,
   type LumpedPointMass,
   type ProSolveReport,
+  type RoutedStrapSnapshot,
   type SolverMode,
   type SolverStepTelemetry,
 } from './avbd-solver.ts';
@@ -67,6 +68,8 @@ export interface PhysicsFrameSnapshot {
   supportFormPoses?: DynamicSupportBodyPose[];
   /** Live engaged/open state & tension of first-class bag closures. */
   closureStates?: ClosureLiveState[];
+  /** Live Closure-Routed EOL Sliding Ribbon centerlines & normals for tri_glide straps. */
+  routedStraps?: RoutedStrapSnapshot[];
   proReport?: ProSolveReport | null;
   externalBackend?: string | null;
 }
@@ -614,7 +617,20 @@ export class PhysicsService extends Service {
         ...(patch.stackThicknessMm !== undefined ? { stackThicknessMm: patch.stackThicknessMm } : {}),
       };
     });
-    const updated: PhysicsFrameSnapshot = { ...snap, closureStates: nextClosures };
+    const nextRoutedStraps = snap.routedStraps?.map((rs) => {
+      if (patch.kind === 'adjust' && rs.closureName === patch.closureName) {
+        const matchState = nextClosures.find((c) => c.name === rs.closureName);
+        if (matchState?.effectiveLengthMm !== undefined && rs.engaged) {
+          return { ...rs, workingLengthM: matchState.effectiveLengthMm * 0.001 };
+        }
+      }
+      return rs;
+    });
+    const updated: PhysicsFrameSnapshot = {
+      ...snap,
+      closureStates: nextClosures,
+      ...(nextRoutedStraps ? { routedStraps: nextRoutedStraps } : {}),
+    };
     this.lastSnapshot = updated;
     return updated;
   }
@@ -760,6 +776,7 @@ export class PhysicsService extends Service {
       collisionAudit,
       supportFormPoses: frame.supportFormPoses,
       closureStates: frame.closureStates,
+      routedStraps: frame.routedStraps,
       proReport: this.lastProReport,
       externalBackend: this.lastExternalResult?.backend ?? null,
     };
@@ -785,6 +802,7 @@ export class PhysicsService extends Service {
 
     const supportFormPoses = solver.getSupportFormPoses();
     const closureStates = solver.getClosureStates();
+    const routedStraps = solver.getRoutedStraps();
 
     let collisionAudit: SceneCollisionAudit | null = this.lastSnapshot?.collisionAudit ?? null;
     if (computeFullCollisionAudit || telemetry.tick % 10 === 0) {
@@ -822,6 +840,7 @@ export class PhysicsService extends Service {
       collisionAudit,
       supportFormPoses,
       closureStates,
+      routedStraps,
       proReport: this.lastProReport,
       externalBackend: this.lastExternalResult?.backend ?? null,
     };
@@ -845,6 +864,7 @@ export {
   type ClosureLiveState,
   type DynamicSupportBodyPose,
   type ProSolveReport,
+  type RoutedStrapSnapshot,
   type SolverMode,
   type SolverStepTelemetry,
 } from './avbd-solver.ts';

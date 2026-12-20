@@ -195,6 +195,34 @@ export interface BoundClosureVisual {
   /** Exact 2D unit direction along `panelB` matching `panelA`'s strap travel direction. */
   tailDirBX?: number;
   tailDirBY?: number;
+  /** 8 perimeter surface probes on `panelB` around the brass frame footprint for Curvature Sagitta Auto-Lift. */
+  buckleProbesB?: BoundSurfacePoint[];
+  /** Optional contrast double-fold bias binding metadata copied from `panelA` for unified EOL ribbon rails. */
+  bindingColorHexA?: number;
+  bindingWidthMmA?: number;
+}
+
+export interface RoutedStrapVisualData {
+  closureName: string;
+  panelA: string;
+  panelB: string;
+  engaged: boolean;
+  replacesPanelA: boolean;
+  replacedLobe2D?: {
+    rootXMm: number;
+    rootYMm: number;
+    axisX: number;
+    axisY: number;
+    halfWidthMm: number;
+    minSMm: number;
+  };
+  widthM: number;
+  halfThicknessM: number;
+  workingLengthM: number;
+  cutLengthM: number;
+  stationCount: number;
+  centerPositions: number[];
+  outwardNormals: number[];
 }
 
 export interface CompiledCraftVisuals {
@@ -1259,7 +1287,15 @@ export function compileCraftVisuals(
       let tailDirBY: number | undefined;
       let tailSpineB: BoundTriGlideSpineSample[] | undefined;
       let beltLoopAnchorB: BoundClosureTrackSample | undefined;
+      let buckleProbesB: BoundSurfacePoint[] | undefined;
+      let bindingColorHexA: number | undefined;
+      let bindingWidthMmA: number | undefined;
       if (cl.kind === 'tri_glide') {
+        if (panelA.edgeFinish?.kind === 'bias_bound') {
+          const bindColor = panelA.edgeFinish.color ?? '#C9AE84';
+          bindingColorHexA = Number.parseInt(bindColor.replace('#', ''), 16) || 0xc9ae84;
+          bindingWidthMmA = panelA.edgeFinish.widthMm ?? 9;
+        }
         const wTanA = evalStageAPt(pmA, tanA);
         const dirA3D = wTanA.sub(wA);
         if (dirA3D.lengthSq() > 1e-10) dirA3D.normalize();
@@ -1378,6 +1414,23 @@ export function compileCraftVisuals(
         // Part A: Four-edge Box-X Anchor Tab stitching (`四边缝 + 交叉加固缝`) framing the brass buckle on `panelB`!
         const halfLMm = Math.max(10, (cl.hardwareLengthMm ?? 26) * 0.5);
         const halfWMm = Math.max(14, (cl.hardwareWidthMm ?? cl.diameterMm ?? 46) * 0.5);
+        // Bind 8 perimeter surface probes covering the rigid brass `日` frame corners & mid-bars for Curvature Sagitta Auto-Lift!
+        const probes: BoundSurfacePoint[] = [];
+        const probeOffsets: Array<[number, number]> = [
+          [-halfLMm, -halfWMm],
+          [halfLMm, -halfWMm],
+          [halfLMm, halfWMm],
+          [-halfLMm, halfWMm],
+          [-halfLMm, 0],
+          [halfLMm, 0],
+          [0, -halfWMm],
+          [0, halfWMm],
+        ];
+        for (const [ps, pl] of probeOffsets) {
+          const pr = bindPoint2DToMesh(pmB, cl.localXB + bx * ps + btx * pl, cl.localYB + by * ps + bty * pl);
+          if (pr) probes.push(pr);
+        }
+        if (probes.length > 0) buckleProbesB = probes;
         const padHalfL = halfLMm * 1.12;
         const padHalfW = halfWMm * 0.88;
         const padLiftM = 0.00126; // sits cleanly right atop the 1.13mm sewn Anchor Tab pad!
@@ -1442,6 +1495,8 @@ export function compileCraftVisuals(
         ...(tailSpineB ? { tailSpineB } : {}),
         ...(beltLoopAnchorB ? { beltLoopAnchorB } : {}),
         ...(tailDirBX !== undefined ? { tailDirBX, tailDirBY } : {}),
+        ...(buckleProbesB ? { buckleProbesB } : {}),
+        ...(bindingColorHexA !== undefined ? { bindingColorHexA, bindingWidthMmA } : {}),
         textureScaleMmA,
       });
 
@@ -2434,6 +2489,7 @@ export function updateBiasBindingGeometry(
   normals: Float32Array,
   closures?: BoundClosureVisual[],
   liveStateByName?: Map<string, LiveClosureVisualState>,
+  routedStraps?: RoutedStrapVisualData[],
 ): void {
   const posAttr = geo.getAttribute('position') as THREE.BufferAttribute | undefined;
   const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
@@ -2551,7 +2607,7 @@ export function updateBiasBindingGeometry(
       const aBase = vOffset + s * 5;
       const bBase = vOffset + (s + 1) * 5;
       const hidden =
-        activeTriGlides.length > 0 &&
+        (activeTriGlides.length > 0 || (routedStraps && routedStraps.length > 0)) &&
         isPoint2DInMaskedTriGlideTail(
           spec.panelName,
           (chain[s].outerXMm + chain[s + 1].outerXMm) * 0.5,
@@ -2559,6 +2615,7 @@ export function updateBiasBindingGeometry(
           activeTriGlides,
           liveStateByName,
           true,
+          routedStraps,
         );
       // Self-orienting 3D triangle winding per segment: compare `(p1 - p0) x (p0_next - p0)` against
       // the front face outward normal `outN[a0]` so `gl_FrontFacing` ALWAYS matches `outN` on every
@@ -3106,6 +3163,384 @@ export function createStrapTipClampGeometry(): THREE.BufferGeometry {
 }
 
 const TRIGLIDE_WEBBING_SEGS = 52;
+const UNIFIED_STRAP_SEGS = 84;
+
+/**
+ * L4 Continuous Closure-Routed EOL Sliding Ribbon Geometry (`Zone 1 + Zone 2 + Zone 3` in ONE unbroken mesh):
+ * Replaces coarse triangle-masked strap cloth with a single 84-segment thick woven strap from the sewn root seam
+ * around the body (strictly outside host hems) -> S-woven through the cast-brass `日` frame -> through the sewn
+ * Belt-Keeper Loop -> straight into the antique-brass strap tip clamp!
+ */
+export function createUnifiedRoutedStrapGeometry(): THREE.BufferGeometry {
+  const nStations = UNIFIED_STRAP_SEGS + 1;
+  const positions = new Float32Array(nStations * 4 * 3);
+  const uvs = new Float32Array(nStations * 4 * 2);
+  const indices: number[] = [];
+  for (let i = 0; i < UNIFIED_STRAP_SEGS; i += 1) {
+    const a = i * 4;
+    const b = (i + 1) * 4;
+    indices.push(a + 0, b + 1, b + 0, a + 0, a + 1, b + 1);
+    indices.push(a + 3, b + 3, b + 2, a + 3, b + 2, a + 2);
+    indices.push(a + 3, a + 0, b + 0, a + 3, b + 0, b + 3);
+    indices.push(a + 1, b + 2, b + 1, a + 1, a + 2, b + 2);
+  }
+  const last = UNIFIED_STRAP_SEGS * 4;
+  indices.push(last + 0, last + 1, last + 2, last + 0, last + 2, last + 3);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
+/**
+ * Twin continuous 5-point C-wrap double-fold contrast bias binding rails hugging BOTH `-Z` and `+Z` edges
+ * of a Closure-Routed EOL Sliding Ribbon from root seam all the way to the antique-brass strap tip clamp!
+ */
+export function createUnifiedRibbonBindingGeometry(): THREE.BufferGeometry {
+  const nStations = UNIFIED_STRAP_SEGS + 1;
+  const vertsPerRail = nStations * 5;
+  const positions = new Float32Array(vertsPerRail * 2 * 3);
+  const indices: number[] = [];
+  for (let rail = 0; rail < 2; rail += 1) {
+    const railOff = rail * vertsPerRail;
+    for (let i = 0; i < UNIFIED_STRAP_SEGS; i += 1) {
+      const a = railOff + i * 5;
+      const b = railOff + (i + 1) * 5;
+      for (let k = 0; k < 4; k += 1) {
+        if (rail === 0) {
+          // -Z rail: (+X) x (dir_k) points strictly outward across top, lip, and bottom!
+          indices.push(a + k, b + k, a + k + 1, b + k, b + k + 1, a + k + 1);
+        } else {
+          // +Z rail: (dir_k) x (+X) points strictly outward across top, lip, and bottom!
+          indices.push(a + k, a + k + 1, b + k, b + k, a + k + 1, b + k + 1);
+        }
+      }
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+function sampleRoutedStrapCatmullRom(
+  rs: RoutedStrapVisualData,
+  u: number,
+  outPos: THREE.Vector3,
+  outNorm: THREE.Vector3,
+): void {
+  const N = rs.stationCount;
+  const pos = rs.centerPositions;
+  const nrm = rs.outwardNormals;
+  if (N <= 1) {
+    outPos.set(pos[0] ?? 0, pos[1] ?? 0, pos[2] ?? 0);
+    outNorm.set(nrm[0] ?? 0, nrm[1] ?? 1, nrm[2] ?? 0);
+    return;
+  }
+  const f = Math.max(0, Math.min(1, u)) * (N - 1);
+  const i1 = Math.min(N - 2, Math.floor(f));
+  const i0 = Math.max(0, i1 - 1);
+  const i2 = Math.min(N - 1, i1 + 1);
+  const i3 = Math.min(N - 1, i1 + 2);
+  const t = f - i1;
+  const t2 = t * t;
+  const t3 = t2 * t;
+  // Standard centripetal-like Catmull-Rom spline weights
+  const w0 = -0.5 * t3 + t2 - 0.5 * t;
+  const w1 = 1.5 * t3 - 2.5 * t2 + 1.0;
+  const w2 = -1.5 * t3 + 2.0 * t2 + 0.5 * t;
+  const w3 = 0.5 * t3 - 0.5 * t2;
+  const p0 = i0 * 3, p1 = i1 * 3, p2 = i2 * 3, p3 = i3 * 3;
+  outPos.set(
+    w0 * pos[p0] + w1 * pos[p1] + w2 * pos[p2] + w3 * pos[p3],
+    w0 * pos[p0 + 1] + w1 * pos[p1 + 1] + w2 * pos[p2 + 1] + w3 * pos[p3 + 1],
+    w0 * pos[p0 + 2] + w1 * pos[p1 + 2] + w2 * pos[p2 + 2] + w3 * pos[p3 + 2],
+  );
+  outNorm.set(
+    nrm[p1] + (nrm[p2] - nrm[p1]) * t,
+    nrm[p1 + 1] + (nrm[p2 + 1] - nrm[p1 + 1]) * t,
+    nrm[p1 + 2] + (nrm[p2 + 2] - nrm[p1 + 2]) * t,
+  );
+  if (outNorm.lengthSq() > 1e-10) outNorm.normalize();
+  else outNorm.set(0, 1, 0);
+}
+
+/**
+ * Updates the unified 84-segment Closure-Routed EOL Sliding Ribbon (and optional twin contrast double-fold
+ * bias binding rails) IN WORLD SPACE at 60fps:
+ *  - Engaged: Zone 1 (0..32) Catmull-Rom physical strap riding strictly outside host hems ->
+ *             Zone 2 (32..48) collision-free S-weave through lifted cast-brass `日` frame ->
+ *             Zone 3 (48..84) live surface-conformal tail gliding inside Belt-Keeper Loop to brass tip clamp!
+ *  - Released: All 84 segments follow the full dangling cut-length ribbon under gravity with brass tip clamp!
+ */
+function updateUnifiedRoutedStrapAndBinding(
+  strapGeo: THREE.BufferGeometry,
+  bindingGeo: THREE.BufferGeometry | undefined,
+  rs: RoutedStrapVisualData,
+  frameOrigin: THREE.Vector3,
+  frameX: THREE.Vector3,
+  frameY: THREE.Vector3,
+  frameZ: THREE.Vector3,
+  halfLenM: number,
+  strapHalfWidM: number,
+  frameThickM: number,
+  tailLenM: number,
+  sagLiftM: number,
+  spineB: BoundTriGlideSpineSample[] | undefined,
+  positionsB: number[] | Float32Array,
+  normsB: Float32Array,
+  signB: number,
+  texScaleM = 0.018,
+  bindingWidthMm = 9,
+): { endPos: THREE.Vector3; endTan: THREE.Vector3; endNorm: THREE.Vector3; endZ: THREE.Vector3 } {
+  const posAttr = strapGeo.getAttribute('position') as THREE.BufferAttribute;
+  const uvAttr = strapGeo.getAttribute('uv') as THREE.BufferAttribute;
+  const posArr = posAttr.array as Float32Array;
+  const uvArr = uvAttr.array as Float32Array;
+
+  const ribbonHalfT = 0.00060;
+  const nStations = UNIFIED_STRAP_SEGS + 1;
+  const centers: THREE.Vector3[] = new Array(nStations);
+  const normals: THREE.Vector3[] = new Array(nStations);
+  const inBuckleZone = new Uint8Array(nStations);
+
+  if (rs.engaged && spineB && spineB.length >= 2) {
+    const sZone1 = 32; // stations 0..32: root seam -> outside host hem -> rear brass slot entry
+    const sWrap = 16;  // stations 32..48: UNDER rear bar -> OVER center crossbar -> UNDER front bar
+    const sTailStart = sZone1 + sWrap; // station 48
+    const sTail = UNIFIED_STRAP_SEGS - sTailStart; // stations 48..84: surface-conformal tail
+
+    const yEntry = 0.00064;
+    const yCrown = frameThickM * 0.78 + ribbonHalfT + 0.00010;
+    const yExit = 0.00072;
+    const xEntry = -halfLenM * 1.16;
+    const xExit = halfLenM * 1.12;
+    const slotEntryPt = frameOrigin
+      .clone()
+      .addScaledVector(frameX, xEntry)
+      .addScaledVector(frameY, yEntry);
+
+    // Zone 1: Smooth Catmull-Rom physical strap with G1 blend into the exact lifted rear brass slot!
+    const blendStart = sZone1 - 5;
+    for (let i = 0; i <= sZone1; i += 1) {
+      const u = i / sZone1;
+      const p = new THREE.Vector3();
+      const n = new THREE.Vector3();
+      sampleRoutedStrapCatmullRom(rs, u, p, n);
+      if (i >= blendStart) {
+        const alpha = (i - blendStart) / (sZone1 - blendStart);
+        const sm = alpha * alpha * (3 - 2 * alpha);
+        // Project smoothly onto the incoming entry tangent approaching `slotEntryPt`
+        const leadDist = (1 - alpha) * 0.018;
+        const entryApproach = slotEntryPt.clone().addScaledVector(frameX, -leadDist);
+        p.lerp(entryApproach, sm);
+        n.lerp(frameY, sm).normalize();
+      }
+      centers[i] = p;
+      normals[i] = n;
+    }
+
+    // Zone 2: Collision-free S-weave inside the curvature-lifted cast-brass `日` frame
+    for (let i = 1; i <= sWrap; i += 1) {
+      const u = i / sWrap;
+      const x = xEntry + (xExit - xEntry) * u;
+      const sArch = Math.max(0, Math.min(1, (u - 0.18) / 0.64));
+      const arch = sArch > 0 && sArch < 1 ? Math.pow(Math.sin(sArch * Math.PI), 0.58) : 0;
+      const baseY = yEntry + (yExit - yEntry) * u;
+      const y = baseY + (yCrown - baseY) * arch;
+      centers[sZone1 + i] = frameOrigin
+        .clone()
+        .addScaledVector(frameX, x)
+        .addScaledVector(frameY, y);
+      normals[sZone1 + i] = frameY.clone();
+      inBuckleZone[sZone1 + i] = 1;
+    }
+    inBuckleZone[sZone1] = 1;
+
+    // Zone 3: Real-time surface-conformal tail gliding through Belt-Keeper Loop to brass tip clamp!
+    const effTailM = Math.max(0.012, tailLenM);
+    const startSMm = xExit * 1000;
+    const baseTailHoverM = 0.00205;
+    const surfP = new THREE.Vector3();
+    const surfN = new THREE.Vector3();
+    for (let k = 1; k <= sTail; k += 1) {
+      const f = k / sTail;
+      const sDistM = f * effTailM;
+      const sMm = startSMm + sDistM * 1000;
+      sampleTriGlideSpineB(spineB, sMm, positionsB, normsB, signB, surfP, surfN);
+      // Smoothly taper any local buckle sagitta lift back to exact 2.05mm before the Belt-Keeper Loop (+44mm)
+      const liftDecay = Math.max(0, 1 - sDistM / 0.026);
+      const hoverM = baseTailHoverM + sagLiftM * liftDecay * 0.85;
+      const conformalPt = surfP.clone().addScaledVector(surfN, hoverM);
+      if (k <= 4) {
+        const alpha = k / 4;
+        const linearExit = frameOrigin
+          .clone()
+          .addScaledVector(frameX, xExit + sDistM)
+          .addScaledVector(frameY, yExit);
+        conformalPt.lerpVectors(linearExit, conformalPt, alpha);
+        surfN.lerpVectors(frameY, surfN, alpha).normalize();
+      }
+      centers[sTailStart + k] = conformalPt;
+      normals[sTailStart + k] = surfN.clone();
+    }
+  } else {
+    // Released / unbuckled: entire 84-segment cut-length strap hangs naturally under gravity!
+    for (let i = 0; i < nStations; i += 1) {
+      const u = i / UNIFIED_STRAP_SEGS;
+      const p = new THREE.Vector3();
+      const n = new THREE.Vector3();
+      sampleRoutedStrapCatmullRom(rs, u, p, n);
+      centers[i] = p;
+      normals[i] = n;
+    }
+  }
+
+  let accLen = 0;
+  let prevZ = frameZ.clone();
+  const endTan = new THREE.Vector3();
+  const endNorm = new THREE.Vector3();
+  const endZ = new THREE.Vector3();
+
+  const bindAttr = bindingGeo ? (bindingGeo.getAttribute('position') as THREE.BufferAttribute) : null;
+  const bindArr = bindAttr ? (bindAttr.array as Float32Array) : null;
+  const vertsPerRail = nStations * 5;
+  const railWidthM = Math.max(0.0028, Math.min(strapHalfWidM * 0.42, (bindingWidthMm * 0.44) * 0.001));
+  const railLipM = 0.00042;
+
+  for (let i = 0; i < nStations; i += 1) {
+    const prev = Math.max(0, i - 1);
+    const next = Math.min(nStations - 1, i + 1);
+    if (i > 0) accLen += centers[i].distanceTo(centers[i - 1]);
+
+    const tan = centers[next].clone().sub(centers[prev]);
+    if (tan.lengthSq() < 1e-12) tan.copy(frameX);
+    else tan.normalize();
+
+    const norm = normals[i].clone();
+    norm.addScaledVector(tan, -norm.dot(tan));
+    if (norm.lengthSq() < 1e-10) norm.copy(frameY);
+    else norm.normalize();
+
+    const zDir = new THREE.Vector3().crossVectors(tan, norm);
+    if (zDir.lengthSq() < 1e-10) zDir.copy(prevZ);
+    else zDir.normalize();
+    if (zDir.dot(prevZ) < 0) zDir.negate();
+    prevZ = zDir;
+
+    const c = centers[i];
+    const topX = c.x + norm.x * ribbonHalfT;
+    const topY = c.y + norm.y * ribbonHalfT;
+    const topZ = c.z + norm.z * ribbonHalfT;
+    const botX = c.x - norm.x * ribbonHalfT;
+    const botY = c.y - norm.y * ribbonHalfT;
+    const botZ = c.z - norm.z * ribbonHalfT;
+    const wx = zDir.x * strapHalfWidM;
+    const wy = zDir.y * strapHalfWidM;
+    const wz = zDir.z * strapHalfWidM;
+
+    const baseP = i * 12;
+    posArr[baseP + 0] = topX - wx;
+    posArr[baseP + 1] = topY - wy;
+    posArr[baseP + 2] = topZ - wz;
+    posArr[baseP + 3] = topX + wx;
+    posArr[baseP + 4] = topY + wy;
+    posArr[baseP + 5] = topZ + wz;
+    posArr[baseP + 6] = botX + wx;
+    posArr[baseP + 7] = botY + wy;
+    posArr[baseP + 8] = botZ + wz;
+    posArr[baseP + 9] = botX - wx;
+    posArr[baseP + 10] = botY - wy;
+    posArr[baseP + 11] = botZ - wz;
+
+    // 1:1 woven twill UV mapping flowing continuously from root seam through brass buckle into tail!
+    const tileM = Math.max(0.008, texScaleM);
+    const uTex = accLen / tileM;
+    const vTex = (strapHalfWidM * 2) / tileM;
+    const baseUv = i * 8;
+    uvArr[baseUv + 0] = uTex;
+    uvArr[baseUv + 1] = 0;
+    uvArr[baseUv + 2] = uTex;
+    uvArr[baseUv + 3] = vTex;
+    uvArr[baseUv + 4] = uTex;
+    uvArr[baseUv + 5] = vTex;
+    uvArr[baseUv + 6] = uTex;
+    uvArr[baseUv + 7] = 0;
+
+    // Update twin 5-point C-wrap contrast bias binding rails hugging BOTH -Z and +Z strap edges!
+    if (bindArr) {
+      // Slightly slimmer thickness inside tight brass buckle bars (0.72mm) vs plush 0.88mm on free strap & tail
+      const railHalfT = inBuckleZone[i] ? 0.00072 : 0.00088;
+      const inDist = Math.max(0.002, strapHalfWidM - railWidthM);
+      for (let rail = 0; rail < 2; rail += 1) {
+        const edgeSign = rail === 0 ? -1 : 1;
+        const ex = zDir.x * edgeSign;
+        const ey = zDir.y * edgeSign;
+        const ez = zDir.z * edgeSign;
+        const inX = c.x + ex * inDist;
+        const inY = c.y + ey * inDist;
+        const inZ = c.z + ez * inDist;
+        const outX = c.x + ex * strapHalfWidM;
+        const outY = c.y + ey * strapHalfWidM;
+        const outZ = c.z + ez * strapHalfWidM;
+        const lipX = outX + ex * railLipM;
+        const lipY = outY + ey * railLipM;
+        const lipZ = outZ + ez * railLipM;
+        const nxT = norm.x * railHalfT;
+        const nyT = norm.y * railHalfT;
+        const nzT = norm.z * railHalfT;
+
+        const bBase = (rail * vertsPerRail + i * 5) * 3;
+        // p0: top-inner
+        bindArr[bBase + 0] = inX + nxT;
+        bindArr[bBase + 1] = inY + nyT;
+        bindArr[bBase + 2] = inZ + nzT;
+        // p1: top-outer
+        bindArr[bBase + 3] = outX + nxT;
+        bindArr[bBase + 4] = outY + nyT;
+        bindArr[bBase + 5] = outZ + nzT;
+        // p2: rounded outer cut-lip
+        bindArr[bBase + 6] = lipX;
+        bindArr[bBase + 7] = lipY;
+        bindArr[bBase + 8] = lipZ;
+        // p3: bot-outer
+        bindArr[bBase + 9] = outX - nxT;
+        bindArr[bBase + 10] = outY - nyT;
+        bindArr[bBase + 11] = outZ - nzT;
+        // p4: bot-inner
+        bindArr[bBase + 12] = inX - nxT;
+        bindArr[bBase + 13] = inY - nyT;
+        bindArr[bBase + 14] = inZ - nzT;
+      }
+    }
+
+    if (i === nStations - 1) {
+      endTan.copy(tan);
+      endNorm.copy(norm);
+      endZ.copy(zDir);
+    }
+  }
+
+  posAttr.needsUpdate = true;
+  uvAttr.needsUpdate = true;
+  strapGeo.computeVertexNormals();
+  strapGeo.computeBoundingSphere();
+
+  if (bindingGeo && bindAttr) {
+    bindAttr.needsUpdate = true;
+    bindingGeo.computeVertexNormals();
+    bindingGeo.computeBoundingSphere();
+  }
+
+  return {
+    endPos: centers[nStations - 1],
+    endTan,
+    endNorm,
+    endZ,
+  };
+}
 
 /**
  * L4 Analytic Hybrid-Threaded Webbing Ribbon Geometry for `tri_glide` sliders:
@@ -3361,6 +3796,7 @@ function updateTriGlideWebbingSurfaceConformal(
   incomingEntryPos?: THREE.Vector3,
   incomingEntryNorm?: THREE.Vector3,
   texScaleM = 0.018,
+  sagLiftM = 0,
 ): { endPos: THREE.Vector3; endTan: THREE.Vector3; endNorm: THREE.Vector3; endZ: THREE.Vector3 } {
   const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
   const uvAttr = geo.getAttribute('uv') as THREE.BufferAttribute;
@@ -3428,7 +3864,8 @@ function updateTriGlideWebbingSurfaceConformal(
     const sDistM = f * effTailM;
     const sMm = startSMm + sDistM * 1000;
     sampleTriGlideSpineB(spineB, sMm, positionsB, normsB, signB, surfP, surfN);
-    const conformalPt = surfP.clone().addScaledVector(surfN, tailHoverM);
+    const liftDecay = Math.max(0, 1 - sDistM / 0.026);
+    const conformalPt = surfP.clone().addScaledVector(surfN, tailHoverM + sagLiftM * liftDecay * 0.85);
     // Smooth C1 blend over first 3 stations past the front brass bar
     if (k <= 3) {
       const alpha = k / 3;
@@ -3543,7 +3980,23 @@ function isPoint2DInMaskedTriGlideTail(
   activeTriGlides: BoundClosureVisual[],
   liveStateByName?: Map<string, LiveClosureVisualState>,
   forStitches = false,
+  routedStraps?: RoutedStrapVisualData[],
 ): boolean {
+  // First: mask any integral cantilevered strap lobe superseded by a unified Closure-Routed EOL Sliding Ribbon
+  if (routedStraps && routedStraps.length > 0) {
+    for (const rs of routedStraps) {
+      const lobe = rs.replacedLobe2D;
+      if (!lobe || rs.panelA !== panelName) continue;
+      const dx = xMm - lobe.rootXMm;
+      const dy = yMm - lobe.rootYMm;
+      const along = dx * lobe.axisX + dy * lobe.axisY;
+      const across = Math.abs(dx * -lobe.axisY + dy * lobe.axisX);
+      const cutS = forStitches ? lobe.minSMm - 3.5 : lobe.minSMm;
+      if (along > cutS && across <= lobe.halfWidthMm) {
+        return true;
+      }
+    }
+  }
   for (const cl of activeTriGlides) {
     if (cl.localXA === undefined || cl.localYA === undefined) continue;
     const axisAng = cl.adjustAxisAngleRad ?? 0;
@@ -3595,6 +4048,7 @@ export function computeMaskedPanelIndicesForClosures(
   pm: PanelMesh3D,
   closures: BoundClosureVisual[],
   liveStateByName?: Map<string, LiveClosureVisualState>,
+  routedStraps?: RoutedStrapVisualData[],
 ): Uint32Array | null {
   const activeTriGlides = closures.filter((cl) => {
     if (cl.kind !== 'tri_glide') return false;
@@ -3602,7 +4056,8 @@ export function computeMaskedPanelIndicesForClosures(
     const engaged = liveStateByName?.get(cl.name)?.engaged ?? cl.initiallyClosed;
     return engaged;
   });
-  if (activeTriGlides.length === 0) return null;
+  const hasRoutedLobe = Boolean(routedStraps?.some((rs) => rs.panelA === pm.panelName && rs.replacedLobe2D));
+  if (activeTriGlides.length === 0 && !hasRoutedLobe) return null;
 
   const src = pm.indices;
   const out = new Uint32Array(src.length);
@@ -3621,6 +4076,7 @@ export function computeMaskedPanelIndicesForClosures(
       activeTriGlides,
       liveStateByName,
       false,
+      routedStraps,
     );
 
     if (hidden) {
@@ -3654,6 +4110,10 @@ export interface ClosureMeshEntry {
   anchorTabMesh?: THREE.Mesh;
   /** Analytic S-threaded webbing ribbon + surface-conformal conserved-length tail mesh for `tri_glide` sliders. */
   webbingMesh?: THREE.Mesh;
+  /** Unified 84-segment Closure-Routed EOL Sliding Ribbon mesh (`Zone 1 + Zone 2 + Zone 3`) for dedicated strap panels. */
+  unifiedRibbonMesh?: THREE.Mesh;
+  /** Twin continuous 5-point C-wrap contrast bias binding rails hugging BOTH edges of `unifiedRibbonMesh`. */
+  ribbonBindingMesh?: THREE.Mesh;
   /** Sculpted antique-brass webbing end-cap / strap tip clamp (金属包头/绳头) at the tail tip. */
   tipClampMesh?: THREE.Mesh;
   /** Invisible generous raycast target box enabling effortless 3D click selection of the buckle. */
@@ -3679,6 +4139,7 @@ export function updateClosureVisualMeshes(
   normalsByPanel: Map<string, Float32Array>,
   engagedByName: Map<string, boolean>,
   liveStateByName?: Map<string, LiveClosureVisualState>,
+  routedStrapsByClosure?: Map<string, RoutedStrapVisualData>,
 ): void {
   const _nA = new THREE.Vector3();
   const _nB = new THREE.Vector3();
@@ -3774,7 +4235,19 @@ export function updateClosureVisualMeshes(
   };
 
   for (const entry of entries) {
-    const { spec, partA, partB, latchMesh, anchorTabMesh, webbingMesh, tipClampMesh, hitMesh, extraSlitMeshes } = entry;
+    const {
+      spec,
+      partA,
+      partB,
+      latchMesh,
+      anchorTabMesh,
+      webbingMesh,
+      unifiedRibbonMesh,
+      ribbonBindingMesh,
+      tipClampMesh,
+      hitMesh,
+      extraSlitMeshes,
+    } = entry;
     const pmA = panelMeshesByName.get(spec.panelA);
     const pmB = panelMeshesByName.get(spec.panelB);
     const normsA = normalsByPanel.get(spec.panelA);
@@ -3833,6 +4306,20 @@ export function updateClosureVisualMeshes(
         if (_nB.lengthSq() > 1e-10) _nB.normalize();
       }
 
+      // Curvature Sagitta Auto-Lift: sample all 8 perimeter probes under the rigid `26×46mm` brass frame
+      // so zero metal corners EVER sink into curved/wrinkled host cloth on ANY `tri_glide` buckle!
+      let maxProtrusionM = 0;
+      if (spec.buckleProbesB && spec.buckleProbesB.length > 0) {
+        for (const pr of spec.buckleProbesB) {
+          evalBoundPoint(pr, pmB.positions, normsB, _slotPos, _slotNorm);
+          const proj = _slotPos.sub(_posB).dot(_nB);
+          if (proj > maxProtrusionM) maxProtrusionM = proj;
+        }
+      }
+      const sagLiftM = Math.min(0.0055, maxProtrusionM + 0.00055);
+      const effPadLiftM = padBaseLiftM + sagLiftM * 0.42;
+      const effFrameLiftM = frameBaseLiftM + sagLiftM;
+
       // Part A: Mount 4-edge Box-X stitched fabric Anchor Tab permanently flush on `panelB`'s exterior!
       if (anchorTabMesh) {
         anchorTabMesh.visible = true;
@@ -3841,7 +4328,7 @@ export function updateClosureVisualMeshes(
           _posB,
           _nB,
           buckleTanB,
-          padBaseLiftM,
+          effPadLiftM,
           halfLenM * 1.24,
           0.00095,
           0,
@@ -3849,13 +4336,13 @@ export function updateClosureVisualMeshes(
         );
       }
 
-      // Mount cast-brass `日` Tri-Glide cleanly ON TOP of `panelB`'s stitched Box-X anchor pad!
+      // Mount cast-brass `日` Tri-Glide cleanly ON TOP of `panelB`'s stitched Box-X anchor pad + sagitta lift!
       orientOnSurface(
         partA,
         _posB,
         _nB,
         buckleTanB,
-        frameBaseLiftM,
+        effFrameLiftM,
         halfLenM,
         frameThickM,
         0,
@@ -3893,6 +4380,65 @@ export function updateClosureVisualMeshes(
         hitMesh.quaternion.copy(frameQuat);
         hitMesh.scale.set(halfLenM * 3.4, Math.max(0.015, frameThickM * 3.2), halfWidM * 2.4);
       }
+
+      const routedStrap = routedStrapsByClosure?.get(spec.name);
+      if (routedStrap && (routedStrap.replacesPanelA || routedStrap.replacedLobe2D) && unifiedRibbonMesh) {
+        // Unified Closure-Routed EOL Sliding Ribbon path (both engaged AND released!)
+        if (webbingMesh) webbingMesh.visible = false;
+        unifiedRibbonMesh.visible = true;
+        if (ribbonBindingMesh) ribbonBindingMesh.visible = true;
+
+        const baseLenMm = spec.baseWorkingLengthMm ?? 120;
+        const cutLenMm = spec.cutLengthMm ?? (baseLenMm + (spec.adjustRangeMm ?? 32) * 0.5 + 18);
+        const effWorkingMm = baseLenMm + activeOffsetMm;
+        const conservedTailM = Math.max(0.014, (cutLenMm - effWorkingMm - 3.0) * 0.001);
+
+        const endFrame = updateUnifiedRoutedStrapAndBinding(
+          unifiedRibbonMesh.geometry,
+          ribbonBindingMesh?.geometry,
+          { ...routedStrap, engaged },
+          frameOrigin,
+          frameX,
+          frameY,
+          frameZ,
+          halfLenM,
+          strapHalfWidM,
+          frameThickM,
+          conservedTailM,
+          sagLiftM,
+          spec.tailSpineB,
+          pmB.positions,
+          normsB,
+          spec.signB,
+          (spec.textureScaleMmA ?? 18) * 0.001,
+          spec.bindingWidthMmA ?? 9,
+        );
+        unifiedRibbonMesh.position.set(0, 0, 0);
+        unifiedRibbonMesh.quaternion.set(0, 0, 0, 1);
+        unifiedRibbonMesh.scale.set(1, 1, 1);
+        if (ribbonBindingMesh) {
+          ribbonBindingMesh.position.set(0, 0, 0);
+          ribbonBindingMesh.quaternion.set(0, 0, 0, 1);
+          ribbonBindingMesh.scale.set(1, 1, 1);
+        }
+
+        if (tipClampMesh) {
+          tipClampMesh.visible = true;
+          _rot.set(
+            endFrame.endTan.x, endFrame.endNorm.x, endFrame.endZ.x, 0,
+            endFrame.endTan.y, endFrame.endNorm.y, endFrame.endZ.y, 0,
+            endFrame.endTan.z, endFrame.endNorm.z, endFrame.endZ.z, 0,
+            0, 0, 0, 1,
+          );
+          tipClampMesh.position.copy(endFrame.endPos);
+          tipClampMesh.quaternion.setFromRotationMatrix(_rot);
+          tipClampMesh.scale.set(0.0095, 0.0029, strapHalfWidM * 1.04);
+        }
+        continue;
+      }
+
+      if (unifiedRibbonMesh) unifiedRibbonMesh.visible = false;
+      if (ribbonBindingMesh) ribbonBindingMesh.visible = false;
 
       if (engaged) {
         // Material conservation: L_tail = L_cut - (L_base + activeOffsetMm)
@@ -3935,6 +4481,7 @@ export function updateClosureVisualMeshes(
             entryPosA,
             entryNormA,
             (spec.textureScaleMmA ?? 18) * 0.001,
+            sagLiftM,
           );
           // Surface-conformal webbing vertices are written directly in world space!
           webbingMesh.position.set(0, 0, 0);
@@ -4128,6 +4675,8 @@ export function updateCraftInstancedMeshes(
   mannequinCenterZ: number | null,
   writeColors = false,
   liveClosureStateByName?: Map<string, LiveClosureVisualState>,
+  replacedPanels?: Set<string>,
+  routedStraps?: RoutedStrapVisualData[],
 ): void {
   if (stitchInstMesh && craft.totalStitchInstances > 0) {
     let idx = 0;
@@ -4150,15 +4699,33 @@ export function updateCraftInstancedMeshes(
       const norms = normalsByPanel.get(s.panelName);
       if (!pm || !norms) continue;
 
-      // Mask out any hem/seam stitches located on the hidden cloth tail past an engaged `tri_glide`
-      // so zero orphaned dashed stitch loops ever float in mid-air around the buckle!
-      // (`bartack` closure stitches such as Box-X anchor pads & Belt-Keeper Loops are NEVER masked.)
-      if (s.kind !== 'bartack' && activeTriGlides.length > 0 && pm.panelCoordsMm.length > 0) {
+      // Hide coarse panelA stitches whenever a unified Closure-Routed EOL Sliding Ribbon replaces `panelA`,
+      // OR mask stitches located on the hidden cloth tail past an engaged same-panel `tri_glide`!
+      const isReplacedPanel = s.kind !== 'bartack' && Boolean(replacedPanels?.has(s.panelName));
+      if (isReplacedPanel) {
+        _mat.makeScale(0, 0, 0);
+        stitchInstMesh.setMatrixAt(idx, _mat);
+        if (writeColors) {
+          _color.setHex(s.colorHex);
+          stitchInstMesh.setColorAt(idx, _color);
+        }
+        idx += 1;
+        if (s.bothFaces) {
+          stitchInstMesh.setMatrixAt(idx, _mat);
+          if (writeColors) {
+            _color.setHex(s.colorHex);
+            stitchInstMesh.setColorAt(idx, _color);
+          }
+          idx += 1;
+        }
+        continue;
+      }
+      if (s.kind !== 'bartack' && (activeTriGlides.length > 0 || (routedStraps && routedStraps.length > 0)) && pm.panelCoordsMm.length > 0) {
         const [sx2, sy2] = evalBound2D(s.start, pm.panelCoordsMm);
         const [ex2, ey2] = evalBound2D(s.end, pm.panelCoordsMm);
         if (
-          isPoint2DInMaskedTriGlideTail(s.panelName, sx2, sy2, activeTriGlides, liveClosureStateByName, true) ||
-          isPoint2DInMaskedTriGlideTail(s.panelName, ex2, ey2, activeTriGlides, liveClosureStateByName, true)
+          isPoint2DInMaskedTriGlideTail(s.panelName, sx2, sy2, activeTriGlides, liveClosureStateByName, true, routedStraps) ||
+          isPoint2DInMaskedTriGlideTail(s.panelName, ex2, ey2, activeTriGlides, liveClosureStateByName, true, routedStraps)
         ) {
           _mat.makeScale(0, 0, 0);
           stitchInstMesh.setMatrixAt(idx, _mat);

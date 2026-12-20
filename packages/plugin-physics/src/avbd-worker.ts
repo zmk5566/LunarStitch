@@ -6,6 +6,7 @@ import {
   type ClosureLiveState,
   type DynamicSupportBodyPose,
   type ProSolveReport,
+  type RoutedStrapSnapshot,
   type SolverStepTelemetry,
 } from './avbd-solver.ts';
 
@@ -65,6 +66,7 @@ export interface AvbdWorkerFramePayload {
   telemetry: SolverStepTelemetry;
   supportFormPoses: DynamicSupportBodyPose[];
   closureStates: ClosureLiveState[];
+  routedStraps: RoutedStrapSnapshot[];
   seamGapSummary: {
     meanGapMm: number;
     maxGapMm: number;
@@ -104,6 +106,7 @@ function packFrame(s: UnifiedAvbdThinShellSolver, tel?: SolverStepTelemetry): Av
     telemetry: tel ?? s.getTelemetry(),
     supportFormPoses: s.getSupportFormPoses(),
     closureStates: s.getClosureStates(),
+    routedStraps: s.getRoutedStraps(),
     seamGapSummary: s.evaluateCurrentSeamGaps(),
     dartGapSummary: s.evaluateCurrentDartGaps(),
   };
