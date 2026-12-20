@@ -1057,12 +1057,12 @@ export function buildScenePanelMeshes(
 
         if (bp.zone === 'dog_chest_strap') {
           // Zero-twist horizontal brisket chest strap sewn cleanly at 0.0mm to `coat_body.chest_left` (vertical in 3D!),
-          // arcing isometrically across the Shiba's front sternum and laying flat +4.5mm OUTSIDE
-          // `coat_body`'s right front shoulder onto `chest_clasp`!
+          // arcing snugly across the Shiba's slim front sternum and laying flat +4.0mm OUTSIDE
+          // `coat_body`'s solid right front shoulder onto `chest_clasp`!
           const chestTabY = coatMeta.chestTabY ?? (coatHeightM * 1000 - 16);
-          const chestTabW = coatMeta.chestTabHeight ?? 38;
+          const chestTabW = coatMeta.chestTabHeight ?? 26;
           const frontHalfMm = (coatMeta.frontShoulderWidth ?? coatHalfWM * 1800) * 0.5;
-          const zBrisketPeak = cSlices[cSlices.length - 1].z + coatOffM + 0.006;
+          const zBrisketPeak = cSlices[cSlices.length - 1].z + 0.0038;
           // Exact sew-outline `left` edge vertical span matches `chestTabW` 1:1!
           const leftEdgePts = panel.namedEdges?.left;
           const yEdgeMin =

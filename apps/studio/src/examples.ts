@@ -185,14 +185,14 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
     label: 'Atelier Shiba Dog Coat',
     domain: 'apparel',
     description:
-      'Gender-neutral quadruped field-wear showcase: a sleek two-piece British-olive twill dog coat with integrated front-chest wrap lobes, full-perimeter heritage-tan double-fold contrast bias binding, matching deep-chest girth belt, stepless antique-brass Tri-Glide strap adjusters (with real 2D tail allowance), dorsal cast-brass leash D-ring, and a sculpted Shiba Inu medallion badge mounted on a parametric Shiba Inu studio form.',
+      'Gender-neutral quadruped field-wear showcase: a tailored Barbour-style British-olive waxed-twill dog coat with full-perimeter heritage-tan double-fold contrast bias binding, trim 26mm slim-dog brisket chest strap & deep-chest girth belt fastened flush onto solid right-side coat panels via sleek 28mm antique-brass Tri-Glide sliders, dorsal cast-brass leash D-ring, and sculpted Shiba Inu medallion badge.',
     highlights: [
       'Parametric Shiba Inu studio form (unified sculpted Stockman beechwood torso, head, ears, legs & curled tail)',
-      'Clean 2-piece outdoor field pattern with full-perimeter contrast double-fold bias binding',
-      'Stepless cast-brass Tri-Glide strap adjusters, dorsal leash D-ring & pre-pinned Shiba Badge',
+      'Symmetric tailored field saddle with trim 26mm brisket chest strap & deep-chest girth belt (zero shoulder winging)',
+      'Stepless 28mm antique-brass Tri-Glide sliders, dorsal leash D-ring & pre-pinned Shiba Badge',
     ],
     craftNote:
-      'Open Details to slide the front chest & belly Tri-Glide adjusters continuously in Live 3D (shorten or lengthen active strap span) and save the adjusted length back to the 2D pattern.',
+      'Open Details to adjust the Chest Clasp or Belly Clasp length continuously in Live 3D (Tight / Standard / Loose) or release them independently, and save adjusted strap lengths back to the 2D pattern.',
     source: shibaDogCoatSource,
     defaultOrnaments: [
       {
@@ -201,14 +201,14 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
         kind: 'builtin',
         presetId: 'shiba_badge',
         panel: 'coat_body',
-        localXMm: 98,
-        localYMm: 266,
-        sizeMm: 30,
+        localXMm: 94,
+        localYMm: 262,
+        sizeMm: 28,
         rotationDeg: -90,
         liftMm: 0.5,
         finish: 'antique_brass',
         colorHex: '#cfa558',
-        massGrams: 14,
+        massGrams: 12,
         mountKind: 'pin',
       },
     ],

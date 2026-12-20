@@ -1,12 +1,11 @@
 lunarstitch 0.2;
 
-// Gender-Neutral Atelier Showcase: Minimalist 2-Piece Contrast Bias-Bound Dog Field Coat
-// tailored to Shiba Inu M proportions (54cm chest, 41cm back, 35cm neck).
-// Features a sleek British-olive twill dorsal saddle with integrated front-chest wrap lobes,
-// full-perimeter double-fold heritage-tan contrast bias binding (`edge_finish = bias_bound`),
-// a matching olive deep-chest girth belt, stepless cast-brass Tri-Glide strap sliders
-// (日字调长滑扣) with real 2D tail allowance, dorsal cast-brass leash D-ring, and
-// pre-mounted 3D Shiba Inu relief badge.
+// Gender-Neutral Atelier Showcase: Tailored Barbour-Style Slim Shiba Field Coat
+// proportioned specifically to a lean Shiba Inu M (54cm chest, 41cm back, 35cm neck, 10.6cm shoulder width).
+// Features a sleek symmetric British-olive waxed-twill dorsal saddle with full-perimeter heritage-tan
+// double-fold contrast bias binding, two trim 26mm slim-dog straps (horizontal brisket chest strap +
+// deep-chest girth belt) sewn flat-felled on the left side and fastened cleanly onto solid right-side
+// coat panels via proportional 28mm × 18mm antique-brass Tri-Glide sliders, plus a dorsal leash D-ring.
 project "Atelier Shiba Dog Coat" {
   units mm;
 
@@ -15,14 +14,13 @@ project "Atelier Shiba Dog Coat" {
   param neck_circ = 350mm;
   param back_len = 410mm;
 
-  param coat_width = 368mm;
-  param coat_length = 382mm;
-  param front_wrap_len = 112mm;
-  param front_wrap_width = 40mm;
-  param belly_strap_len = 242mm;
-  param belly_strap_w = 40mm;
+  param coat_width = 356mm;
+  param coat_length = 384mm;
+  param strap_w = 26mm;
+  param chest_strap_len = 216mm;
+  param belly_strap_len = 224mm;
   param sa = 10mm;
-  param panel_gap = 56mm;
+  param panel_gap = 52mm;
 
   mannequin shiba_form {
     preset = dog-m;
@@ -34,12 +32,13 @@ project "Atelier Shiba Dog Coat" {
   }
 
   material coat_twill {
-    profile = "fabric.cotton-poplin@1";
+    profile = "fabric.linen-medium@1";
     surface = "procedural.denim-twill@1";
-    thickness = 0.68mm;
-    areal_density = 0.28kg/m2;
+    thickness = 0.78mm;
+    areal_density = 0.30kg/m2;
+    friction = 0.56;
     base_color = "#4B6052";
-    roughness = 85%;
+    roughness = 88%;
   }
 
   thread top_thread {
@@ -52,62 +51,87 @@ project "Atelier Shiba Dog Coat" {
     role = garment-shell;
   }
 
+  part chest_belt {
+    label = "Front Brisket Strap";
+    role = garment-trim;
+  }
+
   part belly_belt {
     label = "Deep-Chest Girth Belt";
     role = garment-trim;
   }
 
-  // Piece 1: Sleek outdoor-atelier dorsal saddle with integrated front-chest wrap lobes,
-  // sculpted bound U-neckline, leg clearance, and full-perimeter contrast double-fold bias binding
+  // Piece 1: Sleek symmetric Barbour dorsal saddle with bound U-neckline, sculpted rounded shoulders,
+  // clean leg clearance, and full-perimeter heritage-tan double-fold contrast bias binding
   panel coat_body {
     shape = dog_coat_back;
     part = coat_shell;
     material = coat_twill;
     width = coat_width;
     height = coat_length;
-    neck_width = 186mm;
+    neck_width = 176mm;
     neck_drop = 26mm;
-    rump_width = 272mm;
-    front_width = 306mm;
-    front_wrap_len = front_wrap_len;
-    front_wrap_width = front_wrap_width;
-    strap_width = 34mm;
-    strap_y = 262mm;
-    seam_allowance = sa;
-    edge_finish = bias_bound;
-    edge_finish_width = 9mm;
-    edge_finish_inset = 7.5mm;
-    edge_finish_color = "#C9AE84";
-    origin_x = 0mm;
-    origin_y = 0mm;
-    mannequin = shiba_form;
-    body_zone = dog_back;
-    body_offset = 7.5mm;
-  }
-
-  // Piece 2: Matching British-olive deep-chest girth belt with contrast bias-bound edges
-  panel belly_strap {
-    shape = rounded_rect;
-    part = belly_belt;
-    material = coat_twill;
-    width = belly_strap_len;
-    height = belly_strap_w;
-    radius = 3mm;
+    rump_width = 260mm;
+    front_width = 268mm;
+    chest_tab_height = 22mm;
+    strap_width = 22mm;
+    strap_y = 256mm;
     seam_allowance = sa;
     edge_finish = bias_bound;
     edge_finish_width = 8mm;
     edge_finish_inset = 6.5mm;
     edge_finish_color = "#C9AE84";
+    origin_x = 0mm;
+    origin_y = 0mm;
+    mannequin = shiba_form;
+    body_zone = dog_back;
+    body_offset = 6.5mm;
+  }
+
+  // Piece 2: Trim 26mm horizontal brisket strap sewn to left shoulder, buckling flat onto solid right shoulder
+  panel chest_strap {
+    shape = rounded_rect;
+    part = chest_belt;
+    material = coat_twill;
+    width = chest_strap_len;
+    height = strap_w;
+    radius = 2mm;
+    seam_allowance = sa;
+    edge_finish = bias_bound;
+    edge_finish_width = 6.5mm;
+    edge_finish_inset = 5.5mm;
+    edge_finish_color = "#C9AE84";
     origin_x = coat_width + panel_gap;
-    origin_y = 172mm;
+    origin_y = 292mm;
+    mannequin = shiba_form;
+    body_zone = dog_chest_strap;
+    body_offset = 6.5mm;
+  }
+
+  // Piece 3: Trim 26mm deep-chest girth belt sewn to left flank, buckling flat onto solid right flank
+  panel belly_strap {
+    shape = rounded_rect;
+    part = belly_belt;
+    material = coat_twill;
+    width = belly_strap_len;
+    height = strap_w;
+    radius = 2mm;
+    seam_allowance = sa;
+    edge_finish = bias_bound;
+    edge_finish_width = 6.5mm;
+    edge_finish_inset = 5.5mm;
+    edge_finish_color = "#C9AE84";
+    origin_x = coat_width + panel_gap;
+    origin_y = 212mm;
     mannequin = shiba_form;
     body_zone = dog_belly_strap;
-    body_offset = 7.5mm;
+    body_offset = 6.5mm;
   }
 
   // Grainlines & center-back neckline matching notch for 1:1 studio cutting
   grainline coat_spine_grain { panel = coat_body;   length = 220mm; angle = 90deg; }
-  grainline belly_grain      { panel = belly_strap; length = 148mm; angle = 0deg; }
+  grainline chest_grain      { panel = chest_strap; length = 128mm; angle = 0deg; }
+  grainline belly_grain      { panel = belly_strap; length = 136mm; angle = 0deg; }
 
   notch neck_center_notch { panel = coat_body; edge = neck; fraction = 0.50; kind = single; }
 
@@ -116,8 +140,8 @@ project "Atelier Shiba Dog Coat" {
     kind = d_ring;
     panel = coat_body;
     x = coat_width / 2;
-    y = coat_length - 102mm;
-    diameter = 19mm;
+    y = coat_length - 96mm;
+    diameter = 18mm;
     angle = 90deg;
     finish = antique_brass;
   }
@@ -127,7 +151,7 @@ project "Atelier Shiba Dog Coat" {
     kind = rivet;
     panel = coat_body;
     x = coat_width / 2 - 12mm;
-    y = coat_length - 114mm;
+    y = coat_length - 108mm;
     diameter = 6mm;
     finish = antique_brass;
   }
@@ -136,12 +160,23 @@ project "Atelier Shiba Dog Coat" {
     kind = rivet;
     panel = coat_body;
     x = coat_width / 2 + 12mm;
-    y = coat_length - 114mm;
+    y = coat_length - 108mm;
     diameter = 6mm;
     finish = antique_brass;
   }
 
-  // Clean 1-seam industrial construction: flat-felled left-flank deep-chest belt join
+  // Clean 2-seam industrial construction: both straps flat-felled onto left side of `coat_body`
+  path p_coat_chest  { kind = panel_edge; panel = coat_body;   edge = chest_left; }
+  path p_chest_root  { kind = panel_edge; panel = chest_strap; edge = left; }
+
+  seam chest_strap_join {
+    type = flat_felled;
+    path_a = p_coat_chest;
+    path_b = p_chest_root;
+    thread = top_thread;
+    pitch = 3.2mm;
+  }
+
   path p_coat_strap  { kind = panel_edge; panel = coat_body;   edge = strap_left; }
   path p_belly_root  { kind = panel_edge; panel = belly_strap; edge = left; }
 
@@ -153,42 +188,43 @@ project "Atelier Shiba Dog Coat" {
     pitch = 3.2mm;
   }
 
-  // Stepless antique-brass Tri-Glide slider (日字调长滑扣) cinching the front chest wrap (±14mm live travel + 14mm 2D tail)
+  // Sleek 28mm × 18mm antique-brass Tri-Glide slider mounted flush on solid right front shoulder (±12mm travel + 12mm tail)
   closure chest_clasp {
     kind = tri_glide;
-    panel_a = coat_body;
-    x_a = coat_width / 2 - 93mm - front_wrap_width / 2;
-    y_a = coat_length + 84mm;
+    panel_a = chest_strap;
+    x_a = 192mm;
+    y_a = strap_w / 2;
     panel_b = coat_body;
-    x_b = coat_width / 2 + 93mm + front_wrap_width / 2;
-    y_b = coat_length + 78mm;
-    width = 40mm;
-    length = 22mm;
-    stack_thickness = 3.6mm;
-    base_length = 84mm;
-    adjust_range = 28mm;
-    tail_allowance = 14mm;
-    adjust_angle = 90deg;
-    holding_force = 65N;
+    x_b = coat_width / 2 + 116mm;
+    y_b = coat_length - 36mm;
+    width = 28mm;
+    length = 18mm;
+    stack_thickness = 3.2mm;
+    base_length = 192mm;
+    adjust_range = 24mm;
+    tail_allowance = 12mm;
+    adjust_angle = 0deg;
+    holding_force = 55N;
     finish = antique_brass;
   }
 
-  // Stepless antique-brass Tri-Glide slider (日字调长滑扣) cinching the girth belt (±18mm live travel + 14mm 2D tail)
+  // Sleek 28mm × 18mm antique-brass Tri-Glide slider mounted flush on solid right flank (±14mm travel + 12mm tail)
   closure belly_clasp {
     kind = tri_glide;
     panel_a = belly_strap;
-    x_a = 210mm;
-    y_a = belly_strap_w / 2;
+    x_a = 198mm;
+    y_a = strap_w / 2;
     panel_b = coat_body;
-    x_b = coat_width - 36mm;
-    y_b = 262mm;
-    width = 40mm;
-    length = 24mm;
-    base_length = 210mm;
-    adjust_range = 36mm;
-    tail_allowance = 14mm;
+    x_b = coat_width - 28mm;
+    y_b = 256mm;
+    width = 28mm;
+    length = 18mm;
+    stack_thickness = 3.2mm;
+    base_length = 198mm;
+    adjust_range = 28mm;
+    tail_allowance = 12mm;
     adjust_angle = 0deg;
-    holding_force = 65N;
+    holding_force = 55N;
     finish = antique_brass;
   }
 }
