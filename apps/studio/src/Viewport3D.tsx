@@ -1276,6 +1276,37 @@ export function Viewport3D({
     //    Layer 1 3D barycentric stitches & punch marks, and Layer 2 seam creases + solid leather edges!
     const activeSurfaces = new Set<string>();
     const pendingTextures: Array<Promise<void>> = [];
+    const panelFabricClones = new Map<string, THREE.MeshPhysicalMaterial[]>();
+    const loadedPanelSurface = new Map<
+      string,
+      {
+        tint: [number, number, number];
+        map: THREE.Texture | null;
+        normalMap: THREE.Texture | null;
+        normalStrength: number;
+        roughnessMap: THREE.Texture | null;
+      }
+    >();
+    const applySurfaceToClone = (
+      cloneMat: THREE.MeshPhysicalMaterial,
+      surf: {
+        tint: [number, number, number];
+        map: THREE.Texture | null;
+        normalMap: THREE.Texture | null;
+        normalStrength: number;
+        roughnessMap: THREE.Texture | null;
+      },
+    ) => {
+      cloneMat.color.setRGB(surf.tint[0], surf.tint[1], surf.tint[2]);
+      cloneMat.map = surf.map;
+      cloneMat.normalMap = surf.normalMap;
+      if (surf.normalMap) cloneMat.normalScale.set(surf.normalStrength, surf.normalStrength);
+      cloneMat.roughnessMap = surf.roughnessMap;
+      // Procedural strap/pad/loop meshes do not carry `uv1`; clear `aoMap` so they match sunlit cloth 1:1!
+      cloneMat.aoMap = null;
+      cloneMat.metalnessMap = null;
+      cloneMat.needsUpdate = true;
+    };
     const enableCraft = displayMode === 'material' && showStitches;
     const craft = enableCraft ? compileCraftVisuals(ir, currentMeshes) : null;
     craftDataRef.current = craft;
@@ -1463,6 +1494,20 @@ export function Viewport3D({
               physMat.roughnessMap = loaded.roughnessMap;
             }
             physMat.needsUpdate = true;
+
+            // Propagate exact sunlit PBR fabric color & weave to cloned Tri-Glide pads, keeper loops & webbing tails!
+            const loadedInfo = {
+              tint: [tr, tg, tb] as [number, number, number],
+              map: loaded.map ?? null,
+              normalMap: loaded.normalMap ?? null,
+              normalStrength: surface.normalStrength,
+              roughnessMap: loaded.roughnessMap ?? null,
+            };
+            loadedPanelSurface.set(pm.panelName, loadedInfo);
+            const clones = panelFabricClones.get(pm.panelName);
+            if (clones) {
+              for (const cm of clones) applySurfaceToClone(cm, loadedInfo);
+            }
           });
           pendingTextures.push(loadTask);
         }
@@ -1678,14 +1723,26 @@ export function Viewport3D({
                 ? (Array.isArray(srcMesh.material)
                     ? srcMesh.material[0].clone()
                     : srcMesh.material.clone())
-                : new THREE.MeshStandardMaterial({
+                : new THREE.MeshPhysicalMaterial({
                     color: 0x4b6052,
                     roughness: 0.85,
-                    metalness: 0.02,
+                    metalness: 0.0,
                   });
               if ('side' in mat) (mat as THREE.Material).side = THREE.DoubleSide;
-              // Cloned panel material may carry seam-AO `vertexColors: true`; procedural strap meshes have no color attribute!
-              if ('vertexColors' in mat) (mat as THREE.MeshStandardMaterial).vertexColors = false;
+              // Cloned panel material may carry seam-AO `vertexColors: true` or `aoMap` (requires `uv1`);
+              // strip both and subscribe to async PBR twill texture loads so strap fabrics match sunlit cloth 1:1!
+              if (mat instanceof THREE.MeshPhysicalMaterial) {
+                mat.vertexColors = false;
+                mat.aoMap = null;
+                mat.metalnessMap = null;
+                const list = panelFabricClones.get(panelName) ?? [];
+                list.push(mat);
+                panelFabricClones.set(panelName, list);
+                const readySurf = loadedPanelSurface.get(panelName);
+                if (readySurf) applySurfaceToClone(mat, readySurf);
+              } else if ('vertexColors' in mat) {
+                (mat as THREE.MeshStandardMaterial).vertexColors = false;
+              }
               return mat;
             };
 

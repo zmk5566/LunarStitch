@@ -340,11 +340,11 @@ test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu for
   const ir = compiled.ir!;
   assert.equal(ir.closures.chest_clasp?.kind, 'tri_glide');
   assert.equal(ir.closures.chest_clasp?.hardwareWidthMm, 46);
-  assert.equal(ir.closures.chest_clasp?.adjustRangeMm, 88);
-  assert.equal(ir.closures.chest_clasp?.tailAllowanceMm, 18);
+  assert.equal(ir.closures.chest_clasp?.adjustRangeMm, 64);
+  assert.equal(ir.closures.chest_clasp?.tailAllowanceMm, 20);
   assert.equal(ir.closures.belly_clasp?.kind, 'tri_glide');
   assert.equal(ir.closures.belly_clasp?.hardwareWidthMm, 46);
-  assert.equal(ir.closures.belly_clasp?.adjustRangeMm, 120);
+  assert.equal(ir.closures.belly_clasp?.adjustRangeMm, 60);
   assert.equal(ir.closures.belly_clasp?.tailAllowanceMm, 20);
 
   const svgText = await rt.vfs.readText('/out/project.svg');
@@ -380,25 +380,25 @@ test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu for
   rt.physics!.setMode('interactive');
   rt.physics!.initializeFromScene({ mode: 'interactive' });
   rt.physics!.stepMany(55);
-  const tightSnap = rt.physics!.setClosureAdjustment('belly_clasp', -60)!;
+  const tightSnap = rt.physics!.setClosureAdjustment('belly_clasp', -30)!;
   const tightBelly = tightSnap.closureStates?.find((c) => c.name === 'belly_clasp');
-  assert.equal(tightBelly?.activeOffsetMm, -60);
-  assert.equal(tightBelly?.effectiveLengthMm, 180);
-  assert.equal(tightBelly?.cutLengthMm, 320);
-  assert.equal(tightBelly?.tailLengthMm, 140);
+  assert.equal(tightBelly?.activeOffsetMm, -30);
+  assert.equal(tightBelly?.effectiveLengthMm, 205);
+  assert.equal(tightBelly?.cutLengthMm, 285);
+  assert.equal(tightBelly?.tailLengthMm, 80);
   assert.equal((tightBelly?.effectiveLengthMm ?? 0) + (tightBelly?.tailLengthMm ?? 0), tightBelly?.cutLengthMm);
   const afterTight = rt.physics!.stepMany(70)!;
   const tightTension = afterTight.closureStates?.find((c) => c.name === 'belly_clasp')?.tensionN ?? 0;
 
-  const looseSnap = rt.physics!.setClosureAdjustment('belly_clasp', +60)!;
+  const looseSnap = rt.physics!.setClosureAdjustment('belly_clasp', +30)!;
   const looseBelly = looseSnap.closureStates?.find((c) => c.name === 'belly_clasp');
-  assert.equal(looseBelly?.effectiveLengthMm, 300);
+  assert.equal(looseBelly?.effectiveLengthMm, 265);
   assert.equal(looseBelly?.tailLengthMm, 20);
   const afterLoose = rt.physics!.stepMany(70)!;
   const looseTension = afterLoose.closureStates?.find((c) => c.name === 'belly_clasp')?.tensionN ?? 0;
   assert.ok(
     tightTension > looseTension,
-    `Tight (-60mm, 180mm) belt tension (${tightTension.toFixed(2)}N) should exceed Loose (+60mm, 300mm) (${looseTension.toFixed(2)}N)`,
+    `Tight (-30mm, 205mm) belt tension (${tightTension.toFixed(2)}N) should exceed Loose (+30mm, 265mm) (${looseTension.toFixed(2)}N)`,
   );
 
   // Verify independent single-buckle release/fasten (`setClosureEngaged`) leaves sibling buckle engaged

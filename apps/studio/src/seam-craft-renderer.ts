@@ -190,6 +190,8 @@ export interface BoundClosureVisual {
   tailSpineB?: BoundTriGlideSpineSample[];
   /** Pre-bound surface frame on `panelB` for the sewn fabric belt-keeper loop (Part B, `s = +44mm`). */
   beltLoopAnchorB?: BoundClosureTrackSample;
+  /** Physical UV repeat tile size (mm) from `panelA`'s PBR surface so webbing weave matches cloth 1:1. */
+  textureScaleMmA?: number;
   /** Exact 2D unit direction along `panelB` matching `panelA`'s strap travel direction. */
   tailDirBX?: number;
   tailDirBY?: number;
@@ -1171,9 +1173,13 @@ export function compileCraftVisuals(
           if (sample) slotPointsA.push(sample);
         }
         const offsetSet = new Set<number>(slotOffsets.map((o) => Math.round(o * 100) / 100));
-        const denseSteps = Math.max(8, Math.ceil(adjustRangeMm / 2.0));
+        // For `tri_glide`, extend track samples 24mm backward past `-halfAdjustMm` so the incoming
+        // strap bridge always anchors smoothly inside solid unmasked `panelA` cloth even at max Tight!
+        const minTrackOff = cl.kind === 'tri_glide' ? -halfAdjustMm - 24 : -halfAdjustMm;
+        const trackSpanMm = halfAdjustMm - minTrackOff;
+        const denseSteps = Math.max(8, Math.ceil(trackSpanMm / 2.0));
         for (let k = 0; k <= denseSteps; k += 1) {
-          const off = -halfAdjustMm + (k / denseSteps) * adjustRangeMm;
+          const off = minTrackOff + (k / denseSteps) * trackSpanMm;
           offsetSet.add(Math.round(off * 100) / 100);
         }
         offsetSet.add(Math.round(initOffsetMm * 100) / 100);
@@ -1214,6 +1220,7 @@ export function compileCraftVisuals(
       // For `tri_glide` sliders on draped garments where Stage-A `wA` and `wB` may sit >15mm apart tangentially,
       // orient `signB` strictly outward away from `pmB`'s 3D volume centroid so it NEVER flips inward!
       let signB: 1 | -1 = nB.dot(bToA) >= 0 ? 1 : -1;
+      let signA: 1 | -1 = nA.dot(bToA) >= 0 ? 1 : -1;
       if (cl.kind === 'tri_glide' && pmB.positions.length >= 9) {
         let cx = 0;
         let cy = 0;
@@ -1231,11 +1238,16 @@ export function compileCraftVisuals(
         if (radialB.lengthSq() > 1e-6) {
           signB = nB.dot(radialB) >= 0 ? 1 : -1;
         }
+        const radialA = new THREE.Vector3(wA.x - cx, wA.y - cy, wA.z - cz);
+        if (radialA.lengthSq() > 1e-6) {
+          signA = nA.dot(radialA) >= 0 ? 1 : -1;
+        }
       }
-      const signA: 1 | -1 = nA.dot(bToA) >= 0 ? 1 : -1;
 
       const matA = ir.materials[panelA.material];
       const matB = ir.materials[panelB.material];
+      const appA = resolvePanelAppearance(ir, panelA.name);
+      const textureScaleMmA = appA?.surface?.textureScaleMm ?? 20;
       const halfA = Math.max(0.0006, ((matA?.thickness ?? 1.3) * 0.5) * 0.001);
       const halfB = Math.max(0.0006, ((matB?.thickness ?? 1.3) * 0.5) * 0.001);
       const colorNum = Number.parseInt(cl.colorHex.replace('#', ''), 16) || 0xdcb360;
@@ -1430,6 +1442,7 @@ export function compileCraftVisuals(
         ...(tailSpineB ? { tailSpineB } : {}),
         ...(beltLoopAnchorB ? { beltLoopAnchorB } : {}),
         ...(tailDirBX !== undefined ? { tailDirBX, tailDirBY } : {}),
+        textureScaleMmA,
       });
 
       // For garment button & metal tack_button closures, compile authentic stitched keyhole
@@ -3092,7 +3105,7 @@ export function createStrapTipClampGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-const TRIGLIDE_WEBBING_SEGS = 48;
+const TRIGLIDE_WEBBING_SEGS = 52;
 
 /**
  * L4 Analytic Hybrid-Threaded Webbing Ribbon Geometry for `tri_glide` sliders:
@@ -3142,6 +3155,7 @@ export function updateTriGlideWebbingGeometry(
   frameThickM: number,
   tailLenM: number,
   curveRadiusM = 0.095,
+  texScaleM = 0.018,
 ): { endX: number; endY: number; endPitchRad: number; keeperX: number; keeperY: number; keeperPitchRad: number } {
   const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
   const uvAttr = geo.getAttribute('uv') as THREE.BufferAttribute;
@@ -3224,8 +3238,9 @@ export function updateTriGlideWebbingGeometry(
     posArr[baseP + 10] = botY;
     posArr[baseP + 11] = -strapHalfWidM;
 
-    const uTex = accLen / 0.2;
-    const vTex = (strapHalfWidM * 2) / 0.2;
+    const tileM = Math.max(0.008, texScaleM);
+    const uTex = accLen / tileM;
+    const vTex = (strapHalfWidM * 2) / tileM;
     const baseUv = i * 8;
     uvArr[baseUv + 0] = uTex;
     uvArr[baseUv + 1] = 0;
@@ -3343,6 +3358,9 @@ function updateTriGlideWebbingSurfaceConformal(
   positionsB: number[] | Float32Array,
   normsB: Float32Array,
   signB: number,
+  incomingEntryPos?: THREE.Vector3,
+  incomingEntryNorm?: THREE.Vector3,
+  texScaleM = 0.018,
 ): { endPos: THREE.Vector3; endTan: THREE.Vector3; endNorm: THREE.Vector3; endZ: THREE.Vector3 } {
   const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
   const uvAttr = geo.getAttribute('uv') as THREE.BufferAttribute;
@@ -3351,8 +3369,10 @@ function updateTriGlideWebbingSurfaceConformal(
 
   const ribbonHalfT = 0.00060; // crisp 1.20mm woven twill/webbing strap thickness
   const nStations = TRIGLIDE_WEBBING_SEGS + 1;
-  const sWrapSegs = 16;
-  const sTailSegs = TRIGLIDE_WEBBING_SEGS - sWrapSegs;
+  const sBridgeSegs = 4; // stations 0..4 seamlessly bridge solid unmasked `panelA` cloth into the rear brass bar!
+  const sWrapSegs = 16;  // stations 4..20 weave UNDER rear bar -> OVER center crossbar -> UNDER front bar
+  const sTailStart = sBridgeSegs + sWrapSegs; // station 20
+  const sTailSegs = TRIGLIDE_WEBBING_SEGS - sTailStart; // stations 20..52 march along `panelB`'s live surface
   const tailHoverM = 0.00205; // strictly +2.05mm outside `panelB`'s live surface (bottom +1.45mm, top +2.65mm < 3.31mm loop!)
 
   const centers: THREE.Vector3[] = new Array(nStations);
@@ -3362,8 +3382,28 @@ function updateTriGlideWebbingSurfaceConformal(
   const yEntry = 0.00062; // top = 1.22mm < 1.34mm rear brass bar bottom!
   const yCrown = frameThickM * 0.78 + ribbonHalfT + 0.00010; // bot > 3.74mm center brass bar top!
   const yExit = 0.00072; // matches `tailHoverM` above `panelB` smoothly (`1.25 + 0.72 = 1.97mm`)!
-  const xEntry = -halfLenM * 1.22;
+  const xEntry = -halfLenM * 1.18;
   const xExit = halfLenM * 1.12;
+  const slotEntryPt = frameOrigin
+    .clone()
+    .addScaledVector(frameX, xEntry)
+    .addScaledVector(frameY, yEntry);
+
+  // 0. Zero-gap incoming cloth-to-buckle bridge (eliminates coarse-mesh masking gap even under heavy tension!)
+  const bridgeStartPt = incomingEntryPos
+    ? incomingEntryPos.clone().addScaledVector(incomingEntryNorm ?? frameY, 0.00065)
+    : frameOrigin
+        .clone()
+        .addScaledVector(frameX, xEntry - 0.016)
+        .addScaledVector(frameY, yEntry * 0.5);
+  const bridgeStartNorm = (incomingEntryNorm ?? frameY).clone().normalize();
+  for (let i = 0; i < sBridgeSegs; i += 1) {
+    const t = i / sBridgeSegs;
+    const smoothT = t * t * (3 - 2 * t);
+    centers[i] = new THREE.Vector3().lerpVectors(bridgeStartPt, slotEntryPt, t);
+    normals[i] = new THREE.Vector3().lerpVectors(bridgeStartNorm, frameY, smoothT).normalize();
+  }
+
   for (let i = 0; i <= sWrapSegs; i += 1) {
     const u = i / sWrapSegs;
     const x = xEntry + (xExit - xEntry) * u;
@@ -3371,11 +3411,11 @@ function updateTriGlideWebbingSurfaceConformal(
     const arch = sArch > 0 && sArch < 1 ? Math.pow(Math.sin(sArch * Math.PI), 0.58) : 0;
     const baseY = yEntry + (yExit - yEntry) * u;
     const y = baseY + (yCrown - baseY) * arch;
-    centers[i] = frameOrigin
+    centers[sBridgeSegs + i] = frameOrigin
       .clone()
       .addScaledVector(frameX, x)
       .addScaledVector(frameY, y);
-    normals[i] = frameY.clone();
+    normals[sBridgeSegs + i] = frameY.clone();
   }
 
   // 2. Real-time surface-conformal tail marching along `panelB`'s live deformed 3D mesh!
@@ -3399,8 +3439,8 @@ function updateTriGlideWebbingSurfaceConformal(
       conformalPt.lerpVectors(linearExit, conformalPt, alpha);
       surfN.lerpVectors(frameY, surfN, alpha).normalize();
     }
-    centers[sWrapSegs + k] = conformalPt;
-    normals[sWrapSegs + k] = surfN.clone();
+    centers[sTailStart + k] = conformalPt;
+    normals[sTailStart + k] = surfN.clone();
   }
 
   let accLen = 0;
@@ -3458,8 +3498,9 @@ function updateTriGlideWebbingSurfaceConformal(
     posArr[baseP + 10] = botY - wy;
     posArr[baseP + 11] = botZ - wz;
 
-    const uTex = accLen / 0.2;
-    const vTex = (strapHalfWidM * 2) / 0.2;
+    const tileM = Math.max(0.008, texScaleM);
+    const uTex = accLen / tileM;
+    const vTex = (strapHalfWidM * 2) / tileM;
     const baseUv = i * 8;
     uvArr[baseUv + 0] = uTex;
     uvArr[baseUv + 1] = 0;
@@ -3518,7 +3559,9 @@ function isPoint2DInMaskedTriGlideTail(
       const dy = yMm - cl.localYA;
       const along = dx * ax + dy * ay;
       const across = Math.abs(dx * tx + dy * ty);
-      const cutThreshold = forStitches ? activeOff - 7.0 : activeOff - 1.5;
+      // Keep incoming `panelA` cloth reaching cleanly into the buckle entry (`+4.5mm`) so coarse Std (22mm)
+      // meshes never tear open a hole behind the brass frame; stop hem stitches/binding cleanly at entry (`-4mm`).
+      const cutThreshold = forStitches ? activeOff - 4.0 : activeOff + 4.5;
       if (along > cutThreshold && across <= halfBand) {
         return true;
       }
@@ -3771,13 +3814,23 @@ export function updateClosureVisualMeshes(
       const frameBaseLiftM = 0.00125;
 
       // Align buckle +X strictly along `panelB`'s true 3D tail-receiving direction (`tailSpineB`)
+      // and average `panelB`'s surface normal over [-8mm, 0mm, +8mm] so the rigid brass frame sits flush!
       const buckleTanB = _tB.clone();
       if (spec.tailSpineB && spec.tailSpineB.length >= 2) {
         const sAhead = new THREE.Vector3();
         const nAhead = new THREE.Vector3();
-        if (sampleTriGlideSpineB(spec.tailSpineB, 6.0, pmB.positions, normsB, spec.signB, sAhead, nAhead)) {
+        const sBehind = new THREE.Vector3();
+        const nBehind = new THREE.Vector3();
+        const hasAhead = sampleTriGlideSpineB(spec.tailSpineB, 8.0, pmB.positions, normsB, spec.signB, sAhead, nAhead);
+        const hasBehind = sampleTriGlideSpineB(spec.tailSpineB, -8.0, pmB.positions, normsB, spec.signB, sBehind, nBehind);
+        if (hasAhead) {
           buckleTanB.copy(sAhead);
+          _nB.add(nAhead);
         }
+        if (hasBehind) {
+          _nB.add(nBehind);
+        }
+        if (_nB.lengthSq() > 1e-10) _nB.normalize();
       }
 
       // Part A: Mount 4-edge Box-X stitched fabric Anchor Tab permanently flush on `panelB`'s exterior!
@@ -3850,6 +3903,21 @@ export function updateClosureVisualMeshes(
 
         if (webbingMesh && spec.tailSpineB && spec.tailSpineB.length >= 2) {
           webbingMesh.visible = true;
+          // Sample solid unmasked incoming strap cloth `18mm` upstream on `panelA` for a 0mm-gap bridge!
+          let entryPosA: THREE.Vector3 | undefined;
+          let entryNormA: THREE.Vector3 | undefined;
+          if (spec.trackSamplesA && spec.trackSamplesA.length >= 2) {
+            const pEntry = new THREE.Vector3();
+            const nEntry = new THREE.Vector3();
+            const tEntry = new THREE.Vector3();
+            evalTrackSampleAt(spec.trackSamplesA, activeOffsetMm - 18, pmA.positions, normsA, pEntry, nEntry, tEntry);
+            nEntry.multiplyScalar(spec.signA).normalize();
+            // Only bridge from `panelA` when physically close (< 65mm) so crazy broken topology never stretches across screen
+            if (pEntry.distanceTo(frameOrigin) < 0.065) {
+              entryPosA = pEntry;
+              entryNormA = nEntry;
+            }
+          }
           const endFrame = updateTriGlideWebbingSurfaceConformal(
             webbingMesh.geometry,
             frameOrigin,
@@ -3864,6 +3932,9 @@ export function updateClosureVisualMeshes(
             pmB.positions,
             normsB,
             spec.signB,
+            entryPosA,
+            entryNormA,
+            (spec.textureScaleMmA ?? 18) * 0.001,
           );
           // Surface-conformal webbing vertices are written directly in world space!
           webbingMesh.position.set(0, 0, 0);
@@ -3893,6 +3964,7 @@ export function updateClosureVisualMeshes(
             frameThickM,
             conservedTailM,
             0.072,
+            (spec.textureScaleMmA ?? 18) * 0.001,
           );
           webbingMesh.position.copy(frameOrigin);
           webbingMesh.quaternion.copy(frameQuat);

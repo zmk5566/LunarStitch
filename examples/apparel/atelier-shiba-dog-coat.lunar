@@ -17,9 +17,9 @@ project "Atelier Shiba Dog Coat" {
 
   param coat_width = 368mm;
   param coat_length = 382mm;
-  param front_wrap_len = 182mm;
+  param front_wrap_len = 166mm;
   param front_wrap_width = 46mm;
-  param belly_strap_len = 320mm;
+  param belly_strap_len = 285mm;
   param belly_strap_w = 46mm;
   param sa = 10mm;
   param panel_gap = 56mm;
@@ -153,39 +153,39 @@ project "Atelier Shiba Dog Coat" {
     pitch = 3.2mm;
   }
 
-  // Stepless antique-brass Tri-Glide slider (日字调长滑扣) cinching the front chest wrap (±44mm live travel + 18mm 2D tail)
+  // Stepless antique-brass Tri-Glide slider (日字调长滑扣) cinching the front chest wrap (±32mm live travel + 20mm 2D tail)
   closure chest_clasp {
     kind = tri_glide;
     panel_a = coat_body;
     x_a = coat_width / 2 - 93mm - front_wrap_width / 2;
-    y_a = coat_length + 120mm;
+    y_a = coat_length + 114mm;
     panel_b = coat_body;
     x_b = coat_width / 2 + 93mm + front_wrap_width / 2;
     y_b = coat_length + 104mm;
     width = 46mm;
     length = 24mm;
     stack_thickness = 3.8mm;
-    base_length = 120mm;
-    adjust_range = 88mm;
-    tail_allowance = 18mm;
+    base_length = 114mm;
+    adjust_range = 64mm;
+    tail_allowance = 20mm;
     adjust_angle = 90deg;
     holding_force = 65N;
     finish = antique_brass;
   }
 
-  // Stepless antique-brass Tri-Glide slider (日字调长滑扣) cinching the girth belt (±60mm live travel + 20mm 2D tail)
+  // Stepless antique-brass Tri-Glide slider (日字调长滑扣) cinching the girth belt (±30mm live travel + 20mm 2D tail)
   closure belly_clasp {
     kind = tri_glide;
     panel_a = belly_strap;
-    x_a = 240mm;
+    x_a = 235mm;
     y_a = belly_strap_w / 2;
     panel_b = coat_body;
-    x_b = coat_width - 28mm;
+    x_b = coat_width - 42mm;
     y_b = 262mm;
     width = 46mm;
     length = 26mm;
-    base_length = 240mm;
-    adjust_range = 120mm;
+    base_length = 235mm;
+    adjust_range = 60mm;
     tail_allowance = 20mm;
     adjust_angle = 0deg;
     holding_force = 65N;

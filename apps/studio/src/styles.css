@@ -74,6 +74,9 @@ body,
 
 .project-select {
   max-width: 240px;
+  min-width: 112px;
+  white-space: nowrap;
+  overflow: hidden;
   text-overflow: ellipsis;
 }
 

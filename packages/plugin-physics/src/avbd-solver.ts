@@ -1067,6 +1067,15 @@ export class UnifiedAvbdThinShellSolver {
       // Bergou spring-back with a rotation-invariant molded-angle rest-chord hinge (v2 <-> v3) so molded
       // U-gussets and flaps hold their crafted curvature instead of catapulting flat!
       const isFoldedBag = ir.arrangementMode === 'seam-graph-fold';
+      // Collect sewn `tri_glide` Box-X mounting patches on this panel so their local hinges carry
+      // realistic double-layer + cast-brass frame bending stiffness (prevents taco-creasing under cinch load!).
+      const triGlidePads = (ir.closures ?? []).filter(
+        (cl) =>
+          cl.kind === 'tri_glide' &&
+          cl.panelB === p.panelName &&
+          cl.localXB !== undefined &&
+          cl.localYB !== undefined,
+      );
       for (const h of p.hinges) {
         const origV0 = vStart + h.edge[0];
         const origV1 = vStart + h.edge[1];
@@ -1185,7 +1194,19 @@ export class UnifiedAvbdThinShellSolver {
         const c2 = -(cot1 + cot3);
         const c3 = -(cot2 + cot4);
         const areaSum = (triAreas[h.triangles[0]] ?? 2e-4) + (triAreas[h.triangles[1]] ?? 2e-4);
-        const rawKIso = (3 * bendModulusD) / Math.max(1e-10, areaSum);
+        let padBendBoost = 1;
+        if (triGlidePads.length > 0) {
+          const midXMm = (x0 + x1) * 500;
+          const midYMm = (y0 + y1) * 500;
+          for (const pad of triGlidePads) {
+            const dMm = Math.hypot(midXMm - (pad.localXB ?? 0), midYMm - (pad.localYB ?? 0));
+            const padRadMm = Math.max(28, ((pad.barWidthMm ?? 46) * 0.65));
+            if (dMm <= padRadMm) {
+              padBendBoost = Math.max(padBendBoost, 8.0);
+            }
+          }
+        }
+        const rawKIso = (3 * bendModulusD * padBendBoost) / Math.max(1e-10, areaSum);
         // Keep Hessian diagonal kIso * c_r^2 well-conditioned on sharp boundary corner triangles
         // by scaling kIso uniformly (preserves exact flat-plane nullspace sum(c_r * x_r) == 0!).
         const maxC2 = Math.max(c0 * c0, c1 * c1, c2 * c2, c3 * c3, 1);
@@ -1651,7 +1672,7 @@ export class UnifiedAvbdThinShellSolver {
             : cl.kind === 'tack_button'
               ? Math.max(2600, Math.min(5400, cl.holdingForceN * 140))
               : cl.kind === 'tri_glide'
-                ? Math.max(2800, Math.min(4800, cl.holdingForceN * 65))
+                ? Math.max(4400, Math.min(7200, cl.holdingForceN * 105))
                 : Math.max(4500, Math.min(9500, cl.holdingForceN * 480));
         const hasBarSubAnchors = Boolean(cl.extraBarAnchors && cl.extraBarAnchors.length > 0);
         const kCenter = hasBarSubAnchors ? kClaspTotal * 0.40 : kClaspTotal;
