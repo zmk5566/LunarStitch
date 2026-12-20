@@ -6498,9 +6498,9 @@ export class UnifiedAvbdThinShellSolver {
         ) {
           bh.kIso = 0;
         } else if (masterSet.has(bh.v0) || masterSet.has(bh.v1)) {
-          // True double-ply folded cloth carries ~4.5x flexural rigidity (t^3 bending scaling),
-          // preventing thin cotton kerchiefs from creasing/buckling onto themselves during continuous Live play!
-          bh.kIso *= 4.5;
+          // True double-ply folded cloth carries ~7.5x flexural rigidity (near 2^3 = 8x Kirchhoff t^3 scaling),
+          // giving double-sided bandanas authentic crisp tailored body instead of floppy single-layer softness!
+          bh.kIso *= 7.5;
         }
       }
       const selfSeamNames = new Set(selfSeams.map((s) => s.seamName));

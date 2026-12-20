@@ -30,21 +30,23 @@ project "Atelier Shiba Bandana" {
   }
 
   material bandana_cotton {
-    profile = "fabric.cotton-poplin@1";
-    surface = "procedural.denim-twill@1";
-    thickness = 0.65mm;
-    areal_density = 0.24kg/m2;
+    profile = "fabric.denim-12oz@1";
+    surface = "procedural.linen-weave@1";
+    thickness = 0.88mm;
+    areal_density = 0.34kg/m2;
+    friction = 0.62;
     base_color = "#A94434";
-    roughness = 84%;
+    roughness = 94%;
   }
 
   material neck_cord_weave {
-    profile = "fabric.cotton-poplin@1";
-    surface = "procedural.denim-twill@1";
-    thickness = 0.72mm;
-    areal_density = 0.30kg/m2;
+    profile = "fabric.denim-12oz@1";
+    surface = "procedural.linen-weave@1";
+    thickness = 1.05mm;
+    areal_density = 0.38kg/m2;
+    friction = 0.64;
     base_color = "#D8C7A6";
-    roughness = 86%;
+    roughness = 94%;
   }
 
   thread contrast_thread {
