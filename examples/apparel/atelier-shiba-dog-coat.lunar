@@ -1,11 +1,12 @@
 lunarstitch 0.2;
 
-// Gender-Neutral Atelier Showcase: Trim 3-Piece Barbour-Style Collared Dog Coat
+// Gender-Neutral Atelier Showcase: Minimalist 2-Piece Contrast Bias-Bound Dog Field Coat
 // tailored to Shiba Inu M proportions (54cm chest, 41cm back, 35cm neck).
-// Features a sleek British-olive twill saddle with integrated front-chest wrap lobes,
-// a crisp contrast oatmeal turn-down collar, a matching olive deep-chest girth belt,
-// stepless cast-brass Tri-Glide strap sliders (日字调长滑扣) with real 2D tail allowance,
-// dorsal cast-brass leash D-ring, and pre-mounted 3D Shiba Inu relief badge.
+// Features a sleek British-olive twill dorsal saddle with integrated front-chest wrap lobes,
+// full-perimeter double-fold heritage-tan contrast bias binding (`edge_finish = bias_bound`),
+// a matching olive deep-chest girth belt, stepless cast-brass Tri-Glide strap sliders
+// (日字调长滑扣) with real 2D tail allowance, dorsal cast-brass leash D-ring, and
+// pre-mounted 3D Shiba Inu relief badge.
 project "Atelier Shiba Dog Coat" {
   units mm;
 
@@ -18,7 +19,6 @@ project "Atelier Shiba Dog Coat" {
   param coat_length = 382mm;
   param front_wrap_len = 182mm;
   param front_wrap_width = 46mm;
-  param collar_depth = 48mm;
   param belly_strap_len = 320mm;
   param belly_strap_w = 46mm;
   param sa = 10mm;
@@ -42,27 +42,14 @@ project "Atelier Shiba Dog Coat" {
     roughness = 85%;
   }
 
-  material collar_trim {
-    profile = "fabric.linen-medium@1";
-    thickness = 0.66mm;
-    areal_density = 0.24kg/m2;
-    base_color = "#D4C2A8";
-    roughness = 86%;
-  }
-
   thread top_thread {
     diameter = 0.28mm;
     tail_each = 70mm;
   }
 
   part coat_shell {
-    label = "Tailored Coat Saddle";
+    label = "Tailored Field Coat Saddle";
     role = garment-shell;
-  }
-
-  part collar_unit {
-    label = "Turn-Down Atelier Collar";
-    role = garment-collar;
   }
 
   part belly_belt {
@@ -70,15 +57,16 @@ project "Atelier Shiba Dog Coat" {
     role = garment-trim;
   }
 
-  // Piece 1: Sleek Barbour dorsal saddle with integrated front-chest wrap lobes and sculpted leg clearance
+  // Piece 1: Sleek outdoor-atelier dorsal saddle with integrated front-chest wrap lobes,
+  // sculpted bound U-neckline, leg clearance, and full-perimeter contrast double-fold bias binding
   panel coat_body {
     shape = dog_coat_back;
     part = coat_shell;
     material = coat_twill;
     width = coat_width;
     height = coat_length;
-    neck_width = 192mm;
-    neck_drop = 32mm;
+    neck_width = 186mm;
+    neck_drop = 26mm;
     rump_width = 272mm;
     front_width = 306mm;
     front_wrap_len = front_wrap_len;
@@ -86,7 +74,10 @@ project "Atelier Shiba Dog Coat" {
     strap_width = 42mm;
     strap_y = 262mm;
     seam_allowance = sa;
-    edge_finish = turned_hem;
+    edge_finish = bias_bound;
+    edge_finish_width = 9mm;
+    edge_finish_inset = 7.5mm;
+    edge_finish_color = "#C9AE84";
     origin_x = 0mm;
     origin_y = 0mm;
     mannequin = shiba_form;
@@ -94,26 +85,7 @@ project "Atelier Shiba Dog Coat" {
     body_offset = 7.5mm;
   }
 
-  // Piece 2: Trim contrasting oatmeal turn-down collar wrapping smoothly around the Shiba's neck
-  panel collar {
-    shape = dog_collar;
-    part = collar_unit;
-    material = collar_trim;
-    width = 198mm;
-    height = collar_depth;
-    curve_rise = 15mm;
-    outer_flare = 30mm;
-    seam_allowance = sa;
-    edge_finish = turned_hem;
-    origin_x = coat_width + panel_gap;
-    origin_y = coat_length - collar_depth - 15mm;
-    mannequin = shiba_form;
-    body_zone = dog_collar;
-    body_offset = 7.5mm;
-    layer_order = 1;
-  }
-
-  // Piece 3: Matching British-olive deep-chest girth belt with 3-slot adjustable tack-button track
+  // Piece 2: Matching British-olive deep-chest girth belt with contrast bias-bound edges
   panel belly_strap {
     shape = rounded_rect;
     part = belly_belt;
@@ -122,7 +94,10 @@ project "Atelier Shiba Dog Coat" {
     height = belly_strap_w;
     radius = 4mm;
     seam_allowance = sa;
-    edge_finish = turned_hem;
+    edge_finish = bias_bound;
+    edge_finish_width = 8mm;
+    edge_finish_inset = 6.5mm;
+    edge_finish_color = "#C9AE84";
     origin_x = coat_width + panel_gap;
     origin_y = 172mm;
     mannequin = shiba_form;
@@ -130,15 +105,13 @@ project "Atelier Shiba Dog Coat" {
     body_offset = 7.5mm;
   }
 
-  // Grainlines & center-back matching notches for 1:1 studio cutting
+  // Grainlines & center-back neckline matching notch for 1:1 studio cutting
   grainline coat_spine_grain { panel = coat_body;   length = 220mm; angle = 90deg; }
-  grainline collar_grain     { panel = collar;      length = 28mm;  angle = 90deg; }
   grainline belly_grain      { panel = belly_strap; length = 148mm; angle = 0deg; }
 
-  notch neck_center_notch   { panel = coat_body; edge = neck;      fraction = 0.50; kind = single; }
-  notch collar_center_notch { panel = collar;    edge = neck_seam; fraction = 0.50; kind = single; }
+  notch neck_center_notch { panel = coat_body; edge = neck; fraction = 0.50; kind = single; }
 
-  // Cast-brass leash D-ring mounted along upper dorsal spine cleanly behind the turned-down collar
+  // Cast-brass leash D-ring mounted along upper dorsal spine cleanly behind the bound neckline
   hardware leash_d_ring {
     kind = d_ring;
     panel = coat_body;
@@ -168,19 +141,9 @@ project "Atelier Shiba Dog Coat" {
     finish = antique_brass;
   }
 
-  // Clean 2-seam construction: neckline collar join + left-flank deep-chest belt join
-  path p_coat_neck   { kind = panel_edge; panel = coat_body;   edge = neck; }
-  path p_collar_neck { kind = panel_edge; panel = collar;      edge = neck_seam; }
+  // Clean 1-seam industrial construction: flat-felled left-flank deep-chest belt join
   path p_coat_strap  { kind = panel_edge; panel = coat_body;   edge = strap_left; }
   path p_belly_root  { kind = panel_edge; panel = belly_strap; edge = left; }
-
-  seam collar_join {
-    type = lockstitch;
-    path_a = p_coat_neck;
-    path_b = p_collar_neck;
-    thread = top_thread;
-    pitch = 3.2mm;
-  }
 
   seam belly_strap_join {
     type = flat_felled;
@@ -194,10 +157,10 @@ project "Atelier Shiba Dog Coat" {
   closure chest_clasp {
     kind = tri_glide;
     panel_a = coat_body;
-    x_a = coat_width / 2 - 96mm - front_wrap_width / 2;
+    x_a = coat_width / 2 - 93mm - front_wrap_width / 2;
     y_a = coat_length + 120mm;
     panel_b = coat_body;
-    x_b = coat_width / 2 + 96mm + front_wrap_width / 2;
+    x_b = coat_width / 2 + 93mm + front_wrap_width / 2;
     y_b = coat_length + 104mm;
     width = 46mm;
     length = 24mm;

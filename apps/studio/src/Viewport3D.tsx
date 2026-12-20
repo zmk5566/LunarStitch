@@ -41,6 +41,7 @@ import {
   compileCraftVisuals,
   computeMaskedPanelIndicesForClosures,
   createArchedStitchGeometry,
+  createBiasBindingGeometry,
   createButtonholeSlitGeometry,
   createButtonShankGeometry,
   createCraftRivetGeometry,
@@ -65,12 +66,14 @@ import {
   createTwistedThreadTextures,
   createZipperSliderGeometry,
   createZipperToothGeometry,
+  updateBiasBindingGeometry,
   updateClosureVisualMeshes,
   updateCraftInstancedMeshes,
   updateDRingAndZipperMeshes,
   updateLeatherEdgeRimGeometry,
   updateSeamBridgeGeometry,
   weldClosedDartDisplayPositions,
+  type BiasBindingStripSpec,
   type ClosureMeshEntry,
   type CompiledCraftVisuals,
   type LeatherEdgeRimSpec,
@@ -448,6 +451,7 @@ export function Viewport3D({
   } | null>(null);
   const leatherBackShellMapRef = useRef<Map<string, { mesh: THREE.Mesh; thicknessM: number }>>(new Map());
   const leatherRimMapRef = useRef<Map<string, { mesh: THREE.Mesh; spec: LeatherEdgeRimSpec }>>(new Map());
+  const biasBindingMapRef = useRef<Map<string, { mesh: THREE.Mesh; spec: BiasBindingStripSpec }>>(new Map());
   const seamBridgeListRef = useRef<Array<{ mesh: THREE.Mesh; spec: SeamBridgeSpec }>>([]);
   const supportFormMeshMapRef = useRef<
     Map<string, { mesh: THREE.Mesh; restCenter: [number, number, number] }>
@@ -1045,6 +1049,7 @@ export function Viewport3D({
     panelMeshDataMapRef.current.clear();
     leatherBackShellMapRef.current.clear();
     leatherRimMapRef.current.clear();
+    biasBindingMapRef.current.clear();
     seamBridgeListRef.current = [];
     supportFormMeshMapRef.current.clear();
     closureMeshListRef.current = [];
@@ -1203,12 +1208,17 @@ export function Viewport3D({
         group.add(finial);
       }
 
-      for (const ringPts of Object.values(mannequin.measurementRings)) {
-        const lineGeo = new THREE.BufferGeometry().setFromPoints(
-          ringPts.map((p) => new THREE.Vector3(p.x, p.y, p.z)),
-        );
-        const lineMat = new THREE.LineBasicMaterial({ color: 0xd8a463 });
-        group.add(new THREE.Line(lineGeo, lineMat));
+      // Show atelier tailoring measurement tapes on linen human dress forms;
+      // on sculpted canine wood forms, reserve measurement rings strictly for Tech + Landmarks view
+      // so the wooden neck stays clean & sculptural without a floating gold ring!
+      if (mannequin.species !== 'canine' || (techMode && showLandmarks)) {
+        for (const ringPts of Object.values(mannequin.measurementRings)) {
+          const lineGeo = new THREE.BufferGeometry().setFromPoints(
+            ringPts.map((p) => new THREE.Vector3(p.x, p.y, p.z)),
+          );
+          const lineMat = new THREE.LineBasicMaterial({ color: 0xd8a463 });
+          group.add(new THREE.Line(lineGeo, lineMat));
+        }
       }
 
       if (techMode && showLandmarks) {
@@ -1518,7 +1528,8 @@ export function Viewport3D({
         craft.totalHardwareInstances > 0 ||
         craft.totalTackButtonInstances > 0 ||
         craft.totalGrommetInstances > 0 ||
-        craft.closures.length > 0)
+        craft.closures.length > 0 ||
+        craft.biasBindings.length > 0)
     ) {
       let stitchInst: THREE.InstancedMesh | null = null;
       if (craft.totalStitchInstances > 0) {
@@ -1887,6 +1898,37 @@ export function Viewport3D({
         true,
       );
 
+      // Layer 2c: True 3D Double-Fold Wrapped Contrast Bias Binding Tape (`edge_finish = bias_bound`)
+      for (const bbSpec of craft.biasBindings) {
+        const pm = panelMeshDataMapRef.current.get(bbSpec.panelName);
+        const bNorm = baseNormalsByPanel.get(bbSpec.panelName);
+        if (!pm || !bNorm) continue;
+        const bbGeo = createBiasBindingGeometry(bbSpec);
+        updateBiasBindingGeometry(
+          bbGeo,
+          bbSpec,
+          pm.positions,
+          bNorm,
+          craft.closures,
+          initLiveStateMap,
+        );
+        const bbMat = new THREE.MeshPhysicalMaterial({
+          color: bbSpec.colorHex,
+          roughness: 0.88,
+          metalness: 0.0,
+          sheen: 0.25,
+          sheenRoughness: 0.85,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
+        });
+        const bbMesh = new THREE.Mesh(bbGeo, bbMat);
+        bbMesh.userData.panelName = bbSpec.panelName;
+        group.add(bbMesh);
+        biasBindingMapRef.current.set(bbSpec.panelName, { mesh: bbMesh, spec: bbSpec });
+      }
+
       // Layer 2b: Watertight Seam-Valley Bridge Ribbons (eliminate sub-pixel mannequin bleed on stitched seams)
       const curStitchProg = physicsSnapshot?.stitchProgress ?? 0;
       for (const bridgeSpec of craft.seamBridges) {
@@ -2138,6 +2180,23 @@ export function Viewport3D({
               mesh.geometry.setIndex(pm.indices);
             }
           }
+        }
+      }
+
+      // Update 3D double-fold contrast bias binding ribbons smoothly at 60fps alongside cloth & Tri-Glide sliders
+      if (biasBindingMapRef.current.size > 0) {
+        for (const [panelName, bbEntry] of biasBindingMapRef.current.entries()) {
+          const pm = panelMeshDataMapRef.current.get(panelName);
+          const bNorm = baseNormalsByPanel.get(panelName);
+          if (!pm || !bNorm) continue;
+          updateBiasBindingGeometry(
+            bbEntry.mesh.geometry,
+            bbEntry.spec,
+            pm.positions,
+            bNorm,
+            craft.closures,
+            liveStateMap,
+          );
         }
       }
     }

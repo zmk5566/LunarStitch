@@ -1269,12 +1269,18 @@ function compilePanelEdgeFinish(
     pitchRaw !== undefined
       ? positiveLengthMm(pitchRaw, `${panelName}.edge_finish_pitch`)
       : spec.defaultPitchMm;
+  const colorRaw = props.edge_finish_color ?? props.binding_color;
+  const color =
+    colorRaw !== undefined && String(colorRaw).trim().length > 0
+      ? String(colorRaw).trim()
+      : undefined;
   return {
     kind,
     label: spec.label,
     insetMm: Number(insetMm.toFixed(2)),
     widthMm: Number(widthMm.toFixed(2)),
     pitchMm: Number(pitchMm.toFixed(2)),
+    ...(color ? { color } : {}),
   };
 }
 

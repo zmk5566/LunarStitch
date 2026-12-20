@@ -366,31 +366,15 @@ test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu for
   );
   assert.equal(solved.snapshot.collisionAudit?.totalPenetratingVertices, 0);
 
-  // Guard against turn-down collar forward-buckling / sawtooth fold along center-back
-  const collarMesh = solved.snapshot.panelMeshes.find((p) => p.panelName === 'collar');
-  const collarIr = ir.panels.collar;
-  assert.ok(collarMesh && collarIr);
-  const collarCenterX =
-    (Math.min(...(collarIr.sewOutline ?? collarIr.outline).map((p) => p.x)) +
-      Math.max(...(collarIr.sewOutline ?? collarIr.outline).map((p) => p.x))) *
-    0.5;
-  const collarMidRows: Array<{ ly: number; z: number }> = [];
-  for (let i = 0; i * 2 + 1 < collarMesh.panelCoordsMm.length; i += 1) {
-    const px = collarIr.x + collarMesh.panelCoordsMm[i * 2];
-    const py = collarMesh.panelCoordsMm[i * 2 + 1];
-    if (Math.abs(px - collarCenterX) < 12) {
-      collarMidRows.push({ ly: py, z: collarMesh.positions[i * 3 + 2] });
-    }
-  }
-  collarMidRows.sort((a, b) => a.ly - b.ly);
-  assert.ok(collarMidRows.length >= 3);
-  for (let k = 1; k < collarMidRows.length; k += 1) {
-    const fwdFlipMm = (collarMidRows[k].z - collarMidRows[k - 1].z) * 1000;
-    assert.ok(
-      fwdFlipMm < 1.5,
-      `turn-down collar buckled forward (+${fwdFlipMm.toFixed(2)}mm) along center-back`,
-    );
-  }
+  // Verify authentic 2-piece contrast double-fold bias binding (`edge_finish = bias_bound`) in IR & 2D SVG
+  assert.equal(Object.keys(ir.panels).length, 2);
+  assert.equal(ir.panels.coat_body?.edgeFinish?.kind, 'bias_bound');
+  assert.equal(ir.panels.coat_body?.edgeFinish?.widthMm, 9);
+  assert.equal(ir.panels.coat_body?.edgeFinish?.color, '#C9AE84');
+  assert.equal(ir.panels.belly_strap?.edgeFinish?.kind, 'bias_bound');
+  assert.ok(svgText.includes('data-edge-finish="bias_bound"'), '2D SVG should emit bias_bound edge finish');
+  assert.ok(svgText.includes('data-role="bias-binding-edge"'), '2D SVG should emit inner bias binding fold guide');
+  assert.ok(svgText.includes('data-edge-finish-color="#C9AE84"'), '2D SVG should carry contrast binding color');
 
   // Verify live stepless effective working length adjustment in-place without resetting draped cloth
   rt.physics!.setMode('interactive');

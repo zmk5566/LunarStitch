@@ -149,6 +149,8 @@ export interface CompiledEdgeFinish {
   widthMm: number;
   /** Stitch pitch (mm) along finished open edges. */
   pitchMm: number;
+  /** Optional contrast color hex (e.g. `#C9AE84`) for double-fold contrast bias binding tape. */
+  color?: string;
 }
 
 export interface CompiledPanel {

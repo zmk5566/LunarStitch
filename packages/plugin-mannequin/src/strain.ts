@@ -278,23 +278,22 @@ export function auditMannequinFit(
       status: backEase < -25 ? 'negative-ease-tight' : backEase < 0 ? 'snug' : 'positive-ease',
     });
 
-    if (collar) {
-      const neckGarment =
-        (coatMeta.frontWrapLen ?? 0) > 10
-          ? collar.width + (coatMeta.frontWrapLen ?? 0) * 1.45
-          : collar.width * 1.45;
-      const neckBody = mannequin.measurementsMm.neck;
-      const neckEase = neckGarment - neckBody;
-      measurements.push({
-        zone: 'neck',
-        mannequinMm: Number(neckBody.toFixed(1)),
-        garmentRawMm: Number(neckGarment.toFixed(1)),
-        dartIntakeMm: 0,
-        garmentNetMm: Number(neckGarment.toFixed(1)),
-        easeMm: Number(neckEase.toFixed(1)),
-        status: classify(neckEase),
-      });
-    }
+    const neckBaseSpan = collar ? collar.width : (coatMeta.neckWidth ?? 186);
+    const neckGarment =
+      (coatMeta.frontWrapLen ?? 0) > 10
+        ? neckBaseSpan + (coatMeta.frontWrapLen ?? 0) * 1.45
+        : neckBaseSpan * 1.45;
+    const neckBody = mannequin.measurementsMm.neck;
+    const neckEase = neckGarment - neckBody;
+    measurements.push({
+      zone: 'neck',
+      mannequinMm: Number(neckBody.toFixed(1)),
+      garmentRawMm: Number(neckGarment.toFixed(1)),
+      dartIntakeMm: 0,
+      garmentNetMm: Number(neckGarment.toFixed(1)),
+      easeMm: Number(neckEase.toFixed(1)),
+      status: classify(neckEase),
+    });
   }
 
   if (bodicePanels.length > 0) {

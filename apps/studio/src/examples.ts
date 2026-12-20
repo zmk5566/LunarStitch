@@ -151,11 +151,11 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
     label: 'Atelier Shiba Dog Coat',
     domain: 'apparel',
     description:
-      'Gender-neutral quadruped studio showcase: a trim three-piece Barbour-style British-olive twill dog coat with integrated front-chest wrap lobes, contrasting oatmeal turn-down collar, matching olive deep-chest girth belt, stepless antique-brass Tri-Glide strap adjusters (with real 2D tail allowance), dorsal cast-brass leash D-ring, and a sculpted Shiba Inu medallion badge mounted on a parametric Shiba Inu studio form.',
+      'Gender-neutral quadruped field-wear showcase: a sleek two-piece British-olive twill dog coat with integrated front-chest wrap lobes, full-perimeter heritage-tan double-fold contrast bias binding, matching deep-chest girth belt, stepless antique-brass Tri-Glide strap adjusters (with real 2D tail allowance), dorsal cast-brass leash D-ring, and a sculpted Shiba Inu medallion badge mounted on a parametric Shiba Inu studio form.',
     highlights: [
       'Parametric Shiba Inu studio form (linen torso + Stockman wood head, ears, legs & curled tail)',
-      'Trim 3-piece Barbour pattern with cast-brass Tri-Glide strap adjusters & real 2D fold-return allowance',
-      'Live Working Length sliders in Details, dorsal leash D-ring & pre-pinned Shiba Badge',
+      'Clean 2-piece outdoor field pattern with full-perimeter contrast double-fold bias binding',
+      'Stepless cast-brass Tri-Glide strap adjusters, dorsal leash D-ring & pre-pinned Shiba Badge',
     ],
     craftNote:
       'Open Details to slide the front chest & belly Tri-Glide adjusters continuously in Live 3D (shorten or lengthen active strap span) and save the adjusted length back to the 2D pattern.',

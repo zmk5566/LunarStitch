@@ -3,6 +3,7 @@ import {
   extractOpenBoundaryChains,
   offsetOpenChainInward,
   resolvePanelAppearance,
+  signedPolygonArea,
   type CompiledPanel,
   type CompiledSeam,
   type LunarIr,
@@ -104,6 +105,24 @@ export interface LeatherEdgeRimSpec {
   edgeColorHex: number;
 }
 
+export interface BiasBindingStation {
+  outer: BoundSurfacePoint;
+  inner: BoundSurfacePoint;
+  outerXMm: number;
+  outerYMm: number;
+}
+
+export interface BiasBindingStripSpec {
+  panelName: string;
+  /** Disjoint open-edge chains along which double-fold bias tape wraps both faces & encloses the cut lip. */
+  chains: BiasBindingStation[][];
+  colorHex: number;
+  /** Half-thickness (m) on each face of the host fabric (~0.95mm plush woven cotton binding). */
+  halfThicknessM: number;
+  /** True when the source 2D boundary chain walks CCW around the panel interior. */
+  ccw: boolean;
+}
+
 export interface SeamBridgeSpec {
   seamName: string;
   panelA: string;
@@ -196,6 +215,7 @@ export interface CompiledCraftVisuals {
   totalZipperSliderInstances: number;
   creasesByPanel: Map<string, PanelSeamCreaseProfile>;
   leatherRims: LeatherEdgeRimSpec[];
+  biasBindings: BiasBindingStripSpec[];
   seamBridges: SeamBridgeSpec[];
 }
 
@@ -677,6 +697,7 @@ export function compileCraftVisuals(
   const closures: BoundClosureVisual[] = [];
   const creasesByPanel = new Map<string, PanelSeamCreaseProfile>();
   const leatherRims: LeatherEdgeRimSpec[] = [];
+  const biasBindings: BiasBindingStripSpec[] = [];
   const seamBridges: SeamBridgeSpec[] = [];
 
   if (!ir || panelMeshes.length === 0) {
@@ -699,6 +720,7 @@ export function compileCraftVisuals(
       totalZipperSliderInstances: 0,
       creasesByPanel,
       leatherRims,
+      biasBindings,
       seamBridges,
     };
   }
@@ -1548,26 +1570,113 @@ export function compileCraftVisuals(
 
     // L3 Finished Apparel Edge-Finish Stitching (`rolled_hem`, `turned_hem`, `bias_bound`, `overlock_hem`)
     if (edgeFinish && openChains.length > 0) {
-      const hemThreadHex = isDenim
-        ? 0xd9963c
-        : pickCraftThreadColorHex(
-            { name: 'hem', type: 'plain', pathA: '', pathB: '', construction: 'seam', craftDomain: 'apparel', plan: {} } as CompiledSeam,
-            appearance.baseColorFactor,
-            false,
-            false,
-          );
+      const isBiasBound = edgeFinish.kind === 'bias_bound';
+      const parsedBindColor =
+        isBiasBound && edgeFinish.color
+          ? Number.parseInt(edgeFinish.color.replace(/^#/, ''), 16)
+          : Number.NaN;
+      const bindColorHex = Number.isFinite(parsedBindColor)
+        ? parsedBindColor
+        : 0xc9ae84;
+      const hemThreadHex = isBiasBound
+        ? (() => {
+            const br = ((bindColorHex >> 16) & 255) / 255;
+            const bg = ((bindColorHex >> 8) & 255) / 255;
+            const bb = (bindColorHex & 255) / 255;
+            const luma = 0.299 * br + 0.587 * bg + 0.114 * bb;
+            // Subtle heritage topstitch slightly darker than light tan binding, or warm cream on dark binding
+            return luma > 0.52 ? 0x6f5a3e : 0xe9dec9;
+          })()
+        : isDenim
+          ? 0xd9963c
+          : pickCraftThreadColorHex(
+              { name: 'hem', type: 'plain', pathA: '', pathB: '', construction: 'seam', craftDomain: 'apparel', plan: {} } as CompiledSeam,
+              appearance.baseColorFactor,
+              false,
+              false,
+            );
       const hemRadiusM = isDenim
         ? 0.00052
         : edgeFinish.kind === 'rolled_hem'
           ? 0.00038
-          : 0.00040;
+          : isBiasBound
+            ? 0.00036
+            : 0.00040;
       const pitchMm = Math.max(2.6, Math.min(5.5, edgeFinish.pitchMm));
-      const rowInsets =
-        edgeFinish.kind === 'bias_bound' && edgeFinish.insetMm >= 4
-          ? [edgeFinish.insetMm, edgeFinish.insetMm * 0.45]
-          : [edgeFinish.insetMm];
+      // For double-fold bias binding, run a single crisp industrial edge-stitch just inside the inner fold edge
+      // (`insetMm`) riding cleanly on TOP of the 0.95mm binding wrap on both faces!
+      const rowInsets = isBiasBound
+        ? [Math.min(edgeFinish.insetMm, Math.max(2.5, edgeFinish.widthMm - 1.4))]
+        : [edgeFinish.insetMm];
       const endTrim = Math.min(3, edgeFinish.insetMm * 0.45);
+      const bindChains: BiasBindingStation[][] = [];
+      const polyCcw = signedPolygonArea(localSewPoly) >= 0;
+      const inwardSign = polyCcw ? 1 : -1;
+
       for (const chain of openChains) {
+        if (isBiasBound && chain.length >= 2) {
+          // Resample densely (~5mm) for buttery-smooth curved necklines & rounded rump hems
+          const outerSamples = resamplePolylineMm(chain, 5.0, 0);
+          const nS = outerSamples.length;
+          if (nS >= 2) {
+            const isClosedLoop =
+              nS >= 4 &&
+              Math.hypot(
+                outerSamples[0].x - outerSamples[nS - 1].x,
+                outerSamples[0].y - outerSamples[nS - 1].y,
+              ) < 1.2;
+            const effN = isClosedLoop ? nS - 1 : nS;
+            const stations: BiasBindingStation[] = [];
+            const bindW = Math.max(4, Math.min(18, edgeFinish.widthMm));
+            const edgeN = (a: Point2D, b: Point2D): Point2D => {
+              const dx = b.x - a.x;
+              const dy = b.y - a.y;
+              const l = Math.hypot(dx, dy) || 1;
+              return { x: (-inwardSign * dy) / l, y: (inwardSign * dx) / l };
+            };
+            for (let i = 0; i < effN; i += 1) {
+              const curr = outerSamples[i];
+              const hasPrev = isClosedLoop || i > 0;
+              const hasNext = isClosedLoop || i < effN - 1;
+              const n1 = hasPrev ? edgeN(outerSamples[(i - 1 + effN) % effN], curr) : null;
+              const n2 = hasNext ? edgeN(curr, outerSamples[(i + 1) % effN]) : null;
+              let inX = curr.x;
+              let inY = curr.y;
+              if (n1 && n2) {
+                let bx = n1.x + n2.x;
+                let by = n1.y + n2.y;
+                const bl = Math.hypot(bx, by);
+                if (bl < 1e-6) {
+                  inX = curr.x + n1.x * bindW;
+                  inY = curr.y + n1.y * bindW;
+                } else {
+                  bx /= bl;
+                  by /= bl;
+                  const dot = Math.max(0.55, bx * n1.x + by * n1.y);
+                  const scale = Math.min(1.35, 1 / dot) * bindW;
+                  inX = curr.x + bx * scale;
+                  inY = curr.y + by * scale;
+                }
+              } else {
+                const no = n2 ?? n1 ?? { x: 0, y: 0 };
+                inX = curr.x + no.x * bindW;
+                inY = curr.y + no.y * bindW;
+              }
+              const bOut = bindPoint2DToMesh(pm, curr.x, curr.y);
+              const bIn = bindPoint2DToMesh(pm, inX, inY);
+              if (bOut && bIn) {
+                stations.push({ outer: bOut, inner: bIn, outerXMm: curr.x, outerYMm: curr.y });
+              }
+            }
+            if (isClosedLoop && stations.length >= 3) {
+              stations.push(stations[0]);
+            }
+            if (stations.length >= 2) {
+              bindChains.push(stations);
+            }
+          }
+        }
+
         for (const insetMm of rowInsets) {
           const insetHem = offsetOpenChainInward(chain, localSewPoly, insetMm, endTrim);
           const samples = resamplePolylineMm(insetHem, pitchMm, 2.5);
@@ -1582,14 +1691,24 @@ export function compileCraftVisuals(
               start: a,
               end: b,
               radiusM: hemRadiusM,
-              normalOffsetM: 0.00034,
-              bothFaces: false,
+              normalOffsetM: isBiasBound ? 0.00112 : 0.00034,
+              bothFaces: isBiasBound,
               slantRad: 0,
               colorHex: hemThreadHex,
               kind: 'hem',
             });
           }
         }
+      }
+
+      if (isBiasBound && bindChains.length > 0) {
+        biasBindings.push({
+          panelName: panel.name,
+          chains: bindChains,
+          colorHex: bindColorHex,
+          halfThicknessM: 0.00092,
+          ccw: polyCcw,
+        });
       }
     }
 
@@ -1646,6 +1765,7 @@ export function compileCraftVisuals(
     totalZipperSliderInstances,
     creasesByPanel,
     leatherRims,
+    biasBindings,
     seamBridges,
   };
 }
@@ -2225,6 +2345,261 @@ function evalBoundPoint(
       bp.b0 * normals[i0 + 2] + bp.b1 * normals[i1 + 2] + bp.b2 * normals[i2 + 2],
     )
     .normalize();
+}
+
+/**
+ * Creates a reusable BufferGeometry for a panel's 3D double-fold wrapped contrast bias binding tape.
+ * Each station emits a 5-point C-wrap cross-section:
+ *   0: front inner fold edge -> 1: front outer bevel -> 2: rounded raw-edge lip ->
+ *   3: back outer bevel -> 4: back inner fold edge
+ * Completely encloses the raw fabric edge on both faces with zero extra physics particles or repel!
+ */
+export function createBiasBindingGeometry(spec: BiasBindingStripSpec): THREE.BufferGeometry {
+  let totalVerts = 0;
+  let totalSegs = 0;
+  for (const chain of spec.chains) {
+    if (chain.length < 2) continue;
+    totalVerts += chain.length * 5;
+    totalSegs += chain.length - 1;
+  }
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const indices = new Uint32Array(totalSegs * 4 * 6);
+
+  let vOffset = 0;
+  let iPtr = 0;
+  for (const chain of spec.chains) {
+    if (chain.length < 2) continue;
+    for (let s = 0; s < chain.length - 1; s += 1) {
+      const aBase = vOffset + s * 5;
+      const bBase = vOffset + (s + 1) * 5;
+      for (let strip = 0; strip < 4; strip += 1) {
+        const a0 = aBase + strip;
+        const a1 = aBase + strip + 1;
+        const b0 = bBase + strip;
+        const b1 = bBase + strip + 1;
+        if (spec.ccw) {
+          indices[iPtr++] = a0;
+          indices[iPtr++] = a1;
+          indices[iPtr++] = b0;
+          indices[iPtr++] = a1;
+          indices[iPtr++] = b1;
+          indices[iPtr++] = b0;
+        } else {
+          indices[iPtr++] = a0;
+          indices[iPtr++] = b0;
+          indices[iPtr++] = a1;
+          indices[iPtr++] = a1;
+          indices[iPtr++] = b0;
+          indices[iPtr++] = b1;
+        }
+      }
+    }
+    vOffset += chain.length * 5;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  return geo;
+}
+
+const _bbOutPos = new THREE.Vector3();
+const _bbOutNorm = new THREE.Vector3();
+const _bbInPos = new THREE.Vector3();
+const _bbInNorm = new THREE.Vector3();
+
+/**
+ * Updates a panel's 3D double-fold wrapped bias binding BufferGeometry in-place at 60fps
+ * directly from live deformed cloth positions & normals, cleanly masking segments past engaged `tri_glide` sliders!
+ */
+export function updateBiasBindingGeometry(
+  geo: THREE.BufferGeometry,
+  spec: BiasBindingStripSpec,
+  positions: number[] | Float32Array,
+  normals: Float32Array,
+  closures?: BoundClosureVisual[],
+  liveStateByName?: Map<string, LiveClosureVisualState>,
+): void {
+  const posAttr = geo.getAttribute('position') as THREE.BufferAttribute | undefined;
+  const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
+  const idxAttr = geo.getIndex();
+  if (!posAttr || !normAttr || !idxAttr) return;
+  const outP = posAttr.array as Float32Array;
+  const outN = normAttr.array as Float32Array;
+  const outI = idxAttr.array as Uint32Array;
+  const halfT = spec.halfThicknessM;
+
+  const activeTriGlides = closures
+    ? closures.filter((c) => {
+        if (c.kind !== 'tri_glide' || c.panelA !== spec.panelName) return false;
+        const live = liveStateByName?.get(c.name);
+        return live ? live.engaged : c.initiallyClosed;
+      })
+    : [];
+
+  let vOffset = 0;
+  let iPtr = 0;
+  for (const chain of spec.chains) {
+    if (chain.length < 2) continue;
+    for (let s = 0; s < chain.length; s += 1) {
+      const st = chain[s];
+      evalBoundPoint(st.outer, positions, normals, _bbOutPos, _bbOutNorm);
+      evalBoundPoint(st.inner, positions, normals, _bbInPos, _bbInNorm);
+
+      // Compute outward tangent direction across the raw cut edge (`outer - inner`, orthogonal to surface normal)
+      const ox = _bbOutPos.x;
+      const oy = _bbOutPos.y;
+      const oz = _bbOutPos.z;
+      const ix = _bbInPos.x;
+      const iy = _bbInPos.y;
+      const iz = _bbInPos.z;
+      const onx = _bbOutNorm.x;
+      const ony = _bbOutNorm.y;
+      const onz = _bbOutNorm.z;
+      const inx = _bbInNorm.x;
+      const iny = _bbInNorm.y;
+      const inz = _bbInNorm.z;
+
+      let ex = ox - ix;
+      let ey = oy - iy;
+      let ez = oz - iz;
+      const dotN = ex * onx + ey * ony + ez * onz;
+      ex -= dotN * onx;
+      ey -= dotN * ony;
+      ez -= dotN * onz;
+      const eLen = Math.hypot(ex, ey, ez);
+      if (eLen > 1e-6) {
+        ex /= eLen;
+        ey /= eLen;
+        ez /= eLen;
+      } else {
+        ex = 0;
+        ey = 0;
+        ez = 0;
+      }
+
+      const lipOut = halfT * 1.15;
+      const bevOut = halfT * 0.45;
+      const pBase = (vOffset + s * 5) * 3;
+
+      // 0: front inner edge
+      outP[pBase] = ix + inx * halfT;
+      outP[pBase + 1] = iy + iny * halfT;
+      outP[pBase + 2] = iz + inz * halfT;
+      outN[pBase] = inx;
+      outN[pBase + 1] = iny;
+      outN[pBase + 2] = inz;
+
+      // 1: front outer bevel
+      outP[pBase + 3] = ox + onx * halfT + ex * bevOut;
+      outP[pBase + 4] = oy + ony * halfT + ey * bevOut;
+      outP[pBase + 5] = oz + onz * halfT + ez * bevOut;
+      const fn1x = onx + ex * 0.35;
+      const fn1y = ony + ey * 0.35;
+      const fn1z = onz + ez * 0.35;
+      const fn1l = Math.hypot(fn1x, fn1y, fn1z) || 1;
+      outN[pBase + 3] = fn1x / fn1l;
+      outN[pBase + 4] = fn1y / fn1l;
+      outN[pBase + 5] = fn1z / fn1l;
+
+      // 2: rounded outer raw-edge lip
+      outP[pBase + 6] = ox + ex * lipOut;
+      outP[pBase + 7] = oy + ey * lipOut;
+      outP[pBase + 8] = oz + ez * lipOut;
+      outN[pBase + 6] = eLen > 1e-6 ? ex : onx;
+      outN[pBase + 7] = eLen > 1e-6 ? ey : ony;
+      outN[pBase + 8] = eLen > 1e-6 ? ez : onz;
+
+      // 3: back outer bevel
+      outP[pBase + 9] = ox - onx * halfT + ex * bevOut;
+      outP[pBase + 10] = oy - ony * halfT + ey * bevOut;
+      outP[pBase + 11] = oz - onz * halfT + ez * bevOut;
+      const bn1x = -onx + ex * 0.35;
+      const bn1y = -ony + ey * 0.35;
+      const bn1z = -onz + ez * 0.35;
+      const bn1l = Math.hypot(bn1x, bn1y, bn1z) || 1;
+      outN[pBase + 9] = bn1x / bn1l;
+      outN[pBase + 10] = bn1y / bn1l;
+      outN[pBase + 11] = bn1z / bn1l;
+
+      // 4: back inner edge
+      outP[pBase + 12] = ix - inx * halfT;
+      outP[pBase + 13] = iy - iny * halfT;
+      outP[pBase + 14] = iz - inz * halfT;
+      outN[pBase + 12] = -inx;
+      outN[pBase + 13] = -iny;
+      outN[pBase + 14] = -inz;
+    }
+
+    // Update segment indices (degenerating any segment inside an engaged `tri_glide` masked tail!)
+    for (let s = 0; s < chain.length - 1; s += 1) {
+      const aBase = vOffset + s * 5;
+      const bBase = vOffset + (s + 1) * 5;
+      const hidden =
+        activeTriGlides.length > 0 &&
+        isPoint2DInMaskedTriGlideTail(
+          spec.panelName,
+          (chain[s].outerXMm + chain[s + 1].outerXMm) * 0.5,
+          (chain[s].outerYMm + chain[s + 1].outerYMm) * 0.5,
+          activeTriGlides,
+          liveStateByName,
+          true,
+        );
+      // Self-orienting 3D triangle winding per segment: compare `(p1 - p0) x (p0_next - p0)` against
+      // the front face outward normal `outN[a0]` so `gl_FrontFacing` ALWAYS matches `outN` on every
+      // panel regardless of 2D contour winding or 3D placement handedness!
+      const pA0 = aBase * 3;
+      const pA1 = (aBase + 1) * 3;
+      const pB0 = bBase * 3;
+      const u1x = outP[pA1] - outP[pA0];
+      const u1y = outP[pA1 + 1] - outP[pA0 + 1];
+      const u1z = outP[pA1 + 2] - outP[pA0 + 2];
+      const u2x = outP[pB0] - outP[pA0];
+      const u2y = outP[pB0 + 1] - outP[pA0 + 1];
+      const u2z = outP[pB0 + 2] - outP[pA0 + 2];
+      const cx = u1y * u2z - u1z * u2y;
+      const cy = u1z * u2x - u1x * u2z;
+      const cz = u1x * u2y - u1y * u2x;
+      const forwardWinding = cx * outN[pA0] + cy * outN[pA0 + 1] + cz * outN[pA0 + 2] >= 0;
+
+      for (let strip = 0; strip < 4; strip += 1) {
+        const a0 = aBase + strip;
+        const a1 = aBase + strip + 1;
+        const b0 = bBase + strip;
+        const b1 = bBase + strip + 1;
+        if (hidden) {
+          outI[iPtr++] = a0;
+          outI[iPtr++] = a0;
+          outI[iPtr++] = a0;
+          outI[iPtr++] = a0;
+          outI[iPtr++] = a0;
+          outI[iPtr++] = a0;
+        } else if (forwardWinding) {
+          outI[iPtr++] = a0;
+          outI[iPtr++] = a1;
+          outI[iPtr++] = b0;
+          outI[iPtr++] = a1;
+          outI[iPtr++] = b1;
+          outI[iPtr++] = b0;
+        } else {
+          outI[iPtr++] = a0;
+          outI[iPtr++] = b0;
+          outI[iPtr++] = a1;
+          outI[iPtr++] = a1;
+          outI[iPtr++] = b0;
+          outI[iPtr++] = b1;
+        }
+      }
+    }
+    vOffset += chain.length * 5;
+  }
+
+  posAttr.needsUpdate = true;
+  normAttr.needsUpdate = true;
+  idxAttr.needsUpdate = true;
+  geo.computeBoundingSphere();
 }
 
 /**

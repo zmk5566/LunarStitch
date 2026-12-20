@@ -431,11 +431,13 @@ export function apply(ctx: Context): void {
             const endTrim = Math.min(3, ef.insetMm * 0.45);
             const stitchCurve = offsetOpenChainInward(chain, baseContour, ef.insetMm, endTrim);
             if (stitchCurve.length < 2) return;
-            const commonAttrs = {
+            const commonAttrs: Record<string, string> = {
               'data-panel': panel.name,
               'data-edge-finish': ef.kind,
               'data-edge-finish-label': ef.label,
               'data-inset-mm': String(ef.insetMm),
+              'data-width-mm': String(ef.widthMm),
+              ...(ef.color ? { 'data-edge-finish-color': ef.color } : {}),
             };
             edgeFinishElements.push({
               id: `edge-finish-${panel.name}-${ci}`,
@@ -443,15 +445,16 @@ export function apply(ctx: Context): void {
               points: stitchCurve.map(t),
               attributes: commonAttrs,
             });
-            // Bias-bound edges show a second inner binding-edge fold guide
-            if (ef.kind === 'bias_bound' && ef.insetMm >= 4) {
-              const innerBind = offsetOpenChainInward(chain, baseContour, ef.insetMm * 0.45, endTrim);
+            // Bias-bound edges show the inner binding tape fold boundary (`widthMm`) alongside stitch line (`insetMm`)
+            if (ef.kind === 'bias_bound' && ef.widthMm >= 4) {
+              const bindEdgeDist = Math.abs(ef.widthMm - ef.insetMm) >= 1.2 ? ef.widthMm : ef.insetMm * 0.45;
+              const innerBind = offsetOpenChainInward(chain, baseContour, bindEdgeDist, endTrim);
               if (innerBind.length >= 2) {
                 edgeFinishElements.push({
                   id: `edge-finish-bind-${panel.name}-${ci}`,
                   kind: 'polyline',
                   points: innerBind.map(t),
-                  attributes: commonAttrs,
+                  attributes: { ...commonAttrs, 'data-role': 'bias-binding-edge' },
                 });
               }
             }
