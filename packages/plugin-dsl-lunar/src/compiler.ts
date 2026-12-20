@@ -674,6 +674,12 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
               ).toFixed(1),
             )
           : undefined;
+    const cutLengthMm =
+      props.cut_length !== undefined
+        ? positiveLengthMm(props.cut_length, `closure ${block.name}.cut_length`)
+        : isTriGlide && baseWorkingLengthMm !== undefined
+          ? Number((baseWorkingLengthMm + halfAdjust + (tailAllowanceMm ?? 18)).toFixed(1))
+          : undefined;
     const finishRaw = String(props.finish ?? 'antique_brass');
     const colorHex = /^#[0-9a-fA-F]{6}$/.test(finishRaw)
       ? finishRaw.toUpperCase()
@@ -716,6 +722,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
       ...(hardwareLengthMm !== undefined ? { hardwareLengthMm: Number(hardwareLengthMm.toFixed(2)) } : {}),
       ...(tailAllowanceMm !== undefined ? { tailAllowanceMm: Number(tailAllowanceMm.toFixed(2)) } : {}),
       ...(baseWorkingLengthMm !== undefined ? { baseWorkingLengthMm } : {}),
+      ...(cutLengthMm !== undefined ? { cutLengthMm } : {}),
     };
   }
 

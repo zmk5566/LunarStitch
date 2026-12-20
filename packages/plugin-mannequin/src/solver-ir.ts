@@ -629,6 +629,7 @@ export function buildSolverIrAndSeamAudit(params: {
           : {}),
         ...(barWidthMm !== undefined ? { barWidthMm } : {}),
         ...(cl.baseWorkingLengthMm !== undefined ? { baseWorkingLengthMm: cl.baseWorkingLengthMm } : {}),
+        ...(cl.cutLengthMm !== undefined ? { cutLengthMm: cl.cutLengthMm } : {}),
         ...(lateralSignB !== undefined ? { lateralSignB } : {}),
         ...(extraBarAnchors ? { extraBarAnchors } : {}),
       });

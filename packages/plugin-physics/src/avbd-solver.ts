@@ -187,6 +187,8 @@ export interface ClosureLiveState {
   stackThicknessMm?: number;
   baseWorkingLengthMm?: number;
   effectiveLengthMm?: number;
+  cutLengthMm?: number;
+  tailLengthMm?: number;
 }
 
 interface DynamicRigidBody {
@@ -241,6 +243,9 @@ interface ClosureConstraint {
   initialDistM: number;
   baseLocalXA?: number;
   baseLocalYA?: number;
+  baseLocalXB?: number;
+  baseLocalYB?: number;
+  barWidthMm?: number;
   adjustRangeMm: number;
   slots: number;
   adjustAxisAngleRad: number;
@@ -252,6 +257,8 @@ interface ClosureConstraint {
   isSubAnchor: boolean;
   /** Nominal working strap length (mm) at activeOffsetMm = 0 for live length display. */
   baseWorkingLengthMm?: number;
+  /** Full 2D cut length (mm) for exact working + tail length conservation. */
+  cutLengthMm?: number;
   normalSignB: number;
   kClasp: number;
   betaClasp: number;
@@ -507,6 +514,8 @@ export class UnifiedAvbdThinShellSolver {
   private readonly contactLocalNy: Float64Array;
   private readonly contactLocalNz: Float64Array;
   private readonly contactEffMargin: Float64Array;
+  /** 1 = excess strap tail vertex parked analytically inside/past an engaged `tri_glide` (exempt from self-contact & gravity sag). */
+  private readonly parkedTailVertex: Uint8Array;
 
   // Elements
   private readonly membraneTris: MembraneTri[] = [];
@@ -688,6 +697,7 @@ export class UnifiedAvbdThinShellSolver {
     this.contactLocalNy = new Float64Array(this.vertexCount);
     this.contactLocalNz = new Float64Array(this.vertexCount);
     this.contactEffMargin = new Float64Array(this.vertexCount);
+    this.parkedTailVertex = new Uint8Array(this.vertexCount);
 
     for (const m of mannequins) {
       this.colliders.push(buildFastMannequinCollider(m));
@@ -1612,6 +1622,9 @@ export class UnifiedAvbdThinShellSolver {
           initialDistM: Math.max(cl.restGapM, initDistM),
           baseLocalXA: cl.localXA,
           baseLocalYA: cl.localYA,
+          baseLocalXB: cl.localXB,
+          baseLocalYB: cl.localYB,
+          barWidthMm: cl.barWidthMm,
           adjustRangeMm: cl.adjustRangeMm ?? 0,
           slots: cl.slots ?? (cl.kind === 'tri_glide' ? 0 : 1),
           adjustAxisAngleRad: cl.adjustAxisAngleRad ?? 0,
@@ -1620,6 +1633,7 @@ export class UnifiedAvbdThinShellSolver {
           lateralOffsetMm: 0,
           isSubAnchor: false,
           baseWorkingLengthMm: cl.baseWorkingLengthMm,
+          cutLengthMm: cl.cutLengthMm,
           normalSignB,
           kClasp: kCenter,
           betaClasp: (cl.kind === 'tri_glide' ? 0.012 : 0.005) * this.dampingScale,
@@ -1690,6 +1704,9 @@ export class UnifiedAvbdThinShellSolver {
               initialDistM: Math.max(cl.restGapM, sInitDist),
               baseLocalXA: cl.localXA,
               baseLocalYA: cl.localYA,
+              baseLocalXB: cl.localXB,
+              baseLocalYB: cl.localYB,
+              barWidthMm: cl.barWidthMm,
               adjustRangeMm: cl.adjustRangeMm ?? 0,
               slots: cl.slots ?? 0,
               adjustAxisAngleRad: cl.adjustAxisAngleRad ?? 0,
@@ -1698,6 +1715,7 @@ export class UnifiedAvbdThinShellSolver {
               lateralOffsetMm: sub.lateralOffsetMm,
               isSubAnchor: true,
               baseWorkingLengthMm: cl.baseWorkingLengthMm,
+              cutLengthMm: cl.cutLengthMm,
               normalSignB: sNormalSignB,
               kClasp: kSub,
               betaClasp: 0.012 * this.dampingScale,
@@ -1864,6 +1882,55 @@ export class UnifiedAvbdThinShellSolver {
 
     // 6. Vertex -> Paired Closures (extracted so live slot/length re-anchoring rebuilds incidence in O(V+C))
     this.rebuildClosureIncidence();
+    this.rebuildParkedTailMask();
+  }
+
+  /**
+   * Marks excess strap-tail vertices past an engaged `tri_glide` crossbar as kinematically parked:
+   * those crossed/tail triangles are rendered analytically as crisp S-threaded webbing + brass tip clamp,
+   * so excluding them from free gravity sag & self-contact eliminates crossing artifacts completely!
+   */
+  private rebuildParkedTailMask(): void {
+    this.parkedTailVertex.fill(0);
+    const rest = this.solverIr.restCoordsMm;
+    for (const cl of this.closures) {
+      if (cl.isSubAnchor || cl.kind !== 'tri_glide' || !cl.engaged) continue;
+      if (cl.baseLocalXA === undefined || cl.baseLocalYA === undefined) continue;
+      const ax = Math.cos(cl.adjustAxisAngleRad);
+      const ay = Math.sin(cl.adjustAxisAngleRad);
+      const tx = -ay;
+      const ty = ax;
+      const halfBand = Math.max(14, (cl.barWidthMm ?? 46) * 0.72);
+      const pA = this.solverIr.panels.find((p) => p.panelName === cl.panelA);
+      if (pA) {
+        const vEnd = pA.vertexOffset + pA.vertexCount;
+        for (let origV = pA.vertexOffset; origV < vEnd; origV += 1) {
+          const rx = rest[origV * 2];
+          const ry = rest[origV * 2 + 1];
+          const dx = rx - cl.baseLocalXA;
+          const dy = ry - cl.baseLocalYA;
+          const along = dx * ax + dy * ay;
+          const across = Math.abs(dx * tx + dy * ty);
+          if (along > cl.activeOffsetMm + 2.5 && across <= halfBand) {
+            this.parkedTailVertex[this.dofOfVertex[origV]] = 1;
+          }
+        }
+      }
+      if (cl.panelA === cl.panelB && cl.baseLocalXB !== undefined && cl.baseLocalYB !== undefined && pA) {
+        const vEnd = pA.vertexOffset + pA.vertexCount;
+        for (let origV = pA.vertexOffset; origV < vEnd; origV += 1) {
+          const rx = rest[origV * 2];
+          const ry = rest[origV * 2 + 1];
+          const dx = rx - cl.baseLocalXB;
+          const dy = ry - cl.baseLocalYB;
+          const along = dx * ax + dy * ay;
+          const across = Math.abs(dx * tx + dy * ty);
+          if (along > 2.5 && across <= halfBand) {
+            this.parkedTailVertex[this.dofOfVertex[origV]] = 1;
+          }
+        }
+      }
+    }
   }
 
   private rebuildClosureIncidence(): void {
@@ -2098,6 +2165,7 @@ export class UnifiedAvbdThinShellSolver {
         this.setClosureAdjustment(cl.name, cl.initialOffsetMm);
       }
     }
+    this.rebuildParkedTailMask();
     for (const dp of this.dartPairs) {
       dp.mu = dp.baseMu;
       dp.lx = 0;
@@ -2262,6 +2330,10 @@ export class UnifiedAvbdThinShellSolver {
         cl.baseWorkingLengthMm !== undefined
           ? Number((cl.baseWorkingLengthMm + cl.activeOffsetMm).toFixed(1))
           : undefined;
+      const tailLen =
+        cl.cutLengthMm !== undefined && effLen !== undefined
+          ? Number(Math.max(0, cl.cutLengthMm - effLen).toFixed(1))
+          : undefined;
       const entry: ClosureLiveState = {
         name: cl.name,
         kind: cl.kind,
@@ -2278,6 +2350,9 @@ export class UnifiedAvbdThinShellSolver {
           : {}),
         ...(cl.baseWorkingLengthMm !== undefined
           ? { baseWorkingLengthMm: cl.baseWorkingLengthMm, effectiveLengthMm: effLen }
+          : {}),
+        ...(cl.cutLengthMm !== undefined
+          ? { cutLengthMm: cl.cutLengthMm, tailLengthMm: tailLen }
           : {}),
         stackThicknessMm: Number(Math.max(0, (cl.restGapM - cl.baseClothHalfSumM) * 1000).toFixed(2)),
       };
@@ -2387,11 +2462,51 @@ export class UnifiedAvbdThinShellSolver {
 
     if (topologyChanged) {
       this.rebuildClosureIncidence();
+      this.rebuildParkedTailMask();
     }
     if (changed) {
       this.stableFrameStreak = 0;
     }
     return changed;
+  }
+
+  setClosureEngaged(closureName: string, engaged: boolean): boolean {
+    const matching = this.closures.filter((c) => c.name === closureName);
+    if (matching.length === 0) return false;
+    const pos = this.pos;
+    for (const cl of matching) {
+      if (engaged) {
+        cl.engaged = true;
+        cl.manualLockedOpen = false;
+        cl.rearmRequired = false;
+        cl.cooldownSec = 0;
+      } else {
+        const wasEngaged = cl.engaged;
+        cl.engaged = false;
+        cl.manualLockedOpen = true;
+        cl.rearmRequired = true;
+        cl.cooldownSec = 0.4;
+        cl.lastTensionN = 0;
+        if (wasEngaged) {
+          const [nx, ny, nz] = this.evalClosureSideBNormal(cl);
+          const isBtn = cl.kind === 'button' || cl.kind === 'tack_button' || cl.kind === 'tri_glide';
+          const kick = isBtn ? 0.14 : 0.08;
+          for (const v of [cl.a0, cl.a1, cl.a2]) {
+            if (!this.pinnedVertices.has(v)) {
+              this.vel[v * 3] += nx * kick;
+              this.vel[v * 3 + 1] += ny * kick;
+              this.vel[v * 3 + 2] += nz * kick;
+              pos[v * 3] += nx * 0.0018;
+              pos[v * 3 + 1] += ny * 0.0018;
+              pos[v * 3 + 2] += nz * 0.0018;
+            }
+          }
+        }
+      }
+    }
+    this.rebuildParkedTailMask();
+    this.stableFrameStreak = 0;
+    return true;
   }
 
   setAllClosuresEngaged(engaged: boolean): void {
@@ -2444,6 +2559,7 @@ export class UnifiedAvbdThinShellSolver {
         }
       }
     }
+    this.rebuildParkedTailMask();
     this.stableFrameStreak = 0;
   }
 
@@ -2862,6 +2978,14 @@ export class UnifiedAvbdThinShellSolver {
       };
       for (let k = 0; k < this.activeVtCount; k += 1) {
         const c = this.vtContacts[k];
+        if (
+          this.parkedTailVertex[c.v] ||
+          this.parkedTailVertex[c.a] ||
+          this.parkedTailVertex[c.b] ||
+          this.parkedTailVertex[c.c]
+        ) {
+          continue;
+        }
         linkVt(c.v, k, 0);
         if (c.w0 > 1e-4) linkVt(c.a, k, 1);
         if (c.w1 > 1e-4) linkVt(c.b, k, 2);
@@ -4277,11 +4401,14 @@ export class UnifiedAvbdThinShellSolver {
           continue;
         }
 
-        const vx = vel[i3] * velCarry;
-        const vy = vel[i3 + 1] * velCarry;
-        const vz = vel[i3 + 2] * velCarry;
-        const localGy =
-          lOrder > 0
+        const isParkedTail = this.parkedTailVertex[i] === 1;
+        const effCarry = isParkedTail ? velCarry * 0.32 : velCarry;
+        const vx = vel[i3] * effCarry;
+        const vy = vel[i3 + 1] * effCarry;
+        const vz = vel[i3 + 2] * effCarry;
+        const localGy = isParkedTail
+          ? 0
+          : lOrder > 0
             ? gY * (0.08 + 0.92 * smoothstep((this.simTimeSeconds - layerStartSec) / 0.22))
             : effGy;
 

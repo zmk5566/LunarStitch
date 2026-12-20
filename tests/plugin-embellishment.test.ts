@@ -370,17 +370,28 @@ test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu for
   const tightBelly = tightSnap.closureStates?.find((c) => c.name === 'belly_clasp');
   assert.equal(tightBelly?.activeOffsetMm, -22);
   assert.equal(tightBelly?.effectiveLengthMm, 218);
+  assert.equal(tightBelly?.cutLengthMm, 280);
+  assert.equal(tightBelly?.tailLengthMm, 62);
+  assert.equal((tightBelly?.effectiveLengthMm ?? 0) + (tightBelly?.tailLengthMm ?? 0), tightBelly?.cutLengthMm);
   const afterTight = rt.physics!.stepMany(50)!;
   const tightTension = afterTight.closureStates?.find((c) => c.name === 'belly_clasp')?.tensionN ?? 0;
 
   const looseSnap = rt.physics!.setClosureAdjustment('belly_clasp', +22)!;
-  assert.equal(looseSnap.closureStates?.find((c) => c.name === 'belly_clasp')?.effectiveLengthMm, 262);
+  const looseBelly = looseSnap.closureStates?.find((c) => c.name === 'belly_clasp');
+  assert.equal(looseBelly?.effectiveLengthMm, 262);
+  assert.equal(looseBelly?.tailLengthMm, 18);
   const afterLoose = rt.physics!.stepMany(50)!;
   const looseTension = afterLoose.closureStates?.find((c) => c.name === 'belly_clasp')?.tensionN ?? 0;
   assert.ok(
     tightTension > looseTension,
     `Tight (-22mm, 218mm) belt tension (${tightTension.toFixed(2)}N) should exceed Loose (+22mm, 262mm) (${looseTension.toFixed(2)}N)`,
   );
+
+  // Verify independent single-buckle release/fasten (`setClosureEngaged`) leaves sibling buckle engaged
+  const relChest = rt.physics!.setClosureEngaged('chest_clasp', false)!;
+  assert.equal(relChest.closureStates?.find((c) => c.name === 'chest_clasp')?.engaged, false);
+  assert.equal(relChest.closureStates?.find((c) => c.name === 'belly_clasp')?.engaged, true);
+  rt.physics!.setClosureEngaged('chest_clasp', true);
 
   // Verify standalone `tack_button` closure kind remains independently supported alongside `tri_glide`
   const tackSource = dogCoatSource.replace(

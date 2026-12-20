@@ -331,6 +331,8 @@ export interface CompiledClosure {
   tailAllowanceMm?: number;
   /** Nominal effective working strap length in mm at activeOffsetMm = 0. */
   baseWorkingLengthMm?: number;
+  /** Full 2D cut length (mm) along `adjustAxisAngleRad` (working length + tail length = cutLengthMm). */
+  cutLengthMm?: number;
 }
 
 export interface CompiledOverlay {
@@ -834,6 +836,8 @@ export interface SolverClosurePair {
   barWidthMm?: number;
   /** Nominal working strap length in mm at activeOffsetMm = 0. */
   baseWorkingLengthMm?: number;
+  /** Full 2D strap cut length (mm) for exact material conservation (L_working + L_tail = L_cut). */
+  cutLengthMm?: number;
   /** Orientation sign (+1 or -1) aligning panelA's transverse axis with panelB's transverse axis in 3D. */
   lateralSignB?: 1 | -1;
   /** Optional lateral crossbar anchors distributing tension evenly across a wide `tri_glide` strap. */

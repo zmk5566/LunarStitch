@@ -201,6 +201,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const [draftShow3D, setDraftShow3D] = useState(true);
   const [ornamentRev, setOrnamentRev] = useState(0);
   const [selectedOrnamentId, setSelectedOrnamentId] = useState<string | null>(null);
+  const [selectedClosureName, setSelectedClosureName] = useState<string | null>(null);
   const [pinOrnamentTarget, setPinOrnamentTarget] = useState<OrnamentBrushTarget | null>(null);
   const draftBaselineRef = useRef<StudioSnapshot | null>(null);
   const draftSeqRef = useRef(0);
@@ -1890,6 +1891,26 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     if (nextSnap) setPhysicsSnapshot(nextSnap);
     if (!simRunning) setSimRunning(true);
   }, [runtime, simRunning, solverMode]);
+
+  const handleToggleClosureEngaged = useCallback(
+    (closureName: string, engaged: boolean) => {
+      const svc = runtime.physics;
+      if (!svc) return;
+      let snap = svc.getLastSnapshot();
+      if (!snap) {
+        setSolverMode('interactive');
+        svc.setMode('interactive');
+        snap = svc.initializeFromScene({ mode: 'interactive' });
+        if (snap) setPhysicsSnapshot(snap);
+      } else if (solverMode === 'pro') {
+        setSolverMode('interactive');
+      }
+      const nextSnap = svc.setClosureEngaged(closureName, engaged);
+      if (nextSnap) setPhysicsSnapshot(nextSnap);
+      if (!simRunning) setSimRunning(true);
+    },
+    [runtime, simRunning, solverMode],
+  );
 
   const handleAdjustClosure = useCallback(
     (closureName: string, offsetMm: number, stackThicknessMm?: number) => {
@@ -4364,7 +4385,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                           style={{
                                             fontFamily: 'var(--mono)',
                                             fontSize: 11,
-                                            color: 'var(--text-muted)',
+                                            color: 'var(--muted)',
                                           }}
                                         >
                                           {effLen !== undefined
@@ -4411,7 +4432,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                             display: 'flex',
                                             justifyContent: 'space-between',
                                             fontSize: 10.5,
-                                            color: 'var(--text-muted)',
+                                            color: 'var(--muted)',
                                           }}
                                         >
                                           <span>Range ±{halfRange.toFixed(0)}mm</span>
@@ -4427,7 +4448,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                             alignItems: 'center',
                                             gap: 8,
                                             fontSize: 11,
-                                            color: 'var(--text-muted)',
+                                            color: 'var(--muted)',
                                           }}
                                         >
                                           <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
@@ -5989,6 +6010,11 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     onPinOrnamentSurface={handlePinOrnamentSurface}
                     onCancelPinOrnament={() => setPinOrnamentTarget(null)}
                     onSelectOrnament={setSelectedOrnamentId}
+                    selectedClosureName={selectedClosureName}
+                    onSelectClosure={setSelectedClosureName}
+                    onAdjustClosure={handleAdjustClosure}
+                    onToggleClosureEngaged={handleToggleClosureEngaged}
+                    onSaveClosureAdjustments={() => void handleSaveClosureAdjustmentsToPattern()}
                   />
                 </div>
               )}
@@ -6072,6 +6098,11 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     onPinOrnamentSurface={handlePinOrnamentSurface}
                     onCancelPinOrnament={() => setPinOrnamentTarget(null)}
                     onSelectOrnament={setSelectedOrnamentId}
+                    selectedClosureName={selectedClosureName}
+                    onSelectClosure={setSelectedClosureName}
+                    onAdjustClosure={handleAdjustClosure}
+                    onToggleClosureEngaged={handleToggleClosureEngaged}
+                    onSaveClosureAdjustments={() => void handleSaveClosureAdjustmentsToPattern()}
                   />
                 </div>
               )}

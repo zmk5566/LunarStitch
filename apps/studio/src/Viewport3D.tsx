@@ -39,6 +39,7 @@ import { linearRgbToHex } from './source-patcher.ts';
 import {
   applySeamCreaseNormals,
   compileCraftVisuals,
+  computeMaskedPanelIndicesForClosures,
   createArchedStitchGeometry,
   createButtonholeSlitGeometry,
   createButtonShankGeometry,
@@ -51,9 +52,11 @@ import {
   createPrickingPunchGeometry,
   createSeamBridgeGeometry,
   createShirtButtonGeometry,
+  createStrapTipClampGeometry,
   createTackButtonGeometry,
   createTriGlideFrameGeometry,
   createTriGlideKeeperGeometry,
+  createTriGlideWebbingGeometry,
   createTuckLockBoxGeometry,
   createTuckLockTongueGeometry,
   createTurnLockBezelGeometry,
@@ -158,6 +161,11 @@ interface Viewport3DProps {
   onPinOrnamentSurface?: (panelName: string, localXMm: number, localYMm: number) => void;
   onCancelPinOrnament?: () => void;
   onSelectOrnament?: (id: string | null) => void;
+  selectedClosureName?: string | null;
+  onSelectClosure?: (closureName: string | null) => void;
+  onAdjustClosure?: (closureName: string, offsetMm: number, stackThicknessMm?: number) => void;
+  onToggleClosureEngaged?: (closureName: string, engaged: boolean) => void;
+  onSaveClosureAdjustments?: () => void;
 }
 
 const STRAIN_STOPS = {
@@ -372,11 +380,17 @@ export function Viewport3D({
   onPinOrnamentSurface,
   onCancelPinOrnament,
   onSelectOrnament,
+  selectedClosureName = null,
+  onSelectClosure,
+  onAdjustClosure,
+  onToggleClosureEngaged,
+  onSaveClosureAdjustments,
 }: Viewport3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stlInputRef = useRef<HTMLInputElement | null>(null);
   const [showLandmarks, setShowLandmarks] = useState(true);
   const [showStitches, setShowStitches] = useState(true);
+  const [hoveredClosureName, setHoveredClosureName] = useState<string | null>(null);
   const [internalArmMode, setInternalArmMode] = useState<MannequinArmMode>(
     mannequin?.defaultArmMode ?? 'off',
   );
@@ -438,6 +452,8 @@ export function Viewport3D({
     Map<string, { mesh: THREE.Mesh; restCenter: [number, number, number] }>
   >(new Map());
   const closureMeshListRef = useRef<ClosureMeshEntry[]>([]);
+  const closureMaskSigRef = useRef<string>('');
+  const hoveredClosureRef = useRef<string | null>(null);
   const ornamentGroupRef = useRef<THREE.Group | null>(null);
   const ornamentMeshMapRef = useRef<Map<string, RenderedOrnamentEntry>>(new Map());
   const baseNormalsCacheRef = useRef<Map<string, Float32Array>>(new Map());
@@ -457,6 +473,7 @@ export function Viewport3D({
     onEndGrab,
     onPinOrnamentSurface,
     onSelectOrnament,
+    onSelectClosure,
   });
   latestRef.current = {
     ir,
@@ -471,6 +488,7 @@ export function Viewport3D({
     onEndGrab,
     onPinOrnamentSurface,
     onSelectOrnament,
+    onSelectClosure,
   };
 
   useEffect(() => {
@@ -732,6 +750,40 @@ export function Viewport3D({
         latestRef.current;
       if (!currentIr) return;
 
+      // Check direct 3D hover on clickable closures (Tri-Glide sliders, tack buttons, clasps) first!
+      if (closureMeshListRef.current.length > 0 && !latestRef.current.pinOrnamentMode) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        const closureTargets: THREE.Object3D[] = [];
+        for (const entry of closureMeshListRef.current) {
+          if (entry.hitMesh) closureTargets.push(entry.hitMesh);
+          closureTargets.push(entry.partA, entry.partB);
+          if (entry.tipClampMesh && entry.tipClampMesh.visible) closureTargets.push(entry.tipClampMesh);
+        }
+        const clHits = raycaster.intersectObjects(closureTargets, false);
+        if (clHits.length > 0) {
+          const hitName = String(clHits[0].object.userData.closureName ?? '');
+          if (hitName) {
+            renderer.domElement.style.cursor = 'pointer';
+            if (hoveredClosureRef.current !== hitName) {
+              hoveredClosureRef.current = hitName;
+              setHoveredClosureName(hitName);
+            }
+            if (lastHoverPanel !== null) {
+              lastHoverPanel = null;
+              emitHover(null);
+            }
+            return;
+          }
+        }
+      }
+      if (hoveredClosureRef.current !== null) {
+        hoveredClosureRef.current = null;
+        setHoveredClosureName(null);
+      }
+
       const hits = castToPanels(e);
       if (hits.length > 0 && hits[0].face) {
         const hit = hits[0];
@@ -773,6 +825,10 @@ export function Viewport3D({
     const onPointerLeave = () => {
       isPointerDown = false;
       finishGrab();
+      if (hoveredClosureRef.current !== null) {
+        hoveredClosureRef.current = null;
+        setHoveredClosureName(null);
+      }
       if (lastHoverPanel !== null) {
         lastHoverPanel = null;
         renderer.domElement.style.cursor = 'grab';
@@ -816,7 +872,29 @@ export function Viewport3D({
         return;
       }
 
-      // Check direct click on a 3D ornament mesh first
+      // Check direct click on a 3D closure buckle (Tri-Glide / Tack Button / Clasp) first!
+      if (closureMeshListRef.current.length > 0) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        const closureTargets: THREE.Object3D[] = [];
+        for (const entry of closureMeshListRef.current) {
+          if (entry.hitMesh) closureTargets.push(entry.hitMesh);
+          closureTargets.push(entry.partA, entry.partB);
+          if (entry.tipClampMesh && entry.tipClampMesh.visible) closureTargets.push(entry.tipClampMesh);
+        }
+        const clHits = raycaster.intersectObjects(closureTargets, false);
+        if (clHits.length > 0) {
+          const hitName = String(clHits[0].object.userData.closureName ?? '');
+          if (hitName) {
+            latestRef.current.onSelectClosure?.(hitName);
+            return;
+          }
+        }
+      }
+
+      // Check direct click on a 3D ornament mesh
       if (ornamentMeshMapRef.current.size > 0) {
         const rect = renderer.domElement.getBoundingClientRect();
         pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -839,6 +917,8 @@ export function Viewport3D({
       if (hits.length > 0) {
         const panelName = String(hits[0].object.userData.panelName ?? '');
         latestRef.current.onSelectPanel(panelName || null);
+      } else {
+        latestRef.current.onSelectClosure?.(null);
       }
     };
 
@@ -967,6 +1047,7 @@ export function Viewport3D({
     seamBridgeListRef.current = [];
     supportFormMeshMapRef.current.clear();
     closureMeshListRef.current = [];
+    closureMaskSigRef.current = '';
     stitchMeshRef.current = null;
     punchMeshRef.current = null;
     hardwareMeshRef.current = null;
@@ -1553,6 +1634,18 @@ export function Viewport3D({
           (physicsSnapshot?.closureStates ?? []).map((s) => [s.name, s]),
         );
         for (const cl of craft.closures) {
+          const hitGeo = new THREE.BoxGeometry(1, 1, 1);
+          const hitMat = new THREE.MeshBasicMaterial({
+            transparent: true,
+            opacity: 0,
+            depthWrite: false,
+            colorWrite: false,
+          });
+          const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+          hitMesh.userData.closureName = cl.name;
+          hitMesh.renderOrder = 20;
+          group.add(hitMesh);
+
           if (cl.kind === 'tri_glide') {
             const brassMat = new THREE.MeshPhysicalMaterial({
               color: cl.colorHex,
@@ -1563,13 +1656,38 @@ export function Viewport3D({
             });
             const frameMesh = new THREE.Mesh(createTriGlideFrameGeometry(), brassMat);
             frameMesh.renderOrder = 13;
+            frameMesh.userData.closureName = cl.name;
             const keeperMesh = new THREE.Mesh(createTriGlideKeeperGeometry(), brassMat.clone());
             keeperMesh.renderOrder = 12;
-            group.add(frameMesh, keeperMesh);
+            keeperMesh.userData.closureName = cl.name;
+            const tipClampMesh = new THREE.Mesh(createStrapTipClampGeometry(), brassMat.clone());
+            tipClampMesh.renderOrder = 13;
+            tipClampMesh.userData.closureName = cl.name;
+
+            // Analytic S-threaded webbing + curved tail sharing panelA's exact PBR fabric material!
+            const srcPanelMesh = panelObjectMapRef.current.get(cl.panelA);
+            const webMat = srcPanelMesh?.material
+              ? (Array.isArray(srcPanelMesh.material)
+                  ? srcPanelMesh.material[0].clone()
+                  : srcPanelMesh.material.clone())
+              : new THREE.MeshStandardMaterial({
+                  color: 0x4b6052,
+                  roughness: 0.85,
+                  metalness: 0.02,
+                });
+            if ('side' in webMat) (webMat as THREE.Material).side = THREE.DoubleSide;
+            const webbingMesh = new THREE.Mesh(createTriGlideWebbingGeometry(), webMat);
+            webbingMesh.renderOrder = 12;
+            webbingMesh.userData.closureName = cl.name;
+
+            group.add(frameMesh, keeperMesh, webbingMesh, tipClampMesh);
             closureMeshListRef.current.push({
               spec: cl,
               partA: frameMesh,
               partB: keeperMesh,
+              webbingMesh,
+              tipClampMesh,
+              hitMesh,
             });
             continue;
           }
@@ -1595,11 +1713,13 @@ export function Viewport3D({
             const slitGeo = createButtonholeSlitGeometry();
             const slitMesh = new THREE.Mesh(slitGeo, slitMat);
             slitMesh.renderOrder = 11;
+            slitMesh.userData.closureName = cl.name;
             const extraSlitMeshes: THREE.Mesh[] = [];
             const slotCount = cl.slotPointsA?.length ?? 1;
             for (let s = 1; s < slotCount; s += 1) {
               const extra = new THREE.Mesh(slitGeo, slitMat);
               extra.renderOrder = 11;
+              extra.userData.closureName = cl.name;
               group.add(extra);
               extraSlitMeshes.push(extra);
             }
@@ -1608,14 +1728,17 @@ export function Viewport3D({
               btnMat,
             );
             buttonMesh.renderOrder = 13;
+            buttonMesh.userData.closureName = cl.name;
             const shankMesh = new THREE.Mesh(createButtonShankGeometry(), shankMat);
             shankMesh.renderOrder = 12;
+            shankMesh.userData.closureName = cl.name;
             group.add(slitMesh, buttonMesh, shankMesh);
             closureMeshListRef.current.push({
               spec: cl,
               partA: slitMesh,
               partB: buttonMesh,
               latchMesh: shankMesh,
+              hitMesh,
               ...(extraSlitMeshes.length > 0 ? { extraSlitMeshes } : {}),
             });
             continue;
@@ -1631,38 +1754,48 @@ export function Viewport3D({
           if (cl.kind === 'tuck_lock') {
             const tongueMesh = new THREE.Mesh(createTuckLockTongueGeometry(), matA);
             tongueMesh.renderOrder = 12;
+            tongueMesh.userData.closureName = cl.name;
             const boxMesh = new THREE.Mesh(createTuckLockBoxGeometry(), matB);
             boxMesh.renderOrder = 11;
+            boxMesh.userData.closureName = cl.name;
             group.add(tongueMesh, boxMesh);
             closureMeshListRef.current.push({
               spec: cl,
               partA: tongueMesh,
               partB: boxMesh,
+              hitMesh,
             });
           } else if (cl.kind === 'turn_lock') {
             const bezelMesh = new THREE.Mesh(createTurnLockBezelGeometry(), matA);
             bezelMesh.renderOrder = 12;
+            bezelMesh.userData.closureName = cl.name;
             const postMesh = new THREE.Mesh(createCraftRivetGeometry(), matB);
             postMesh.renderOrder = 11;
+            postMesh.userData.closureName = cl.name;
             const latchMesh = new THREE.Mesh(createTurnLockLatchGeometry(), matA.clone());
             latchMesh.renderOrder = 13;
+            latchMesh.userData.closureName = cl.name;
             group.add(bezelMesh, postMesh, latchMesh);
             closureMeshListRef.current.push({
               spec: cl,
               partA: bezelMesh,
               partB: postMesh,
               latchMesh,
+              hitMesh,
             });
           } else {
             const socketMesh = new THREE.Mesh(createMagneticSnapSocketGeometry(), matA);
             socketMesh.renderOrder = 11;
+            socketMesh.userData.closureName = cl.name;
             const studMesh = new THREE.Mesh(createMagneticSnapStudGeometry(), matB);
             studMesh.renderOrder = 11;
+            studMesh.userData.closureName = cl.name;
             group.add(socketMesh, studMesh);
             closureMeshListRef.current.push({
               spec: cl,
               partA: socketMesh,
               partB: studMesh,
+              hitMesh,
             });
           }
         }
@@ -1673,6 +1806,24 @@ export function Viewport3D({
           engagedMap,
           liveStateMap,
         );
+        // Apply hybrid cloth-tail index masking for any initially engaged `tri_glide` sliders!
+        const initMaskSig = craft.closures
+          .filter((c) => c.kind === 'tri_glide')
+          .map((c) => {
+            const st = liveStateMap.get(c.name);
+            return `${c.name}:${st?.engaged ?? c.initiallyClosed}:${(st?.activeOffsetMm ?? c.activeOffsetMm ?? 0).toFixed(1)}`;
+          })
+          .join('|');
+        closureMaskSigRef.current = initMaskSig;
+        if (initMaskSig) {
+          for (const pm of currentMeshes) {
+            const masked = computeMaskedPanelIndicesForClosures(pm, craft.closures, liveStateMap);
+            const mesh = panelObjectMapRef.current.get(pm.panelName);
+            if (mesh && masked) {
+              mesh.geometry.setIndex(new THREE.BufferAttribute(masked, 1));
+            }
+          }
+        }
       }
 
       const manCenterZ =
@@ -1932,6 +2083,26 @@ export function Viewport3D({
           engagedMap,
           liveStateMap,
         );
+        const nextMaskSig = craft.closures
+          .filter((c) => c.kind === 'tri_glide')
+          .map((c) => {
+            const st = liveStateMap.get(c.name);
+            return `${c.name}:${st?.engaged ?? c.initiallyClosed}:${(st?.activeOffsetMm ?? c.activeOffsetMm ?? 0).toFixed(1)}`;
+          })
+          .join('|');
+        if (nextMaskSig !== closureMaskSigRef.current) {
+          closureMaskSigRef.current = nextMaskSig;
+          for (const pm of panelMeshes) {
+            const mesh = panelObjectMapRef.current.get(pm.panelName);
+            if (!mesh) continue;
+            const masked = computeMaskedPanelIndicesForClosures(pm, craft.closures, liveStateMap);
+            if (masked) {
+              mesh.geometry.setIndex(new THREE.BufferAttribute(masked, 1));
+            } else {
+              mesh.geometry.setIndex(pm.indices);
+            }
+          }
+        }
       }
     }
 
@@ -2005,6 +2176,32 @@ export function Viewport3D({
       }
     }
   }, [panelMeshes, strainFields, displayMode, showStitches, mannequin, physicsSnapshot, arrangementMode]);
+
+  // Apply warm brass emissive highlight to hovered or selected 3D closure hardware!
+  useEffect(() => {
+    for (const entry of closureMeshListRef.current) {
+      const isSelected = selectedClosureName === entry.spec.name;
+      const isHovered = hoveredClosureName === entry.spec.name;
+      const meshes = [entry.partA, entry.partB, entry.tipClampMesh].filter(
+        (m): m is THREE.Mesh => Boolean(m),
+      );
+      for (const m of meshes) {
+        const mat = m.material as THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial | undefined;
+        if (mat && 'emissive' in mat && mat.emissive) {
+          if (isSelected) {
+            mat.emissive.setHex(0x8c5a12);
+            mat.emissiveIntensity = 0.65;
+          } else if (isHovered) {
+            mat.emissive.setHex(0x633f0d);
+            mat.emissiveIntensity = 0.42;
+          } else {
+            mat.emissive.setHex(0x000000);
+            mat.emissiveIntensity = 0;
+          }
+        }
+      }
+    }
+  }, [selectedClosureName, hoveredClosureName, physicsSnapshot]);
 
   // Rebuild lightweight 3D ornament meshes ONLY when placements, geometry, or topology change
   // (never resets camera or rebuilds the garment/mannequin scene!)
@@ -2607,6 +2804,188 @@ export function Viewport3D({
             </div>
           </div>
         )}
+
+        {/* Compact hover badge when pointing at a clickable 3D closure buckle */}
+        {!proSolving &&
+          hoveredClosureName &&
+          hoveredClosureName !== selectedClosureName &&
+          ir?.closures?.[hoveredClosureName] &&
+          (() => {
+            const cl = ir.closures[hoveredClosureName];
+            const st = physicsSnapshot?.closureStates?.find((s) => s.name === cl.name);
+            const label = cl.name
+              .split('_')
+              .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+              .join(' ');
+            const effLen =
+              st?.effectiveLengthMm ??
+              (cl.baseWorkingLengthMm !== undefined
+                ? cl.baseWorkingLengthMm + (st?.activeOffsetMm ?? cl.activeOffsetMm ?? 0)
+                : undefined);
+            return (
+              <div
+                style={{
+                  position: 'absolute',
+                  bottom: 12,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  zIndex: 24,
+                  pointerEvents: 'none',
+                  background: 'var(--surface)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 8,
+                  padding: '5px 11px',
+                  fontSize: 11.5,
+                  color: 'var(--text)',
+                  boxShadow: '0 8px 20px rgba(0,0,0,0.45)',
+                  whiteSpace: 'nowrap',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <strong style={{ color: 'var(--accent)' }}>{label}</strong>
+                {effLen !== undefined && (
+                  <span style={{ fontFamily: 'var(--mono)', color: 'var(--muted)' }}>
+                    {effLen.toFixed(0)}mm
+                  </span>
+                )}
+                <span style={{ color: 'var(--muted)' }}>· Click to adjust</span>
+              </div>
+            );
+          })()}
+
+        {/* Direct-Manipulation Floating 3D Buckle Quick-Adjust Bar (solid opaque, zero clutter) */}
+        {!proSolving &&
+          selectedClosureName &&
+          ir?.closures?.[selectedClosureName] &&
+          (() => {
+            const cl = ir.closures[selectedClosureName];
+            const live = physicsSnapshot?.closureStates?.find((s) => s.name === cl.name);
+            const engaged = live?.engaged ?? cl.initiallyClosed;
+            const range = cl.adjustRangeMm ?? 0;
+            const halfRange = range * 0.5;
+            const curOff = live?.activeOffsetMm ?? cl.activeOffsetMm ?? 0;
+            const baseLen = live?.baseWorkingLengthMm ?? cl.baseWorkingLengthMm;
+            const cutLen = live?.cutLengthMm ?? cl.cutLengthMm;
+            const effLen = baseLen !== undefined ? baseLen + curOff : undefined;
+            const tailLen =
+              cutLen !== undefined && effLen !== undefined
+                ? Math.max(0, cutLen - effLen)
+                : undefined;
+            const label = cl.name
+              .split('_')
+              .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+              .join(' ');
+            const hasUnsaved = Math.abs(curOff - (cl.activeOffsetMm ?? 0)) > 0.35;
+            return (
+              <div
+                role="dialog"
+                aria-label={`${label} quick adjuster`}
+                onPointerDown={(e) => e.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  bottom: 12,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  zIndex: 25,
+                  background: 'var(--surface)',
+                  border: '1px solid var(--accent)',
+                  borderRadius: 10,
+                  padding: '8px 12px',
+                  boxShadow: '0 12px 30px rgba(0,0,0,0.58)',
+                  minWidth: 320,
+                  maxWidth: 'min(480px, calc(100% - 24px))',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 7,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    fontSize: 12,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <strong style={{ color: 'var(--accent)' }}>{label}</strong>
+                    <span style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--muted)' }}>
+                      {effLen !== undefined ? `${effLen.toFixed(0)}mm` : `${curOff >= 0 ? '+' : ''}${curOff.toFixed(1)}mm`}
+                      {tailLen !== undefined ? ` · Tail ${tailLen.toFixed(0)}mm` : ''}
+                      {live && engaged ? ` · ${live.tensionN.toFixed(1)}N` : ''}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    {onToggleClosureEngaged && (
+                      <button
+                        type="button"
+                        className={engaged ? '' : 'primary'}
+                        style={{ padding: '2px 8px', fontSize: 11 }}
+                        onClick={() => onToggleClosureEngaged(cl.name, !engaged)}
+                      >
+                        {engaged ? 'Release' : 'Fasten'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label="Close buckle adjuster"
+                      style={{ padding: '2px 7px', fontSize: 11 }}
+                      onClick={() => onSelectClosure?.(null)}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+
+                {range > 1e-3 && onAdjustClosure && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div className="segmented-control" style={{ flexShrink: 0 }}>
+                      {[
+                        { label: 'Tight', off: -halfRange },
+                        { label: 'Std', off: 0 },
+                        { label: 'Loose', off: halfRange },
+                      ].map((p) => (
+                        <button
+                          key={p.label}
+                          type="button"
+                          className={Math.abs(curOff - p.off) < 1.2 ? 'active' : ''}
+                          style={{ padding: '2px 7px', fontSize: 11 }}
+                          onClick={() => onAdjustClosure(cl.name, p.off)}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="control-stack" style={{ flex: 1, minWidth: 0 }}>
+                      <input
+                        type="range"
+                        aria-label={`${label} working length`}
+                        min={-halfRange}
+                        max={halfRange}
+                        step={0.5}
+                        value={curOff}
+                        onChange={(e) => onAdjustClosure(cl.name, Number(e.target.value))}
+                        style={{ width: '100%', minWidth: 0 }}
+                      />
+                    </div>
+                    {hasUnsaved && onSaveClosureAdjustments && (
+                      <button
+                        type="button"
+                        className="primary"
+                        style={{ padding: '3px 8px', fontSize: 11, flexShrink: 0 }}
+                        onClick={onSaveClosureAdjustments}
+                      >
+                        Save 2D
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
         <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
       </div>
