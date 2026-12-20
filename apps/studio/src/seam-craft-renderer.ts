@@ -120,7 +120,7 @@ export interface BoundClosureTrackSample {
 
 export interface BoundClosureVisual {
   name: string;
-  kind: 'magnetic_snap' | 'tuck_lock' | 'turn_lock' | 'button' | 'tack_button';
+  kind: 'magnetic_snap' | 'tuck_lock' | 'turn_lock' | 'button' | 'tack_button' | 'tri_glide';
   panelA: string;
   pointA: BoundSurfacePoint;
   tangentA: BoundSurfacePoint;
@@ -128,6 +128,10 @@ export interface BoundClosureVisual {
   pointB: BoundSurfacePoint;
   tangentB: BoundSurfacePoint;
   radiusM: number;
+  /** Cross-strap hardware width in meters (for rectangular `tri_glide` frames). */
+  widthM?: number;
+  /** Along-strap hardware length in meters (for rectangular `tri_glide` frames). */
+  lengthM?: number;
   normalOffsetAM: number;
   normalOffsetBM: number;
   /** Outward sign (+1 or -1) aligning side A's base normal toward the exterior (+Z away from B). */
@@ -138,7 +142,7 @@ export interface BoundClosureVisual {
   initiallyClosed: boolean;
   /** Total adjustment span (mm) for multi-slot / live-adjustable closures. */
   adjustRangeMm?: number;
-  /** Number of discrete keyhole buttonhole slots along the adjustment axis. */
+  /** Number of discrete keyhole buttonhole slots along the adjustment axis (0 = stepless slide). */
   slots?: number;
   /** Initial offset along the adjustment axis (mm). */
   activeOffsetMm?: number;
@@ -1064,7 +1068,11 @@ export function compileCraftVisuals(
       const adjustRangeMm = Math.max(0, cl.adjustRangeMm ?? 0);
       const halfAdjustMm = adjustRangeMm * 0.5;
       const slotCount =
-        adjustRangeMm > 1e-3 ? Math.max(1, Math.min(7, cl.slots ?? 3)) : 1;
+        cl.kind === 'tri_glide'
+          ? 0
+          : adjustRangeMm > 1e-3
+            ? Math.max(1, Math.min(7, cl.slots ?? 3))
+            : 1;
       const axisAngle = cl.adjustAxisAngleRad ?? cl.angleRad;
       const axX = Math.cos(axisAngle);
       const axY = Math.sin(axisAngle);
@@ -1073,8 +1081,10 @@ export function compileCraftVisuals(
         Math.min(halfAdjustMm, cl.activeOffsetMm ?? 0),
       );
 
-      const ca = Math.cos(cl.angleRad);
-      const sa = Math.sin(cl.angleRad);
+      // For `tri_glide`, align local +X along the strap travel axis so +Z spans across the full strap width!
+      const tangentAngle = cl.kind === 'tri_glide' ? axisAngle : cl.angleRad;
+      const ca = Math.cos(tangentAngle);
+      const sa = Math.sin(tangentAngle);
       const bindSlotSample = (offsetMm: number): BoundClosureTrackSample | null => {
         const lx = cl.localXA + axX * offsetMm;
         const ly = cl.localYA + axY * offsetMm;
@@ -1176,6 +1186,12 @@ export function compileCraftVisuals(
         pointB: ptB,
         tangentB: tanB,
         radiusM: Math.max(0.005, cl.diameterMm * 0.5 * 0.001),
+        ...(cl.hardwareWidthMm !== undefined
+          ? { widthM: Math.max(0.014, cl.hardwareWidthMm * 0.001) }
+          : {}),
+        ...(cl.hardwareLengthMm !== undefined
+          ? { lengthM: Math.max(0.012, cl.hardwareLengthMm * 0.001) }
+          : {}),
         normalOffsetAM: halfA + 0.00025,
         normalOffsetBM: halfB + 0.00025,
         signA,
@@ -2274,6 +2290,113 @@ export function createButtonholeSlitGeometry(): THREE.BufferGeometry {
 }
 
 /**
+ * L4 Cast-Brass Tri-Glide Strap Adjuster Frame (日字调长滑扣):
+ * Sculpted rounded rectangular frame with TWO real hollow webbing slots divided by a solid
+ * center crossbar (`日` profile), hugging the full width of the strap!
+ * Normalized: X in [-1, 1] (along strap length), Z in [-1, 1] (across strap width), Y in [-0.14, +0.92] (+Y outward).
+ */
+export function createTriGlideFrameGeometry(): THREE.BufferGeometry {
+  const roundedRect = (rx: number, ry: number, cr: number): THREE.Shape => {
+    const s = new THREE.Shape();
+    const r = Math.min(cr, rx * 0.9, ry * 0.9);
+    s.moveTo(-rx + r, -ry);
+    s.lineTo(rx - r, -ry);
+    s.quadraticCurveTo(rx, -ry, rx, -ry + r);
+    s.lineTo(rx, ry - r);
+    s.quadraticCurveTo(rx, ry, rx - r, ry);
+    s.lineTo(-rx + r, ry);
+    s.quadraticCurveTo(-rx, ry, -rx, ry - r);
+    s.lineTo(-rx, -ry + r);
+    s.quadraticCurveTo(-rx, -ry, -rx + r, -ry);
+    return s;
+  };
+  const slotPath = (x0: number, x1: number, ry: number, cr: number): THREE.Path => {
+    const p = new THREE.Path();
+    const r = Math.min(cr, (x1 - x0) * 0.45, ry * 0.45);
+    p.moveTo(x0 + r, -ry);
+    p.lineTo(x1 - r, -ry);
+    p.quadraticCurveTo(x1, -ry, x1, -ry + r);
+    p.lineTo(x1, ry - r);
+    p.quadraticCurveTo(x1, ry, x1 - r, ry);
+    p.lineTo(x0 + r, ry);
+    p.quadraticCurveTo(x0, ry, x0, ry - r);
+    p.lineTo(x0, -ry + r);
+    p.quadraticCurveTo(x0, -ry, x0 + r, -ry);
+    return p;
+  };
+
+  const outer = roundedRect(1.0, 1.0, 0.22);
+  // Two crisp hollow webbing slots flanking the solid center crossbar (x in [-0.16, +0.16])!
+  outer.holes.push(slotPath(-0.72, -0.16, 0.80, 0.09));
+  outer.holes.push(slotPath(0.16, 0.72, 0.80, 0.09));
+
+  const geo = new THREE.ExtrudeGeometry(outer, {
+    depth: 0.56,
+    bevelEnabled: true,
+    bevelThickness: 0.18,
+    bevelSize: 0.045,
+    bevelSegments: 3,
+    curveSegments: 14,
+  });
+  // ExtrudeGeometry extrudes along +Z from XY plane -> rotate -90deg around X so
+  // Shape X stays X (along strap), Shape Y maps to -Z (across strap), extrusion maps to +Y (outward normal)!
+  geo.rotateX(-Math.PI / 2);
+  // Drop slightly below y=0 so the side rails cradle the strap edges with zero air gap
+  geo.translate(0, 0.04, 0);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * L4 Matching Cast-Brass Rectangular Strap Keeper Loop (织带金属限位环):
+ * Slim single-slot rectangular brass keeper anchored on `panelB` to hold the folded strap tail flush!
+ * Normalized: X in [-0.42, 0.42] (along strap), Z in [-1, 1] (across strap width), Y in [0, +0.78].
+ */
+export function createTriGlideKeeperGeometry(): THREE.BufferGeometry {
+  const outer = new THREE.Shape();
+  const rx = 0.42;
+  const ry = 1.0;
+  const r = 0.14;
+  outer.moveTo(-rx + r, -ry);
+  outer.lineTo(rx - r, -ry);
+  outer.quadraticCurveTo(rx, -ry, rx, -ry + r);
+  outer.lineTo(rx, ry - r);
+  outer.quadraticCurveTo(rx, ry, rx - r, ry);
+  outer.lineTo(-rx + r, ry);
+  outer.quadraticCurveTo(-rx, ry, -rx, ry - r);
+  outer.lineTo(-rx, -ry + r);
+  outer.quadraticCurveTo(-rx, -ry, -rx + r, -ry);
+
+  const hole = new THREE.Path();
+  const hx = 0.16;
+  const hy = 0.82;
+  const hr = 0.06;
+  hole.moveTo(-hx + hr, -hy);
+  hole.lineTo(hx - hr, -hy);
+  hole.quadraticCurveTo(hx, -hy, hx, -hy + hr);
+  hole.lineTo(hx, hy - hr);
+  hole.quadraticCurveTo(hx, hy, hx - hr, hy);
+  hole.lineTo(-hx + hr, hy);
+  hole.quadraticCurveTo(-hx, hy, -hx, hy - hr);
+  hole.lineTo(-hx, -hy + hr);
+  hole.quadraticCurveTo(-hx, -hy, -hx + hr, -hy);
+  outer.holes.push(hole);
+
+  const geo = new THREE.ExtrudeGeometry(outer, {
+    depth: 0.44,
+    bevelEnabled: true,
+    bevelThickness: 0.14,
+    bevelSize: 0.035,
+    bevelSegments: 2,
+    curveSegments: 12,
+  });
+  geo.rotateX(-Math.PI / 2);
+  geo.translate(0, 0.02, 0);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
  * L4 Wrapped-Thread Button Shank Neck anchoring a fastened button down through the buttonhole slit.
  */
 export function createButtonShankGeometry(): THREE.BufferGeometry {
@@ -2369,9 +2492,10 @@ export function updateClosureVisualMeshes(
     norm: THREE.Vector3,
     tanPt: THREE.Vector3,
     normalOffsetM: number,
-    scaleXZ: number,
+    scaleX: number,
     scaleY: number,
     spinRad = 0,
+    scaleZ = scaleX,
   ) => {
     _xAxis.copy(tanPt).sub(pos);
     if (_xAxis.lengthSq() < 1e-10) _xAxis.set(1, 0, 0);
@@ -2398,7 +2522,7 @@ export function updateClosureVisualMeshes(
       pos.z + norm.z * normalOffsetM,
     );
     mesh.quaternion.copy(_q);
-    mesh.scale.set(scaleXZ, scaleY, scaleXZ);
+    mesh.scale.set(scaleX, scaleY, scaleZ);
   };
 
   for (const entry of entries) {
@@ -2426,6 +2550,62 @@ export function updateClosureVisualMeshes(
 
     const engaged = liveState?.engaged ?? engagedByName.get(spec.name) ?? spec.initiallyClosed;
     const r = spec.radiusM;
+
+    if (spec.kind === 'tri_glide') {
+      // Cast-Brass Tri-Glide Strap Slider (日字调长滑扣):
+      // - `partA`: full-strap-width rectangular cast-brass `日` frame with center crossbar,
+      //            sliding smoothly at 60fps along `panelA` to live `activeOffsetMm`!
+      // - `partB`: matching slim cast-brass rectangular strap keeper loop anchored on `panelB`
+      //            (sits slightly downstream past the Tri-Glide when fastened to tame the strap tail,
+      //             or stays on `panelB` when unfastened!).
+      const halfLenM = (spec.lengthM ?? 0.026) * 0.5;
+      const halfWidM = ((spec.widthM ?? r * 2) + 0.005) * 0.5;
+      const frameThickM = 0.0046;
+      orientOnSurface(
+        partA,
+        _posA,
+        _nA,
+        _tA,
+        spec.normalOffsetAM + 0.00015,
+        halfLenM,
+        frameThickM,
+        0,
+        halfWidM,
+      );
+      if (engaged) {
+        // Place slim keeper loop cleanly on `panelA` just past the tri-glide tail side (+halfLenM + 10mm)
+        const dirStep = _tA.clone().sub(_posA);
+        dirStep.addScaledVector(_nA, -dirStep.dot(_nA));
+        if (dirStep.lengthSq() > 1e-10) dirStep.normalize();
+        const keeperPos = _posA.clone().addScaledVector(dirStep, halfLenM + 0.009);
+        const keeperTan = keeperPos.clone().add(dirStep);
+        orientOnSurface(
+          partB,
+          keeperPos,
+          _nA,
+          keeperTan,
+          spec.normalOffsetAM + 0.0001,
+          halfLenM * 0.82,
+          frameThickM * 0.84,
+          0,
+          halfWidM * 0.96,
+        );
+      } else {
+        // When unfastened, keeper loop rests visibly on `panelB`'s anchor position!
+        orientOnSurface(
+          partB,
+          _posB,
+          _nB,
+          _tB,
+          spec.normalOffsetBM + 0.0002,
+          halfLenM * 0.82,
+          frameThickM * 0.84,
+          0,
+          halfWidM * 0.96,
+        );
+      }
+      continue;
+    }
 
     if (spec.kind === 'button' || spec.kind === 'tack_button') {
       // Position dark keyhole buttonhole slit(s) firmly on every slot of `panelA`:

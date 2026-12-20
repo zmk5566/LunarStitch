@@ -4,7 +4,7 @@ lunarstitch 0.2;
 // tailored to Shiba Inu M proportions (54cm chest, 41cm back, 35cm neck).
 // Features a sleek British-olive twill saddle with integrated front-chest wrap lobes,
 // a crisp contrast oatmeal turn-down collar, a matching olive deep-chest girth belt,
-// live-adjustable antique-brass metal tack buttons (工字扣) with 3-slot keyhole tracks,
+// stepless cast-brass Tri-Glide strap sliders (日字调长滑扣) with real 2D tail allowance,
 // dorsal cast-brass leash D-ring, and pre-mounted 3D Shiba Inu relief badge.
 project "Atelier Shiba Dog Coat" {
   units mm;
@@ -16,11 +16,11 @@ project "Atelier Shiba Dog Coat" {
 
   param coat_width = 368mm;
   param coat_length = 382mm;
-  param front_wrap_len = 129mm;
+  param front_wrap_len = 131mm;
   param front_wrap_width = 46mm;
   param collar_depth = 48mm;
-  param belly_strap_len = 268mm;
-  param belly_strap_w = 48mm;
+  param belly_strap_len = 280mm;
+  param belly_strap_w = 46mm;
   param sa = 10mm;
   param panel_gap = 56mm;
 
@@ -189,41 +189,42 @@ project "Atelier Shiba Dog Coat" {
     pitch = 3.2mm;
   }
 
-  // Live-adjustable antique-brass metal tack button (工字扣) fastening the front chest wrap with 3 keyhole slots
+  // Stepless antique-brass Tri-Glide slider (日字调长滑扣) cinching the front chest wrap (±14mm live travel + 12mm 2D tail)
   closure chest_clasp {
-    kind = tack_button;
+    kind = tri_glide;
     panel_a = coat_body;
     x_a = coat_width / 2 - 96mm - front_wrap_width / 2;
-    y_a = coat_length + front_wrap_len - 24mm;
+    y_a = coat_length + 105mm;
     panel_b = coat_body;
     x_b = coat_width / 2 + 96mm + front_wrap_width / 2;
-    y_b = coat_length + front_wrap_len - 24mm;
-    diameter = 12.5mm;
-    stack_thickness = 3.0mm;
-    adjust_range = 24mm;
-    slots = 3;
+    y_b = coat_length + 105mm;
+    width = 46mm;
+    length = 24mm;
+    stack_thickness = 3.8mm;
+    base_length = 105mm;
+    adjust_range = 28mm;
+    tail_allowance = 12mm;
     adjust_angle = 90deg;
-    angle = 0deg;
-    holding_force = 26N;
+    holding_force = 65N;
     finish = antique_brass;
   }
 
-  // Live-adjustable antique-brass metal tack button (工字扣) fastening the girth belt onto the right flank
+  // Stepless antique-brass Tri-Glide slider (日字调长滑扣) cinching the girth belt (±22mm live travel + 18mm 2D tail)
   closure belly_clasp {
-    kind = tack_button;
+    kind = tri_glide;
     panel_a = belly_strap;
-    x_a = belly_strap_len - 28mm;
+    x_a = 240mm;
     y_a = belly_strap_w / 2;
     panel_b = coat_body;
     x_b = coat_width - 24mm;
     y_b = 262mm;
-    diameter = 12.5mm;
-    stack_thickness = 3.0mm;
-    adjust_range = 28mm;
-    slots = 3;
+    width = 46mm;
+    length = 26mm;
+    base_length = 240mm;
+    adjust_range = 44mm;
+    tail_allowance = 18mm;
     adjust_angle = 0deg;
-    angle = 90deg;
-    holding_force = 26N;
+    holding_force = 65N;
     finish = antique_brass;
   }
 }

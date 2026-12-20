@@ -274,7 +274,13 @@ export interface CompiledHardware {
   };
 }
 
-export type ClosureKind = 'magnetic_snap' | 'tuck_lock' | 'turn_lock' | 'button' | 'tack_button';
+export type ClosureKind =
+  | 'magnetic_snap'
+  | 'tuck_lock'
+  | 'turn_lock'
+  | 'button'
+  | 'tack_button'
+  | 'tri_glide';
 
 export interface CompiledClosure {
   name: string;
@@ -317,6 +323,14 @@ export interface CompiledClosure {
   adjustAxisAngleRad?: number;
   /** Initial adjustment offset in mm along `adjustAxisAngleRad` (-range/2 = tighter, +range/2 = looser). */
   activeOffsetMm?: number;
+  /** Cross-strap hardware width in mm (e.g. 46mm rectangular tri-glide frame width across webbing). */
+  hardwareWidthMm?: number;
+  /** Along-strap hardware frame length in mm (e.g. 26mm tri-glide frame length along strap). */
+  hardwareLengthMm?: number;
+  /** Extra 2D strap cutting/fold-return tail allowance in mm past maximum loose adjustment. */
+  tailAllowanceMm?: number;
+  /** Nominal effective working strap length in mm at activeOffsetMm = 0. */
+  baseWorkingLengthMm?: number;
 }
 
 export interface CompiledOverlay {
@@ -805,14 +819,31 @@ export interface SolverClosurePair {
   /** Base 2D panel-local coordinates (mm) on panelA for live re-anchoring along `adjustAxisAngleRad`. */
   localXA?: number;
   localYA?: number;
+  /** Base 2D panel-local coordinates (mm) on panelB. */
+  localXB?: number;
+  localYB?: number;
   /** Optional total adjustment range in mm (±range/2 along `adjustAxisAngleRad`). */
   adjustRangeMm?: number;
-  /** Optional discrete buttonhole slot count across `adjustRangeMm`. */
+  /** Optional discrete buttonhole slot count across `adjustRangeMm` (0 = stepless slide). */
   slots?: number;
   /** Optional 2D adjustment axis angle in radians on panelA. */
   adjustAxisAngleRad?: number;
   /** Initial active offset in mm along `adjustAxisAngleRad`. */
   activeOffsetMm?: number;
+  /** Full-width crossbar span in mm for wide strap sliders (`tri_glide`). */
+  barWidthMm?: number;
+  /** Nominal working strap length in mm at activeOffsetMm = 0. */
+  baseWorkingLengthMm?: number;
+  /** Orientation sign (+1 or -1) aligning panelA's transverse axis with panelB's transverse axis in 3D. */
+  lateralSignB?: 1 | -1;
+  /** Optional lateral crossbar anchors distributing tension evenly across a wide `tri_glide` strap. */
+  extraBarAnchors?: Array<{
+    triA: number;
+    baryA: [number, number, number];
+    triB: number;
+    baryB: [number, number, number];
+    lateralOffsetMm: number;
+  }>;
 }
 
 export interface SolverPinnedGroup {

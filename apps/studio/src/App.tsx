@@ -1990,15 +1990,23 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       const before = captureSnapshot({ source: prevSource });
       let nextSource = prevSource;
       const nextDia =
-        nextKind === 'tuck_lock'
-          ? '22mm'
-          : nextKind === 'turn_lock'
-            ? '20mm'
-            : nextKind === 'tack_button'
-              ? '12.5mm'
-              : '14mm';
+        nextKind === 'tri_glide'
+          ? '46mm'
+          : nextKind === 'tuck_lock'
+            ? '22mm'
+            : nextKind === 'turn_lock'
+              ? '20mm'
+              : nextKind === 'tack_button'
+                ? '12.5mm'
+                : '14mm';
       const nextForce =
-        nextKind === 'magnetic_snap' ? '12N' : nextKind === 'tack_button' ? '26N' : '45N';
+        nextKind === 'tri_glide'
+          ? '65N'
+          : nextKind === 'magnetic_snap'
+            ? '12N'
+            : nextKind === 'tack_button'
+              ? '26N'
+              : '45N';
       const hasFlapFacingParam =
         Boolean(curIr.panels.flap_facing) &&
         /\bparam\s+flap_facing_closure_y\b/.test(nextSource);
@@ -4223,6 +4231,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     {(compiledClosures.length > 0 ||
                       (!mannequin && (hasBagStrap || allSupportForms.length > 0))) && (() => {
                       const isButtonPlacket = compiledClosures.some((c) => c.kind === 'button');
+                      const isTriGlide = compiledClosures.some((c) => c.kind === 'tri_glide');
                       const isTackButton = compiledClosures.some((c) => c.kind === 'tack_button');
                       const adjustableClosures = compiledClosures.filter(
                         (c) => (c.adjustRangeMm ?? 0) > 1e-3,
@@ -4247,7 +4256,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                   ? closuresEngagedCount > 0
                                     ? 'Buttoned'
                                     : 'Open'
-                                  : isTackButton
+                                  : isTriGlide || isTackButton
                                     ? closuresEngagedCount > 0
                                       ? 'Fastened'
                                       : 'Open'
@@ -4268,6 +4277,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                     void handleSwitchAllClosureKind(e.target.value as ClosureKind)
                                   }
                                 >
+                                  <option value="tri_glide">Tri-Glide Slider</option>
                                   <option value="tack_button">Metal Tack Button</option>
                                   <option value="magnetic_snap">Hidden Magnetic</option>
                                   <option value="tuck_lock">Brass Tuck-Lock</option>
@@ -4285,13 +4295,17 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                   ? closuresEngagedCount > 0
                                     ? 'Unbutton Front Placket'
                                     : 'Button Up Front Placket'
-                                  : isTackButton
+                                  : isTriGlide
                                     ? closuresEngagedCount > 0
-                                      ? 'Unfasten Tack Buttons'
-                                      : 'Fasten Tack Buttons'
-                                    : closuresEngagedCount > 0
-                                      ? 'Open Clasp'
-                                      : 'Close Clasp'}
+                                      ? 'Release Tri-Glide Straps'
+                                      : 'Fasten Tri-Glide Straps'
+                                    : isTackButton
+                                      ? closuresEngagedCount > 0
+                                        ? 'Unfasten Tack Buttons'
+                                        : 'Fasten Tack Buttons'
+                                      : closuresEngagedCount > 0
+                                        ? 'Open Clasp'
+                                        : 'Close Clasp'}
                               </button>
                             )}
                             {adjustableClosures.length > 0 && (
@@ -4308,9 +4322,15 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                   const live = liveClosureStates?.find((s) => s.name === cl.name);
                                   const range = cl.adjustRangeMm ?? 0;
                                   const halfRange = range * 0.5;
-                                  const slotCount = Math.max(2, Math.min(7, cl.slots ?? 3));
+                                  const isStepless = cl.kind === 'tri_glide';
+                                  const slotCount = isStepless
+                                    ? 3
+                                    : Math.max(2, Math.min(7, cl.slots ?? 3));
                                   const curOff = live?.activeOffsetMm ?? cl.activeOffsetMm ?? 0;
                                   const curStack = live?.stackThicknessMm ?? cl.stackThicknessMm;
+                                  const baseLen = live?.baseWorkingLengthMm ?? cl.baseWorkingLengthMm;
+                                  const effLen =
+                                    baseLen !== undefined ? baseLen + curOff : undefined;
                                   const slotOffsets = Array.from(
                                     { length: slotCount },
                                     (_, i) =>
@@ -4347,8 +4367,12 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                             color: 'var(--text-muted)',
                                           }}
                                         >
-                                          {curOff > 0 ? `+${curOff.toFixed(1)}` : curOff.toFixed(1)}
-                                          mm
+                                          {effLen !== undefined
+                                            ? `${effLen.toFixed(0)}mm`
+                                            : `${curOff > 0 ? `+${curOff.toFixed(1)}` : curOff.toFixed(1)}mm`}
+                                          {effLen !== undefined && Math.abs(curOff) >= 0.4
+                                            ? ` (${curOff > 0 ? '+' : ''}${curOff.toFixed(0)})`
+                                            : ''}
                                           {live && live.engaged
                                             ? ` · ${live.tensionN.toFixed(1)}N`
                                             : ''}
@@ -4361,7 +4385,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                             type="button"
                                             className={Math.abs(curOff - off) < 1.2 ? 'active' : ''}
                                             onClick={() => handleAdjustClosure(cl.name, off)}
-                                            title={`Fasten ${humanizeIdentifier(cl.name)} at ${slotLabel(idx)} (${off > 0 ? '+' : ''}${off}mm)`}
+                                            title={`Set ${humanizeIdentifier(cl.name)} to ${slotLabel(idx)} (${off > 0 ? '+' : ''}${off}mm)`}
                                           >
                                             {slotLabel(idx)}
                                           </button>
@@ -4370,7 +4394,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                       <div className="control-stack">
                                         <input
                                           type="range"
-                                          aria-label={`${humanizeIdentifier(cl.name)} fit length`}
+                                          aria-label={`${humanizeIdentifier(cl.name)} effective strap length`}
                                           min={-halfRange}
                                           max={halfRange}
                                           step={0.5}
@@ -4381,6 +4405,19 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                           style={{ width: '100%', minWidth: 0 }}
                                         />
                                       </div>
+                                      {isStepless && cl.tailAllowanceMm !== undefined && (
+                                        <div
+                                          style={{
+                                            display: 'flex',
+                                            justifyContent: 'space-between',
+                                            fontSize: 10.5,
+                                            color: 'var(--text-muted)',
+                                          }}
+                                        >
+                                          <span>Range ±{halfRange.toFixed(0)}mm</span>
+                                          <span>2D Tail +{cl.tailAllowanceMm.toFixed(0)}mm</span>
+                                        </div>
+                                      )}
                                       {cl.kind === 'tack_button' && (
                                         <div
                                           className="control-stack"
@@ -4788,6 +4825,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
 
                 {compiledClosures.length > 0 && (() => {
                   const isButtonPlacket = compiledClosures.some((c) => c.kind === 'button');
+                  const isTriGlide = compiledClosures.some((c) => c.kind === 'tri_glide');
                   const isTackButton = compiledClosures.some((c) => c.kind === 'tack_button');
                   const adjustableClosures = compiledClosures.filter(
                     (c) => (c.adjustRangeMm ?? 0) > 1e-3,
@@ -4798,9 +4836,11 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                         <strong style={{ fontFamily: 'var(--mono)', fontSize: 11.5 }}>
                           {isButtonPlacket
                             ? 'Button Placket'
-                            : isTackButton
-                              ? 'Metal Tack Buttons'
-                              : 'Closures'}{' '}
+                            : isTriGlide
+                              ? 'Tri-Glide Sliders'
+                              : isTackButton
+                                ? 'Metal Tack Buttons'
+                                : 'Closures'}{' '}
                           ({closuresEngagedCount}/{closuresTotalCount})
                         </strong>
                         <span className="status-pill ok">
@@ -4808,7 +4848,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                             ? closuresEngagedCount > 0
                               ? 'Buttoned'
                               : 'Unbuttoned'
-                            : isTackButton
+                            : isTriGlide || isTackButton
                               ? closuresEngagedCount > 0
                                 ? 'Fastened'
                                 : 'Open'
@@ -4827,7 +4867,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                               void handleSwitchAllClosureKind(e.target.value as ClosureKind)
                             }
                           >
-                            <option value="tack_button">Metal Tack Button (工字扣 · 12.5mm)</option>
+                            <option value="tri_glide">Tri-Glide Slider (日字调长扣 · 46mm)</option>
+                            <option value="tack_button">Metal Tack Button (圆帽铆钉扣 · 12.5mm)</option>
                             <option value="magnetic_snap">Magnetic Disc (Hidden Flat · 14mm)</option>
                             <option value="tuck_lock">Tuck-Lock (Mechanical Brass · 22mm)</option>
                           </select>
@@ -4858,6 +4899,11 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                             const halfRange = range * 0.5;
                             const curOff = live?.activeOffsetMm ?? cl.activeOffsetMm ?? 0;
                             const curStack = live?.stackThicknessMm ?? cl.stackThicknessMm;
+                            const effLen =
+                              live?.effectiveLengthMm ??
+                              (cl.baseWorkingLengthMm !== undefined
+                                ? cl.baseWorkingLengthMm + curOff
+                                : undefined);
                             return (
                               <div
                                 key={`tech-${cl.name}`}
@@ -4873,8 +4919,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                 >
                                   <span>{cl.name}</span>
                                   <span>
-                                    off {curOff > 0 ? `+${curOff.toFixed(1)}` : curOff.toFixed(1)}mm
-                                    · shank {curStack.toFixed(1)}mm
+                                    {effLen !== undefined
+                                      ? `len ${effLen.toFixed(0)}mm (${curOff >= 0 ? '+' : ''}${curOff.toFixed(1)})`
+                                      : `off ${curOff > 0 ? `+${curOff.toFixed(1)}` : curOff.toFixed(1)}mm · shank ${curStack.toFixed(1)}mm`}
                                   </span>
                                 </div>
                                 <div className="control-stack">
@@ -4903,9 +4950,17 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                             <div key={cl.name} style={{ display: 'contents' }}>
                               <span>{cl.name}</span>
                               <span>
-                                {cl.kind === 'button' || cl.kind === 'tack_button'
+                                {cl.kind === 'button' ||
+                                cl.kind === 'tack_button' ||
+                                cl.kind === 'tri_glide'
                                   ? engaged
-                                    ? `${cl.kind === 'tack_button' ? 'Tack' : 'Buttoned'}${live ? ` · ${live.gapMm.toFixed(1)}mm · ${live.tensionN.toFixed(1)}N` : ''}`
+                                    ? `${
+                                        cl.kind === 'tri_glide'
+                                          ? 'Tri-Glide'
+                                          : cl.kind === 'tack_button'
+                                            ? 'Tack'
+                                            : 'Buttoned'
+                                      }${live ? ` · ${live.gapMm.toFixed(1)}mm · ${live.tensionN.toFixed(1)}N` : ''}`
                                     : `Open${live ? ` · ${live.gapMm.toFixed(1)}mm` : ''}`
                                   : `${engaged ? 'Closed' : 'Open'}${live ? ` · ${live.gapMm.toFixed(1)}mm` : ''} · ${
                                       cl.kind === 'magnetic_snap'

@@ -185,6 +185,8 @@ export interface ClosureLiveState {
   adjustRangeMm?: number;
   slots?: number;
   stackThicknessMm?: number;
+  baseWorkingLengthMm?: number;
+  effectiveLengthMm?: number;
 }
 
 interface DynamicRigidBody {
@@ -244,6 +246,12 @@ interface ClosureConstraint {
   adjustAxisAngleRad: number;
   initialOffsetMm: number;
   activeOffsetMm: number;
+  /** Transverse offset across strap width (0 for center anchor, ±lat for tri_glide crossbar edges). */
+  lateralOffsetMm: number;
+  /** True for auxiliary crossbar edge anchors belonging to a wide `tri_glide` closure. */
+  isSubAnchor: boolean;
+  /** Nominal working strap length (mm) at activeOffsetMm = 0 for live length display. */
+  baseWorkingLengthMm?: number;
   normalSignB: number;
   kClasp: number;
   betaClasp: number;
@@ -1570,12 +1578,16 @@ export class UnifiedAvbdThinShellSolver {
         const normalSignB = dotAB >= 0 ? 1 : -1;
         const initDistM = Math.hypot(ax - bx, ay - by, az - bz);
 
-        const kClasp =
+        const kClaspTotal =
           cl.kind === 'button'
             ? Math.max(1800, Math.min(3600, cl.holdingForceN * 90))
             : cl.kind === 'tack_button'
               ? Math.max(2600, Math.min(5400, cl.holdingForceN * 140))
-              : Math.max(4500, Math.min(9500, cl.holdingForceN * 480));
+              : cl.kind === 'tri_glide'
+                ? Math.max(2800, Math.min(4800, cl.holdingForceN * 65))
+                : Math.max(4500, Math.min(9500, cl.holdingForceN * 480));
+        const hasBarSubAnchors = Boolean(cl.extraBarAnchors && cl.extraBarAnchors.length > 0);
+        const kCenter = hasBarSubAnchors ? kClaspTotal * 0.40 : kClaspTotal;
         const baseClothHalfSumM = ((pA.mechanics.thicknessM ?? 0.001) + (pB.mechanics.thicknessM ?? 0.001)) * 0.5;
         this.closures.push({
           name: cl.closureName,
@@ -1601,13 +1613,16 @@ export class UnifiedAvbdThinShellSolver {
           baseLocalXA: cl.localXA,
           baseLocalYA: cl.localYA,
           adjustRangeMm: cl.adjustRangeMm ?? 0,
-          slots: cl.slots ?? 1,
+          slots: cl.slots ?? (cl.kind === 'tri_glide' ? 0 : 1),
           adjustAxisAngleRad: cl.adjustAxisAngleRad ?? 0,
           initialOffsetMm: cl.activeOffsetMm ?? 0,
           activeOffsetMm: cl.activeOffsetMm ?? 0,
+          lateralOffsetMm: 0,
+          isSubAnchor: false,
+          baseWorkingLengthMm: cl.baseWorkingLengthMm,
           normalSignB,
-          kClasp,
-          betaClasp: 0.005 * this.dampingScale,
+          kClasp: kCenter,
+          betaClasp: (cl.kind === 'tri_glide' ? 0.012 : 0.005) * this.dampingScale,
           holdingForceN: cl.holdingForceN,
           captureRadiusM: cl.captureRadiusM,
           initiallyClosed: cl.initiallyClosed,
@@ -1619,6 +1634,86 @@ export class UnifiedAvbdThinShellSolver {
           lastGapMm: initDistM * 1000,
           cPrev: 0,
         });
+
+        // Push full-width crossbar lateral anchors for wide `tri_glide` strap adjusters
+        if (cl.extraBarAnchors && cl.extraBarAnchors.length > 0) {
+          const kSub = (kClaspTotal * 0.60) / cl.extraBarAnchors.length;
+          for (const sub of cl.extraBarAnchors) {
+            const stA = (pA.triangleOffset + sub.triA) * 3;
+            const stB = (pB.triangleOffset + sub.triB) * 3;
+            if (stA + 2 >= ir.triangles.length || stB + 2 >= ir.triangles.length) continue;
+            const sa0 = this.dofOfVertex[ir.triangles[stA]];
+            const sa1 = this.dofOfVertex[ir.triangles[stA + 1]];
+            const sa2 = this.dofOfVertex[ir.triangles[stA + 2]];
+            const sb0 = this.dofOfVertex[ir.triangles[stB]];
+            const sb1 = this.dofOfVertex[ir.triangles[stB + 1]];
+            const sb2 = this.dofOfVertex[ir.triangles[stB + 2]];
+            const [swa0, swa1, swa2] = sub.baryA;
+            const [swb0, swb1, swb2] = sub.baryB;
+            const sax = swa0 * this.pos[sa0 * 3] + swa1 * this.pos[sa1 * 3] + swa2 * this.pos[sa2 * 3];
+            const say = swa0 * this.pos[sa0 * 3 + 1] + swa1 * this.pos[sa1 * 3 + 1] + swa2 * this.pos[sa2 * 3 + 1];
+            const saz = swa0 * this.pos[sa0 * 3 + 2] + swa1 * this.pos[sa1 * 3 + 2] + swa2 * this.pos[sa2 * 3 + 2];
+            const sbx = swb0 * this.pos[sb0 * 3] + swb1 * this.pos[sb1 * 3] + swb2 * this.pos[sb2 * 3];
+            const sby = swb0 * this.pos[sb0 * 3 + 1] + swb1 * this.pos[sb1 * 3 + 1] + swb2 * this.pos[sb2 * 3 + 1];
+            const sbz = swb0 * this.pos[sb0 * 3 + 2] + swb1 * this.pos[sb1 * 3 + 2] + swb2 * this.pos[sb2 * 3 + 2];
+            const se1x = this.pos[sb1 * 3] - this.pos[sb0 * 3];
+            const se1y = this.pos[sb1 * 3 + 1] - this.pos[sb0 * 3 + 1];
+            const se1z = this.pos[sb1 * 3 + 2] - this.pos[sb0 * 3 + 2];
+            const se2x = this.pos[sb2 * 3] - this.pos[sb0 * 3];
+            const se2y = this.pos[sb2 * 3 + 1] - this.pos[sb0 * 3 + 1];
+            const se2z = this.pos[sb2 * 3 + 2] - this.pos[sb0 * 3 + 2];
+            const snx = se1y * se2z - se1z * se2y;
+            const sny = se1z * se2x - se1x * se2z;
+            const snz = se1x * se2y - se1y * se2x;
+            const sNormalSignB = snx * (sax - sbx) + sny * (say - sby) + snz * (saz - sbz) >= 0 ? 1 : -1;
+            const sInitDist = Math.hypot(sax - sbx, say - sby, saz - sbz);
+            this.closures.push({
+              name: cl.closureName,
+              kind: cl.kind,
+              panelA: cl.panelA,
+              panelB: cl.panelB,
+              a0: sa0,
+              a1: sa1,
+              a2: sa2,
+              wa0: swa0,
+              wa1: swa1,
+              wa2: swa2,
+              b0: sb0,
+              b1: sb1,
+              b2: sb2,
+              wb0: swb0,
+              wb1: swb1,
+              wb2: swb2,
+              restGapM: cl.restGapM,
+              initialRestGapM: cl.restGapM,
+              baseClothHalfSumM,
+              initialDistM: Math.max(cl.restGapM, sInitDist),
+              baseLocalXA: cl.localXA,
+              baseLocalYA: cl.localYA,
+              adjustRangeMm: cl.adjustRangeMm ?? 0,
+              slots: cl.slots ?? 0,
+              adjustAxisAngleRad: cl.adjustAxisAngleRad ?? 0,
+              initialOffsetMm: cl.activeOffsetMm ?? 0,
+              activeOffsetMm: cl.activeOffsetMm ?? 0,
+              lateralOffsetMm: sub.lateralOffsetMm,
+              isSubAnchor: true,
+              baseWorkingLengthMm: cl.baseWorkingLengthMm,
+              normalSignB: sNormalSignB,
+              kClasp: kSub,
+              betaClasp: 0.012 * this.dampingScale,
+              holdingForceN: cl.holdingForceN,
+              captureRadiusM: cl.captureRadiusM,
+              initiallyClosed: cl.initiallyClosed,
+              engaged: cl.initiallyClosed,
+              manualLockedOpen: !cl.initiallyClosed,
+              rearmRequired: !cl.initiallyClosed,
+              cooldownSec: 0,
+              lastTensionN: 0,
+              lastGapMm: sInitDist * 1000,
+              cPrev: 0,
+            });
+          }
+        }
       }
     }
   }
@@ -2155,114 +2250,144 @@ export class UnifiedAvbdThinShellSolver {
   }
 
   getClosureStates(): ClosureLiveState[] {
-    return this.closures.map((cl) => ({
-      name: cl.name,
-      kind: cl.kind,
-      engaged: cl.engaged,
-      gapMm: Number(cl.lastGapMm.toFixed(2)),
-      tensionN: Number(cl.lastTensionN.toFixed(2)),
-      holdingForceN: cl.holdingForceN,
-      ...(cl.adjustRangeMm > 0
-        ? {
-            activeOffsetMm: Number(cl.activeOffsetMm.toFixed(2)),
-            adjustRangeMm: cl.adjustRangeMm,
-            slots: cl.slots,
-          }
-        : {}),
-      stackThicknessMm: Number(Math.max(0, (cl.restGapM - cl.baseClothHalfSumM) * 1000).toFixed(2)),
-    }));
+    const out: ClosureLiveState[] = [];
+    const byName = new Map<string, ClosureLiveState>();
+    for (const cl of this.closures) {
+      const existing = byName.get(cl.name);
+      if (existing) {
+        existing.tensionN = Number((existing.tensionN + cl.lastTensionN).toFixed(2));
+        continue;
+      }
+      const effLen =
+        cl.baseWorkingLengthMm !== undefined
+          ? Number((cl.baseWorkingLengthMm + cl.activeOffsetMm).toFixed(1))
+          : undefined;
+      const entry: ClosureLiveState = {
+        name: cl.name,
+        kind: cl.kind,
+        engaged: cl.engaged,
+        gapMm: Number(cl.lastGapMm.toFixed(2)),
+        tensionN: Number(cl.lastTensionN.toFixed(2)),
+        holdingForceN: cl.holdingForceN,
+        ...(cl.adjustRangeMm > 0
+          ? {
+              activeOffsetMm: Number(cl.activeOffsetMm.toFixed(2)),
+              adjustRangeMm: cl.adjustRangeMm,
+              slots: cl.slots,
+            }
+          : {}),
+        ...(cl.baseWorkingLengthMm !== undefined
+          ? { baseWorkingLengthMm: cl.baseWorkingLengthMm, effectiveLengthMm: effLen }
+          : {}),
+        stackThicknessMm: Number(Math.max(0, (cl.restGapM - cl.baseClothHalfSumM) * 1000).toFixed(2)),
+      };
+      byName.set(cl.name, entry);
+      out.push(entry);
+    }
+    return out;
   }
 
   /**
    * Live-adjusts a closure's active fastening position along its 2D adjustment track (`offsetMm`,
    * where negative = tighter/shorter strap and positive = looser/longer strap) and/or its shank
    * standoff (`stackThicknessMm`) WITHOUT resetting cloth positions or interrupting Live drape!
+   * For multi-anchor `tri_glide` crossbars, shifts ALL crossbar anchors in unison across the strap width.
    */
   setClosureAdjustment(closureName: string, offsetMm: number, stackThicknessMm?: number): boolean {
-    const cl = this.closures.find((c) => c.name === closureName);
-    if (!cl) return false;
+    const matching = this.closures.filter((c) => c.name === closureName);
+    if (matching.length === 0) return false;
     let changed = false;
+    let topologyChanged = false;
 
-    if (
-      cl.baseLocalXA !== undefined &&
-      cl.baseLocalYA !== undefined &&
-      Number.isFinite(offsetMm)
-    ) {
-      const maxHalf = cl.adjustRangeMm > 0 ? cl.adjustRangeMm * 0.5 : 18;
-      const clampedOff = Math.max(-maxHalf, Math.min(maxHalf, offsetMm));
-      const pSpec = this.solverIr.panels.find((p) => p.panelName === cl.panelA);
-      if (pSpec) {
-        const targetX = cl.baseLocalXA + Math.cos(cl.adjustAxisAngleRad) * clampedOff;
-        const targetY = cl.baseLocalYA + Math.sin(cl.adjustAxisAngleRad) * clampedOff;
-        const rest = this.solverIr.restCoordsMm;
-        const tris = this.solverIr.triangles;
-        let bestTri = -1;
-        let bestBary: [number, number, number] = [1 / 3, 1 / 3, 1 / 3];
-        let bestDistSq = Number.POSITIVE_INFINITY;
+    for (const cl of matching) {
+      if (
+        cl.baseLocalXA !== undefined &&
+        cl.baseLocalYA !== undefined &&
+        Number.isFinite(offsetMm)
+      ) {
+        const maxHalf = cl.adjustRangeMm > 0 ? cl.adjustRangeMm * 0.5 : 18;
+        const clampedOff = Math.max(-maxHalf, Math.min(maxHalf, offsetMm));
+        const pSpec = this.solverIr.panels.find((p) => p.panelName === cl.panelA);
+        if (pSpec) {
+          const axDir = Math.cos(cl.adjustAxisAngleRad);
+          const ayDir = Math.sin(cl.adjustAxisAngleRad);
+          const txDir = -ayDir;
+          const tyDir = axDir;
+          const targetX = cl.baseLocalXA + axDir * clampedOff + txDir * cl.lateralOffsetMm;
+          const targetY = cl.baseLocalYA + ayDir * clampedOff + tyDir * cl.lateralOffsetMm;
+          const rest = this.solverIr.restCoordsMm;
+          const tris = this.solverIr.triangles;
+          let bestTri = -1;
+          let bestBary: [number, number, number] = [1 / 3, 1 / 3, 1 / 3];
+          let bestDistSq = Number.POSITIVE_INFINITY;
 
-        for (let t = 0; t < pSpec.triangleCount; t += 1) {
-          const base = (pSpec.triangleOffset + t) * 3;
-          const i0 = tris[base];
-          const i1 = tris[base + 1];
-          const i2 = tris[base + 2];
-          const ax = rest[i0 * 2];
-          const ay = rest[i0 * 2 + 1];
-          const bx = rest[i1 * 2];
-          const by = rest[i1 * 2 + 1];
-          const cx = rest[i2 * 2];
-          const cy = rest[i2 * 2 + 1];
-          const det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
-          if (Math.abs(det) < 1e-8) continue;
-          const w0 = ((by - cy) * (targetX - cx) + (cx - bx) * (targetY - cy)) / det;
-          const w1 = ((cy - ay) * (targetX - cx) + (ax - cx) * (targetY - cy)) / det;
-          const w2 = 1 - w0 - w1;
-          if (w0 >= -1e-3 && w1 >= -1e-3 && w2 >= -1e-3) {
-            const c0 = Math.max(0, w0);
-            const c1 = Math.max(0, w1);
-            const c2 = Math.max(0, w2);
-            const sum = c0 + c1 + c2 || 1;
-            bestTri = t;
-            bestBary = [c0 / sum, c1 / sum, c2 / sum];
-            bestDistSq = 0;
-            break;
+          for (let t = 0; t < pSpec.triangleCount; t += 1) {
+            const base = (pSpec.triangleOffset + t) * 3;
+            const i0 = tris[base];
+            const i1 = tris[base + 1];
+            const i2 = tris[base + 2];
+            const ax = rest[i0 * 2];
+            const ay = rest[i0 * 2 + 1];
+            const bx = rest[i1 * 2];
+            const by = rest[i1 * 2 + 1];
+            const cx = rest[i2 * 2];
+            const cy = rest[i2 * 2 + 1];
+            const det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+            if (Math.abs(det) < 1e-8) continue;
+            const w0 = ((by - cy) * (targetX - cx) + (cx - bx) * (targetY - cy)) / det;
+            const w1 = ((cy - ay) * (targetX - cx) + (ax - cx) * (targetY - cy)) / det;
+            const w2 = 1 - w0 - w1;
+            if (w0 >= -1e-3 && w1 >= -1e-3 && w2 >= -1e-3) {
+              const c0 = Math.max(0, w0);
+              const c1 = Math.max(0, w1);
+              const c2 = Math.max(0, w2);
+              const sum = c0 + c1 + c2 || 1;
+              bestTri = t;
+              bestBary = [c0 / sum, c1 / sum, c2 / sum];
+              bestDistSq = 0;
+              break;
+            }
+            const mx = (ax + bx + cx) / 3;
+            const my = (ay + by + cy) / 3;
+            const d2 = (targetX - mx) * (targetX - mx) + (targetY - my) * (targetY - my);
+            if (d2 < bestDistSq) {
+              bestDistSq = d2;
+              bestTri = t;
+              const c0 = Math.max(0, w0);
+              const c1 = Math.max(0, w1);
+              const c2 = Math.max(0, w2);
+              const sum = c0 + c1 + c2;
+              bestBary = sum > 1e-6 ? [c0 / sum, c1 / sum, c2 / sum] : [1 / 3, 1 / 3, 1 / 3];
+            }
           }
-          const mx = (ax + bx + cx) / 3;
-          const my = (ay + by + cy) / 3;
-          const d2 = (targetX - mx) * (targetX - mx) + (targetY - my) * (targetY - my);
-          if (d2 < bestDistSq) {
-            bestDistSq = d2;
-            bestTri = t;
-            const c0 = Math.max(0, w0);
-            const c1 = Math.max(0, w1);
-            const c2 = Math.max(0, w2);
-            const sum = c0 + c1 + c2;
-            bestBary = sum > 1e-6 ? [c0 / sum, c1 / sum, c2 / sum] : [1 / 3, 1 / 3, 1 / 3];
+
+          if (bestTri >= 0) {
+            const base = (pSpec.triangleOffset + bestTri) * 3;
+            cl.a0 = this.dofOfVertex[tris[base]];
+            cl.a1 = this.dofOfVertex[tris[base + 1]];
+            cl.a2 = this.dofOfVertex[tris[base + 2]];
+            cl.wa0 = bestBary[0];
+            cl.wa1 = bestBary[1];
+            cl.wa2 = bestBary[2];
+            cl.activeOffsetMm = clampedOff;
+            cl.cPrev = 0;
+            topologyChanged = true;
+            changed = true;
           }
         }
+      }
 
-        if (bestTri >= 0) {
-          const base = (pSpec.triangleOffset + bestTri) * 3;
-          cl.a0 = this.dofOfVertex[tris[base]];
-          cl.a1 = this.dofOfVertex[tris[base + 1]];
-          cl.a2 = this.dofOfVertex[tris[base + 2]];
-          cl.wa0 = bestBary[0];
-          cl.wa1 = bestBary[1];
-          cl.wa2 = bestBary[2];
-          cl.activeOffsetMm = clampedOff;
-          cl.cPrev = 0;
-          this.rebuildClosureIncidence();
-          changed = true;
-        }
+      if (stackThicknessMm !== undefined && Number.isFinite(stackThicknessMm)) {
+        const clampedStack = Math.max(0.8, Math.min(10, stackThicknessMm));
+        cl.restGapM = cl.baseClothHalfSumM + clampedStack * 0.001;
+        cl.cPrev = 0;
+        changed = true;
       }
     }
 
-    if (stackThicknessMm !== undefined && Number.isFinite(stackThicknessMm)) {
-      const clampedStack = Math.max(0.8, Math.min(10, stackThicknessMm));
-      cl.restGapM = cl.baseClothHalfSumM + clampedStack * 0.001;
-      cl.cPrev = 0;
-      changed = true;
+    if (topologyChanged) {
+      this.rebuildClosureIncidence();
     }
-
     if (changed) {
       this.stableFrameStreak = 0;
     }
@@ -2287,7 +2412,7 @@ export class UnifiedAvbdThinShellSolver {
         // Subtle outward release impulse so opening the clasp/buttons visibly parts it free
         if (wasEngaged) {
           const [nx, ny, nz] = this.evalClosureSideBNormal(cl);
-          const isBtn = cl.kind === 'button' || cl.kind === 'tack_button';
+          const isBtn = cl.kind === 'button' || cl.kind === 'tack_button' || cl.kind === 'tri_glide';
           const kick = isBtn ? 0.14 : 0.08;
           // For shirt/coat buttons, apply a gentle lateral parting impulse away from center X=0
           const axAvg = (pos[cl.a0 * 3] + pos[cl.a1 * 3] + pos[cl.a2 * 3]) / 3;

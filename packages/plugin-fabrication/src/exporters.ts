@@ -305,7 +305,118 @@ export function exportLayeredSvg(
     const halfProng = cl.prongSpacingMm * 0.5;
     const slitHalf = 1.6;
 
-    if (cl.kind === 'button' || cl.kind === 'tack_button') {
+    if (cl.kind === 'tri_glide') {
+      // First-class Tri-Glide Slider Buckle (日字调长滑扣):
+      // - Side A (adjustable strap with real 2D cutting/fold-return tail allowance):
+      //     rectangular `日` frame + two inner webbing slots at activeOffsetMm,
+      //     plus adjustment travel track [-range/2, +range/2] and fold-return reference line!
+      // - Side B (mating anchor / keeper bar): rectangular box-X bar-tack stitch footprint.
+      const axisAng = cl.adjustAxisAngleRad ?? cl.angleRad;
+      const ax = Math.cos(axisAng);
+      const ay = Math.sin(axisAng);
+      const tx = -ay;
+      const ty = ax;
+      const halfL = Math.max(8, (cl.hardwareLengthMm ?? 26) * 0.5);
+      const halfW = Math.max(10, (cl.hardwareWidthMm ?? cl.diameterMm) * 0.5);
+      const atFrame = (along: number, across: number): Point2D => ({
+        x: point.x + ax * along + tx * across,
+        y: point.y + ay * along + ty * across,
+      });
+      if (side === 'a') {
+        const curOff = cl.activeOffsetMm ?? 0;
+        const barHalf = Math.max(1.8, halfL * 0.16);
+        const slotOuter = halfL * 0.72;
+        const slotHalfW = halfW * 0.82;
+        const rectA = (a0: number, a1: number, wHalf: number): Point2D[] => [
+          atFrame(curOff + a0, -wHalf),
+          atFrame(curOff + a1, -wHalf),
+          atFrame(curOff + a1, wHalf),
+          atFrame(curOff + a0, wHalf),
+        ];
+        hardwareElements.push(
+          {
+            id: `cl-tg-frame-${cl.name}-${side}`,
+            kind: 'polygon',
+            points: rectA(-halfL, halfL, halfW),
+            attributes: attrs,
+          },
+          {
+            id: `cl-tg-slot0-${cl.name}-${side}`,
+            kind: 'polygon',
+            points: rectA(-slotOuter, -barHalf, slotHalfW),
+            attributes: attrs,
+          },
+          {
+            id: `cl-tg-slot1-${cl.name}-${side}`,
+            kind: 'polygon',
+            points: rectA(barHalf, slotOuter, slotHalfW),
+            attributes: attrs,
+          },
+        );
+        const rangeMm = cl.adjustRangeMm ?? 0;
+        if (rangeMm > 1) {
+          const hr = rangeMm * 0.5;
+          const tickW = halfW * 0.45;
+          hardwareElements.push(
+            {
+              id: `cl-tg-track-${cl.name}-${side}`,
+              kind: 'line',
+              points: [atFrame(-hr, 0), atFrame(hr, 0)],
+              attributes: attrs,
+            },
+            {
+              id: `cl-tg-min-${cl.name}-${side}`,
+              kind: 'line',
+              points: [atFrame(-hr, -tickW), atFrame(-hr, tickW)],
+              attributes: attrs,
+            },
+            {
+              id: `cl-tg-max-${cl.name}-${side}`,
+              kind: 'line',
+              points: [atFrame(hr, -tickW), atFrame(hr, tickW)],
+              attributes: attrs,
+            },
+          );
+          if ((cl.tailAllowanceMm ?? 0) > 4) {
+            const foldAlong = hr + Math.min(8, (cl.tailAllowanceMm ?? 24) * 0.35);
+            hardwareElements.push({
+              id: `cl-tg-fold-${cl.name}-${side}`,
+              kind: 'line',
+              points: [atFrame(foldAlong, -slotHalfW), atFrame(foldAlong, slotHalfW)],
+              attributes: attrs,
+            });
+          }
+        }
+      } else {
+        const boxHalfL = Math.max(4.5, halfL * 0.42);
+        const boxHalfW = halfW * 0.84;
+        hardwareElements.push(
+          {
+            id: `cl-tg-anchor-${cl.name}-${side}`,
+            kind: 'polygon',
+            points: [
+              atFrame(-boxHalfL, -boxHalfW),
+              atFrame(boxHalfL, -boxHalfW),
+              atFrame(boxHalfL, boxHalfW),
+              atFrame(-boxHalfL, boxHalfW),
+            ],
+            attributes: attrs,
+          },
+          {
+            id: `cl-tg-x1-${cl.name}-${side}`,
+            kind: 'line',
+            points: [atFrame(-boxHalfL, -boxHalfW), atFrame(boxHalfL, boxHalfW)],
+            attributes: attrs,
+          },
+          {
+            id: `cl-tg-x2-${cl.name}-${side}`,
+            kind: 'line',
+            points: [atFrame(-boxHalfL, boxHalfW), atFrame(boxHalfL, -boxHalfW)],
+            attributes: attrs,
+          },
+        );
+      }
+    } else if (cl.kind === 'button' || cl.kind === 'tack_button') {
       // First-class garment button / metal tack-button closure:
       // - Side A (outer overlap): tailored keyhole buttonhole(s) — draws all `slots` along `adjustAxisAngleRad`!
       // - Side B (inner panel): 4-hole button mark (`button`) or concentric tack-button cap + rivet punch (`tack_button`)
@@ -740,7 +851,57 @@ export function exportLayeredDxf(
     });
     const halfProng = cl.prongSpacingMm * 0.5;
     const slitHalf = 1.6;
-    if (cl.kind === 'button' || cl.kind === 'tack_button') {
+    if (cl.kind === 'tri_glide') {
+      const axisAng = cl.adjustAxisAngleRad ?? cl.angleRad;
+      const ax = Math.cos(axisAng);
+      const ay = Math.sin(axisAng);
+      const tx = -ay;
+      const ty = ax;
+      const halfL = Math.max(8, (cl.hardwareLengthMm ?? 26) * 0.5);
+      const halfW = Math.max(10, (cl.hardwareWidthMm ?? cl.diameterMm) * 0.5);
+      const atFrame = (along: number, across: number): Point2D => ({
+        x: point.x + ax * along + tx * across,
+        y: point.y + ay * along + ty * across,
+      });
+      if (side === 'a') {
+        const curOff = cl.activeOffsetMm ?? 0;
+        const barHalf = Math.max(1.8, halfL * 0.16);
+        const slotOuter = halfL * 0.72;
+        const slotHalfW = halfW * 0.82;
+        const rectA = (a0: number, a1: number, wHalf: number): Point2D[] => [
+          atFrame(curOff + a0, -wHalf),
+          atFrame(curOff + a1, -wHalf),
+          atFrame(curOff + a1, wHalf),
+          atFrame(curOff + a0, wHalf),
+        ];
+        output += polyline(rectA(-halfL, halfL, halfW), 'HARDWARE', true);
+        output += polyline(rectA(-slotOuter, -barHalf, slotHalfW), 'HARDWARE', true);
+        output += polyline(rectA(barHalf, slotOuter, slotHalfW), 'HARDWARE', true);
+        const rangeMm = cl.adjustRangeMm ?? 0;
+        if (rangeMm > 1) {
+          const hr = rangeMm * 0.5;
+          const tickW = halfW * 0.45;
+          output += polyline([atFrame(-hr, 0), atFrame(hr, 0)], 'HARDWARE', false);
+          output += polyline([atFrame(-hr, -tickW), atFrame(-hr, tickW)], 'HARDWARE', false);
+          output += polyline([atFrame(hr, -tickW), atFrame(hr, tickW)], 'HARDWARE', false);
+        }
+      } else {
+        const boxHalfL = Math.max(4.5, halfL * 0.42);
+        const boxHalfW = halfW * 0.84;
+        output += polyline(
+          [
+            atFrame(-boxHalfL, -boxHalfW),
+            atFrame(boxHalfL, -boxHalfW),
+            atFrame(boxHalfL, boxHalfW),
+            atFrame(-boxHalfL, boxHalfW),
+          ],
+          'HARDWARE',
+          true,
+        );
+        output += polyline([atFrame(-boxHalfL, -boxHalfW), atFrame(boxHalfL, boxHalfW)], 'HARDWARE', false);
+        output += polyline([atFrame(-boxHalfL, boxHalfW), atFrame(boxHalfL, -boxHalfW)], 'HARDWARE', false);
+      }
+    } else if (cl.kind === 'button' || cl.kind === 'tack_button') {
       if (side === 'a') {
         const halfL = Math.max(5.5, cl.holeDiameterMm * 0.5);
         const lipR = Math.max(1.4, cl.diameterMm * 0.13);

@@ -52,6 +52,8 @@ import {
   createSeamBridgeGeometry,
   createShirtButtonGeometry,
   createTackButtonGeometry,
+  createTriGlideFrameGeometry,
+  createTriGlideKeeperGeometry,
   createTuckLockBoxGeometry,
   createTuckLockTongueGeometry,
   createTurnLockBezelGeometry,
@@ -1551,6 +1553,26 @@ export function Viewport3D({
           (physicsSnapshot?.closureStates ?? []).map((s) => [s.name, s]),
         );
         for (const cl of craft.closures) {
+          if (cl.kind === 'tri_glide') {
+            const brassMat = new THREE.MeshPhysicalMaterial({
+              color: cl.colorHex,
+              metalness: 0.84,
+              roughness: 0.22,
+              clearcoat: 0.65,
+              clearcoatRoughness: 0.14,
+            });
+            const frameMesh = new THREE.Mesh(createTriGlideFrameGeometry(), brassMat);
+            frameMesh.renderOrder = 13;
+            const keeperMesh = new THREE.Mesh(createTriGlideKeeperGeometry(), brassMat.clone());
+            keeperMesh.renderOrder = 12;
+            group.add(frameMesh, keeperMesh);
+            closureMeshListRef.current.push({
+              spec: cl,
+              partA: frameMesh,
+              partB: keeperMesh,
+            });
+            continue;
+          }
           if (cl.kind === 'button' || cl.kind === 'tack_button') {
             const isTack = cl.kind === 'tack_button';
             const slitMat = new THREE.MeshStandardMaterial({
@@ -2339,36 +2361,43 @@ export function Viewport3D({
           )}
           {hasClosures && (mannequin || bagArrangement === '3d') && (() => {
             const closureVals = Object.values(ir?.closures ?? {});
+            const anyTriGlide = closureVals.some((c) => c.kind === 'tri_glide');
             const anyTackButton = closureVals.some((c) => c.kind === 'tack_button');
             const anyButton = closureVals.some((c) => c.kind === 'button');
             const anyMagnetic = closureVals.some((c) => c.kind === 'magnetic_snap');
-            const label = anyTackButton
-              ? 'Tack Button'
-              : anyButton
-                ? 'Buttons'
-                : anyMagnetic
-                  ? 'Snap'
-                  : 'Tuck-Lock';
+            const label = anyTriGlide
+              ? 'Tri-Glide'
+              : anyTackButton
+                ? 'Tack Button'
+                : anyButton
+                  ? 'Buttons'
+                  : anyMagnetic
+                    ? 'Snap'
+                    : 'Tuck-Lock';
             return (
               <button
                 className={closuresEngagedCount > 0 ? 'primary' : ''}
                 onClick={onToggleClosures}
                 title={
-                  anyTackButton
+                  anyTriGlide
                     ? closuresEngagedCount > 0
-                      ? 'Metal tack buttons fastened — click to unfasten (or adjust fit length in Details)'
-                      : 'Metal tack buttons unfastened — click to fasten'
-                    : anyButton
+                      ? 'Tri-glide strap adjusters fastened — click to unfasten (or drag Working Length in Details)'
+                      : 'Tri-glide strap adjusters unfastened — click to fasten'
+                    : anyTackButton
                       ? closuresEngagedCount > 0
-                        ? 'Shirt buttons fastened — click to unbutton (or pull placket open in Live mode)'
-                        : 'Shirt buttons unbuttoned — click to button up'
-                      : anyMagnetic
+                        ? 'Metal tack buttons fastened — click to unfasten (or adjust fit length in Details)'
+                        : 'Metal tack buttons unfastened — click to fasten'
+                      : anyButton
                         ? closuresEngagedCount > 0
-                          ? 'Magnetic snaps closed — click to open'
-                          : 'Magnetic snaps open — click to close'
-                        : closuresEngagedCount > 0
-                          ? 'Mechanical tuck-locks latched — click to unlock'
-                          : 'Mechanical tuck-locks unlocked — click to latch'
+                          ? 'Shirt buttons fastened — click to unbutton (or pull placket open in Live mode)'
+                          : 'Shirt buttons unbuttoned — click to button up'
+                        : anyMagnetic
+                          ? closuresEngagedCount > 0
+                            ? 'Magnetic snaps closed — click to open'
+                            : 'Magnetic snaps open — click to close'
+                          : closuresEngagedCount > 0
+                            ? 'Mechanical tuck-locks latched — click to unlock'
+                            : 'Mechanical tuck-locks unlocked — click to latch'
                 }
               >
                 {label}: {closuresEngagedCount > 0 ? 'Closed' : 'Open'}

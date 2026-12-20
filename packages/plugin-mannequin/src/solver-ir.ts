@@ -525,6 +525,75 @@ export function buildSolverIrAndSeamAudit(params: {
       });
       const facingExtraM = hasInnerFacing && !/interior|facing|lining/i.test(pA.layer) ? 0.0032 : 0;
       const restGapM = Number((halfSumM + cl.stackThicknessMm * 0.001 + facingExtraM).toFixed(5));
+
+      // For wide rectangular Tri-Glide strap sliders (`kind === 'tri_glide'`), compute twin
+      // lateral crossbar anchors (±0.34 * barWidth) across the strap width so AVBD distributes
+      // tension evenly with ZERO bow-tie pinching even under heavy cinching!
+      let lateralSignB: 1 | -1 | undefined;
+      let extraBarAnchors: SolverClosurePair['extraBarAnchors'];
+      const barWidthMm = cl.kind === 'tri_glide' ? (cl.hardwareWidthMm ?? cl.diameterMm ?? 46) : undefined;
+      if (cl.kind === 'tri_glide' && barWidthMm && barWidthMm >= 16) {
+        const tx = -Math.sin(axisAng);
+        const ty = Math.cos(axisAng);
+        const latDist = Math.max(6, barWidthMm * 0.34);
+        const eval3d = (pm: PanelMesh3D, loc: { tri: number; bary: [number, number, number] }): [number, number, number] => {
+          const i0 = pm.indices[loc.tri * 3] * 3;
+          const i1 = pm.indices[loc.tri * 3 + 1] * 3;
+          const i2 = pm.indices[loc.tri * 3 + 2] * 3;
+          return [
+            loc.bary[0] * pm.positions[i0] + loc.bary[1] * pm.positions[i1] + loc.bary[2] * pm.positions[i2],
+            loc.bary[0] * pm.positions[i0 + 1] + loc.bary[1] * pm.positions[i1 + 1] + loc.bary[2] * pm.positions[i2 + 1],
+            loc.bary[0] * pm.positions[i0 + 2] + loc.bary[1] * pm.positions[i1 + 2] + loc.bary[2] * pm.positions[i2 + 2],
+          ];
+        };
+        const locAPlus = locatePointInPanelMesh2D(pmA, effLocalXA + tx * latDist, effLocalYA + ty * latDist);
+        const locAMinus = locatePointInPanelMesh2D(pmA, effLocalXA - tx * latDist, effLocalYA - ty * latDist);
+        const locBPlus = locatePointInPanelMesh2D(pmB, cl.localXB + tx * latDist, cl.localYB + ty * latDist);
+        const locBMinus = locatePointInPanelMesh2D(pmB, cl.localXB - tx * latDist, cl.localYB - ty * latDist);
+        if (locAPlus && locAMinus && locBPlus && locBMinus) {
+          const pAp = eval3d(pmA, locAPlus);
+          const pBp = eval3d(pmB, locBPlus);
+          const pBm = eval3d(pmB, locBMinus);
+          const dPlus = Math.hypot(pAp[0] - pBp[0], pAp[1] - pBp[1], pAp[2] - pBp[2]);
+          const dMinus = Math.hypot(pAp[0] - pBm[0], pAp[1] - pBm[1], pAp[2] - pBm[2]);
+          lateralSignB = dPlus <= dMinus ? 1 : -1;
+          const matchBForPlus = lateralSignB === 1 ? locBPlus : locBMinus;
+          const matchBForMinus = lateralSignB === 1 ? locBMinus : locBPlus;
+          extraBarAnchors = [
+            {
+              triA: locAPlus.tri,
+              baryA: [
+                Number(locAPlus.bary[0].toFixed(4)),
+                Number(locAPlus.bary[1].toFixed(4)),
+                Number(locAPlus.bary[2].toFixed(4)),
+              ],
+              triB: matchBForPlus.tri,
+              baryB: [
+                Number(matchBForPlus.bary[0].toFixed(4)),
+                Number(matchBForPlus.bary[1].toFixed(4)),
+                Number(matchBForPlus.bary[2].toFixed(4)),
+              ],
+              lateralOffsetMm: Number(latDist.toFixed(2)),
+            },
+            {
+              triA: locAMinus.tri,
+              baryA: [
+                Number(locAMinus.bary[0].toFixed(4)),
+                Number(locAMinus.bary[1].toFixed(4)),
+                Number(locAMinus.bary[2].toFixed(4)),
+              ],
+              triB: matchBForMinus.tri,
+              baryB: [
+                Number(matchBForMinus.bary[0].toFixed(4)),
+                Number(matchBForMinus.bary[1].toFixed(4)),
+                Number(matchBForMinus.bary[2].toFixed(4)),
+              ],
+              lateralOffsetMm: Number((-latDist).toFixed(2)),
+            },
+          ];
+        }
+      }
+
       closures.push({
         closureName: cl.name,
         kind: cl.kind,
@@ -548,14 +617,20 @@ export function buildSolverIrAndSeamAudit(params: {
         initiallyClosed: cl.initiallyClosed,
         localXA: cl.localXA,
         localYA: cl.localYA,
+        localXB: cl.localXB,
+        localYB: cl.localYB,
         ...(cl.adjustRangeMm && cl.adjustRangeMm > 0
           ? {
               adjustRangeMm: cl.adjustRangeMm,
-              slots: cl.slots ?? 3,
+              slots: cl.slots ?? (cl.kind === 'tri_glide' ? 0 : 3),
               adjustAxisAngleRad: axisAng,
               activeOffsetMm: initOff,
             }
           : {}),
+        ...(barWidthMm !== undefined ? { barWidthMm } : {}),
+        ...(cl.baseWorkingLengthMm !== undefined ? { baseWorkingLengthMm: cl.baseWorkingLengthMm } : {}),
+        ...(lateralSignB !== undefined ? { lateralSignB } : {}),
+        ...(extraBarAnchors ? { extraBarAnchors } : {}),
       });
     }
   }

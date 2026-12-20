@@ -336,46 +336,64 @@ test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu for
     massGrams: 14,
   });
 
-  // Verify adjustable antique-brass tack_button closures & 2D multi-slot exports
+  // Verify stepless cast-brass tri_glide strap sliders & 2D cut/tail-allowance exports
   const ir = compiled.ir!;
-  assert.equal(ir.closures.chest_clasp?.kind, 'tack_button');
-  assert.equal(ir.closures.chest_clasp?.slots, 3);
-  assert.equal(ir.closures.chest_clasp?.adjustRangeMm, 24);
-  assert.equal(ir.closures.belly_clasp?.kind, 'tack_button');
-  assert.equal(ir.closures.belly_clasp?.slots, 3);
-  assert.equal(ir.closures.belly_clasp?.adjustRangeMm, 28);
+  assert.equal(ir.closures.chest_clasp?.kind, 'tri_glide');
+  assert.equal(ir.closures.chest_clasp?.hardwareWidthMm, 46);
+  assert.equal(ir.closures.chest_clasp?.adjustRangeMm, 28);
+  assert.equal(ir.closures.chest_clasp?.tailAllowanceMm, 12);
+  assert.equal(ir.closures.belly_clasp?.kind, 'tri_glide');
+  assert.equal(ir.closures.belly_clasp?.hardwareWidthMm, 46);
+  assert.equal(ir.closures.belly_clasp?.adjustRangeMm, 44);
+  assert.equal(ir.closures.belly_clasp?.tailAllowanceMm, 18);
 
   const svgText = await rt.vfs.readText('/out/project.svg');
-  assert.ok(svgText.includes('data-closure-kind="tack_button"'), '2D SVG should emit tack_button closure marks');
-  assert.ok(svgText.includes('cl-bh-slit-belly_clasp-a-0'), '2D SVG should draw slot 0 keyhole buttonhole');
-  assert.ok(svgText.includes('cl-bh-slit-belly_clasp-a-1'), '2D SVG should draw slot 1 keyhole buttonhole');
-  assert.ok(svgText.includes('cl-bh-slit-belly_clasp-a-2'), '2D SVG should draw slot 2 keyhole buttonhole');
-  assert.ok(svgText.includes('cl-tb-outer-belly_clasp-b'), '2D SVG should draw concentric tack button cap on Side B');
+  assert.ok(svgText.includes('data-closure-kind="tri_glide"'), '2D SVG should emit tri_glide closure marks');
+  assert.ok(svgText.includes('cl-tg-frame-belly_clasp-a'), '2D SVG should draw rectangular tri-glide frame');
+  assert.ok(svgText.includes('cl-tg-slot0-belly_clasp-a'), '2D SVG should draw tri-glide slot 0');
+  assert.ok(svgText.includes('cl-tg-slot1-belly_clasp-a'), '2D SVG should draw tri-glide slot 1');
+  assert.ok(svgText.includes('cl-tg-track-belly_clasp-a'), '2D SVG should draw adjustment travel track');
+  assert.ok(svgText.includes('cl-tg-fold-belly_clasp-a'), '2D SVG should mark 2D fold-return tail allowance');
   const dxfText = await rt.vfs.readText('/out/project.dxf');
-  assert.ok(dxfText.includes('\nHARDWARE\n'), '2D DXF should emit HARDWARE layer for tack_button');
+  assert.ok(dxfText.includes('\nHARDWARE\n'), '2D DXF should emit HARDWARE layer for tri_glide');
 
   const solved = rt.physics!.solveProEquilibrium({ maxFrames: 160 })!;
   assert.equal(solved.report.converged, true);
   assert.equal(solved.snapshot.seamGapSummary.meanGapMm, 0);
   assert.equal(solved.snapshot.collisionAudit?.totalPenetratingVertices, 0);
 
-  // Verify live fit-length & shank adjustment works in-place without resetting draped cloth
+  // Verify live stepless effective working length adjustment in-place without resetting draped cloth
   rt.physics!.setMode('interactive');
   rt.physics!.initializeFromScene({ mode: 'interactive' });
   rt.physics!.stepMany(55);
-  const tightSnap = rt.physics!.setClosureAdjustment('belly_clasp', -14, 3.6)!;
-  assert.equal(tightSnap.closureStates?.find((c) => c.name === 'belly_clasp')?.activeOffsetMm, -14);
-  assert.equal(tightSnap.closureStates?.find((c) => c.name === 'belly_clasp')?.stackThicknessMm, 3.6);
-  const afterTight = rt.physics!.stepMany(45)!;
+  const tightSnap = rt.physics!.setClosureAdjustment('belly_clasp', -22)!;
+  const tightBelly = tightSnap.closureStates?.find((c) => c.name === 'belly_clasp');
+  assert.equal(tightBelly?.activeOffsetMm, -22);
+  assert.equal(tightBelly?.effectiveLengthMm, 218);
+  const afterTight = rt.physics!.stepMany(50)!;
   const tightTension = afterTight.closureStates?.find((c) => c.name === 'belly_clasp')?.tensionN ?? 0;
 
-  rt.physics!.setClosureAdjustment('belly_clasp', +14, 3.0);
-  const afterLoose = rt.physics!.stepMany(45)!;
+  const looseSnap = rt.physics!.setClosureAdjustment('belly_clasp', +22)!;
+  assert.equal(looseSnap.closureStates?.find((c) => c.name === 'belly_clasp')?.effectiveLengthMm, 262);
+  const afterLoose = rt.physics!.stepMany(50)!;
   const looseTension = afterLoose.closureStates?.find((c) => c.name === 'belly_clasp')?.tensionN ?? 0;
   assert.ok(
     tightTension > looseTension,
-    `Tight (-14mm) belt tension (${tightTension.toFixed(2)}N) should exceed Loose (+14mm) (${looseTension.toFixed(2)}N)`,
+    `Tight (-22mm, 218mm) belt tension (${tightTension.toFixed(2)}N) should exceed Loose (+22mm, 262mm) (${looseTension.toFixed(2)}N)`,
   );
+
+  // Verify standalone `tack_button` closure kind remains independently supported alongside `tri_glide`
+  const tackSource = dogCoatSource.replace(
+    /kind = tri_glide;/g,
+    'kind = tack_button;\n    slots = 3;\n    stack_thickness = 3.2mm;',
+  );
+  await rt.vfs.writeText('/src/tack-check.lunar', tackSource);
+  const tackCompiled = await rt.lunar.compileFromVfs('/src/tack-check.lunar');
+  assert.equal(tackCompiled.ok, true);
+  assert.equal(tackCompiled.ir?.closures.belly_clasp?.kind, 'tack_button');
+  assert.equal(tackCompiled.ir?.closures.belly_clasp?.slots, 3);
+  const tackSvg = await rt.vfs.readText('/out/project.svg');
+  assert.ok(tackSvg.includes('cl-bh-slit-belly_clasp-a-0') && tackSvg.includes('cl-tb-outer-belly_clasp-b'));
 
   // Verify badge normal points strictly outward away from Shiba spine (+X flank)
   const solvedCoat = solved.snapshot.panelMeshes.find((m) => m.panelName === 'coat_body')!;

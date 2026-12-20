@@ -354,7 +354,55 @@ export function exportTiledPdf(
         for (const item of scope.closures) {
           const { closure, side, point } = item;
           const rMm = Math.max(4, closure.diameterMm * 0.5);
-          if (closure.kind === 'button' || closure.kind === 'tack_button') {
+          if (closure.kind === 'tri_glide') {
+            const axisAng = closure.adjustAxisAngleRad ?? closure.angleRad;
+            const ax = Math.cos(axisAng);
+            const ay = Math.sin(axisAng);
+            const tx = -ay;
+            const ty = ax;
+            const halfL = Math.max(8, (closure.hardwareLengthMm ?? 26) * 0.5);
+            const halfW = Math.max(10, (closure.hardwareWidthMm ?? closure.diameterMm) * 0.5);
+            const atFrame = (along: number, across: number) => ({
+              x: point.x + ax * along + tx * across,
+              y: point.y + ay * along + ty * across,
+            });
+            if (side === 'a') {
+              const curOff = closure.activeOffsetMm ?? 0;
+              const barHalf = Math.max(1.8, halfL * 0.16);
+              const slotOuter = halfL * 0.72;
+              const slotHalfW = halfW * 0.82;
+              const rectA = (a0: number, a1: number, wHalf: number) => [
+                atFrame(curOff + a0, -wHalf),
+                atFrame(curOff + a1, -wHalf),
+                atFrame(curOff + a1, wHalf),
+                atFrame(curOff + a0, wHalf),
+              ];
+              ops.push(strokePolyline(rectA(-halfL, halfL, halfW), toPtX, toPtY, true));
+              ops.push(strokePolyline(rectA(-slotOuter, -barHalf, slotHalfW), toPtX, toPtY, true));
+              ops.push(strokePolyline(rectA(barHalf, slotOuter, slotHalfW), toPtX, toPtY, true));
+              const rangeMm = closure.adjustRangeMm ?? 0;
+              if (rangeMm > 1) {
+                const hr = rangeMm * 0.5;
+                ops.push(strokePolyline([atFrame(-hr, 0), atFrame(hr, 0)], toPtX, toPtY, false));
+              }
+            } else {
+              const boxHalfL = Math.max(4.5, halfL * 0.42);
+              const boxHalfW = halfW * 0.84;
+              ops.push(
+                strokePolyline(
+                  [
+                    atFrame(-boxHalfL, -boxHalfW),
+                    atFrame(boxHalfL, -boxHalfW),
+                    atFrame(boxHalfL, boxHalfW),
+                    atFrame(-boxHalfL, boxHalfW),
+                  ],
+                  toPtX,
+                  toPtY,
+                  true,
+                ),
+              );
+            }
+          } else if (closure.kind === 'button' || closure.kind === 'tack_button') {
             if (side === 'a') {
               const halfL = Math.max(5.5, closure.holeDiameterMm * 0.5);
               const ca = Math.cos(closure.angleRad);
