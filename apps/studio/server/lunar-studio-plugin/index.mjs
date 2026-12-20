@@ -1,0 +1,301 @@
+import { defineTool } from '@deepseek-ai/dsh-tools';
+
+export const name = 'lunar-studio-tools';
+export const inject = ['tools'];
+
+export const definitions = [
+  {
+    name: 'inspect_studio',
+    action: 'inspect_studio',
+    description:
+      'Inspect the live LunarStitch Studio project state: project name, active view (split/3d/2d/draft), selected panel, all panels & dimensions, materials, editable .lunar params, mannequin preset/measurements/arms, closures, fit/strain summary, Walk-Seam summary, pending proposals, and undo/redo availability. Call this before editing whenever current values are uncertain.',
+    parameters: {},
+  },
+  {
+    name: 'inspect_draft',
+    action: 'inspect_draft',
+    description:
+      'Inspect the 2D Pattern Draft geometry (anchor nodes with IDs/labels/mm coordinates, cubic Bézier curve segments with c1/c2 handles & arc lengths, darts with base/apex/width, and full Walk-Seam length comparison across joined seams). Always call this before editing nodes, curves, or darts.',
+    parameters: {
+      panel: {
+        type: 'string',
+        description: 'Optional panel name (e.g. front_bodice, skirt_front, flap). Omit to inspect all panels.',
+      },
+    },
+  },
+  {
+    name: 'read_vfs_file',
+    action: 'read_vfs_file',
+    description:
+      'Read a file from the live LunarStitch Virtual File System (e.g. /src/project.lunar, /draft/seam-walk.json, /draft/overrides.json, /out/bom.json, /cybernetic/decision-trace.json).',
+    parameters: {
+      path: { type: 'string', required: true, description: 'Absolute VFS path starting with /.' },
+    },
+  },
+  {
+    name: 'diagnose_fit',
+    action: 'diagnose_fit',
+    description:
+      'Run physical fit & strain diagnosis on the active garment or bag (ensuring simulation is up to date), returning fit score (0-100), bust/waist/hip ease, peak stretch hotspots, and recommended control levers.',
+    parameters: {},
+  },
+  {
+    name: 'propose_param_patch',
+    action: 'propose_param_patch',
+    description:
+      'Test a parametric .lunar edit in an isolated Copy-on-Write VFS sandbox with optional What-If Pro AVBD physics before/after comparison, creating a Guarded Proposal card for the designer to review and Apply. Use when exploring or verifying fit changes safely.',
+    parameters: {
+      paramName: { type: 'string', required: true, description: 'Exact .lunar parameter name (e.g. bust_ease, waist_ease, skirt_length, hem_sweep, finished_width).' },
+      value: { type: 'string', required: true, description: 'Valid value literal with unit (e.g. "68mm", "620mm").' },
+      summary: { type: 'string', description: 'Short designer-facing explanation of this proposed change.' },
+      evaluatePhysics: { type: 'boolean', description: 'Run isolated Pro AVBD What-If physics diff (default true).' },
+    },
+  },
+  {
+    name: 'patch_param',
+    action: 'patch_param',
+    description:
+      'Directly apply an explicit parametric edit to /src/project.lunar (immediately updating 2D pattern & 3D wrap and recording one undoable History entry). Use when the designer explicitly asks to change a specific dimension or ease value.',
+    parameters: {
+      paramName: { type: 'string', required: true, description: 'Exact .lunar parameter name from inspect_studio.' },
+      value: { type: 'string', required: true, description: 'Value literal with unit (e.g. "72mm", "580mm").' },
+    },
+  },
+  {
+    name: 'auto_refine_fit',
+    action: 'auto_refine_fit',
+    description:
+      'Run the autonomous multi-round cybernetic fit optimizer in isolated Pro AVBD sandboxes to relieve high-strain hotspots and generate one verified Guarded Proposal for designer review.',
+    parameters: {},
+  },
+  {
+    name: 'apply_proposal',
+    action: 'apply_proposal',
+    description: 'Commit a pending sandbox Guarded Proposal to the active pattern (undoable).',
+    parameters: {
+      proposalId: { type: 'string', required: true, description: 'Proposal ID returned by propose_param_patch or auto_refine_fit.' },
+    },
+  },
+  {
+    name: 'grade_pattern_to_body',
+    action: 'grade_pattern_to_body',
+    description:
+      'Grade the active garment .lunar body measurements to match the currently selected dressform/mannequin size while preserving design ease (undoable).',
+    parameters: {},
+  },
+  {
+    name: 'edit_draft_node',
+    action: 'edit_draft_node',
+    description:
+      'Move an anchor vertex on a pattern piece in the non-destructive 2D Pattern Draft layer (updates 2D sew/cut outlines, seam allowance, CDT mesh, 3D drape, SVG/DXF/PDF, and Walk Seam). Undoable. Call inspect_draft first to obtain exact nodeId.',
+    parameters: {
+      panel: { type: 'string', required: true, description: 'Panel name (e.g. front_bodice, skirt_front, flap).' },
+      nodeId: { type: 'string', required: true, description: 'Anchor node ID from inspect_draft (e.g. n2, n3).' },
+      dxMm: { type: 'number', required: true, description: 'Horizontal shift in mm (positive = right, negative = left).' },
+      dyMm: { type: 'number', required: true, description: 'Vertical shift in mm (positive = up, negative = down).' },
+      mirror: { type: 'boolean', description: 'Mirror horizontally on symmetric pieces (default true).' },
+    },
+  },
+  {
+    name: 'edit_draft_curve',
+    action: 'edit_draft_curve',
+    description:
+      'Sculpt a cubic Bézier curve edge on a pattern piece (e.g. deepen/square a neckline, carve an armhole, sweep a hem, shape a sleeve cap or leather flap) by moving its c1/c2 tangent handles in mm. Undoable. Call inspect_draft first to get exact segmentId.',
+    parameters: {
+      panel: { type: 'string', required: true, description: 'Panel name.' },
+      segmentId: { type: 'string', required: true, description: 'Segment ID from inspect_draft (e.g. neckline, armhole_right, side_right, hem, cap_right, top).' },
+      slot: {
+        type: 'string',
+        enum: ['c1', 'c2', 'both'],
+        description: 'Which Bézier handle to shift. Use "c1" with mirror=true (default) for symmetric centered curves like neckline/hem, or "both" to push both handles outward/inward symmetrically.',
+      },
+      dxMm: { type: 'number', required: true, description: 'Horizontal shift in mm.' },
+      dyMm: { type: 'number', required: true, description: 'Vertical shift in mm (negative = scoop deeper downward).' },
+      mirror: { type: 'boolean', description: 'Mirror across L/R symmetry on symmetric pieces (default true).' },
+    },
+  },
+  {
+    name: 'edit_draft_dart',
+    action: 'edit_draft_dart',
+    description:
+      'Reshape a garment dart in the 2D Pattern Draft layer by shifting its apex or changing its base intake width in mm (mirrors L/R paired darts when mirror=true). Undoable.',
+    parameters: {
+      panel: { type: 'string', required: true, description: 'Panel name.' },
+      dartName: { type: 'string', required: true, description: 'Dart name from inspect_draft (e.g. front_waist_left).' },
+      dApexXMm: { type: 'number', description: 'Relative horizontal shift of dart apex in mm.' },
+      dApexYMm: { type: 'number', description: 'Relative vertical shift of dart apex in mm (positive = longer dart upward).' },
+      widthMm: { type: 'number', description: 'New dart base intake width in mm (6..72).' },
+      mirror: { type: 'boolean', description: 'Mirror paired L/R dart symmetrically (default true).' },
+    },
+  },
+  {
+    name: 'reset_draft',
+    action: 'reset_draft',
+    description: 'Reset non-destructive Pattern Draft geometric edits on one panel or all panels back to their parametric base (undoable).',
+    parameters: {
+      panel: { type: 'string', description: 'Panel name to reset, or omit to reset all drafted panels.' },
+    },
+  },
+  {
+    name: 'set_material_preset',
+    action: 'set_material_preset',
+    description:
+      'Apply an atelier fabric or leather material preset to one specific piece (automatically isolating it from shared pieces) or to a shared material group. Undoable.',
+    parameters: {
+      presetId: {
+        type: 'string',
+        required: true,
+        enum: [
+          'linen',
+          'poplin',
+          'twill',
+          'denim',
+          'jersey',
+          'silk',
+          'bridle',
+          'veg_calf',
+          'nappa',
+          'matte_grain',
+          'canvas',
+          'suede',
+        ],
+        description: 'Material preset ID.',
+      },
+      panel: {
+        type: 'string',
+        description: 'Specific panel name to isolate and style, or omit to apply to the primary/shared material.',
+      },
+      keepColor: {
+        type: 'boolean',
+        description: 'If true, preserve the existing color instead of applying the preset signature swatch (default false).',
+      },
+    },
+  },
+  {
+    name: 'set_material_color',
+    action: 'set_material_color',
+    description:
+      'Set the base color (#RRGGBB hex) on a specific panel (auto-forking its material if shared) or on a named/shared material. Undoable.',
+    parameters: {
+      hex: { type: 'string', required: true, description: 'Hex color string such as "#7C8F7B" or "#2C4268".' },
+      panel: { type: 'string', description: 'Optional panel name to tint individually.' },
+      material: { type: 'string', description: 'Optional material block name when tinting a shared material.' },
+    },
+  },
+  {
+    name: 'patch_material_property',
+    action: 'patch_material_property',
+    description:
+      'Adjust surface finish or fabric grain on a material or single panel (roughness 15%..100%, clearcoat 0%..60%, grain_angle 0deg/45deg/90deg). Undoable.',
+    parameters: {
+      prop: {
+        type: 'string',
+        required: true,
+        enum: ['roughness', 'clearcoat', 'grain_angle'],
+      },
+      value: { type: 'string', required: true, description: 'Value with unit (e.g. "80%", "12%", "45deg").' },
+      panel: { type: 'string', description: 'Optional panel name to isolate.' },
+      material: { type: 'string', description: 'Optional material block name.' },
+    },
+  },
+  {
+    name: 'set_mannequin',
+    action: 'set_mannequin',
+    description:
+      'Change the 3D dressform ASTM size preset, custom body measurements (mm), or Stockman arm display mode (off/half/full) to test fit without altering the 2D pattern. Undoable.',
+    parameters: {
+      preset: {
+        type: 'string',
+        enum: ['female-xs', 'female-s', 'female-m', 'female-l', 'female-xl', 'male-s', 'male-m', 'male-l', 'male-xl'],
+      },
+      bustMm: { type: 'number', description: 'Custom bust/chest circumference in mm (740..1180).' },
+      waistMm: { type: 'number', description: 'Custom waist circumference in mm (560..1020).' },
+      hipMm: { type: 'number', description: 'Custom hip circumference in mm (800..1220).' },
+      shoulderWidthMm: { type: 'number', description: 'Custom shoulder width in mm (340..520).' },
+      heightMm: { type: 'number', description: 'Custom stature height in mm (1520..1940).' },
+      arms: { type: 'string', enum: ['off', 'half', 'full'], description: 'Sculpted Stockman arms display mode.' },
+    },
+  },
+  {
+    name: 'set_hardware',
+    action: 'set_hardware',
+    description:
+      'Engage/open closures (buttons/clasp) or switch leather bag clasp hardware style (magnetic_snap vs tuck_lock).',
+    parameters: {
+      toggleClosures: { type: 'boolean', description: 'Toggle closures open/closed.' },
+      closureKind: { type: 'string', enum: ['magnetic_snap', 'tuck_lock'], description: 'Switch leather clasp craft style.' },
+    },
+  },
+  {
+    name: 'set_studio_view',
+    action: 'set_studio_view',
+    description:
+      'Switch the active Studio workspace view (split, 3d, 2d, or draft), select a pattern piece, or trigger 3D cloth drape simulation (live / pro / reset).',
+    parameters: {
+      view: { type: 'string', enum: ['split', '3d', '2d', 'draft'], description: 'Workspace center view mode.' },
+      selectPanel: { type: 'string', description: 'Optional panel name to highlight/focus.' },
+      simulate: { type: 'string', enum: ['live', 'pro', 'reset'], description: 'Start Live drape, deterministic Pro settle, or Reset drape.' },
+    },
+  },
+  {
+    name: 'undo_edit',
+    action: 'undo_edit',
+    description: 'Undo the latest edit in Studio History (including material, param, body, or Draft edits).',
+    parameters: {},
+  },
+  {
+    name: 'redo_edit',
+    action: 'redo_edit',
+    description: 'Redo the next undone edit in Studio History.',
+    parameters: {},
+  },
+];
+
+const allowedActions = new Set(definitions.map((d) => d.action));
+export function allowsStudioCommand(action) {
+  return allowedActions.has(action);
+}
+
+export function buildStudioTools() {
+  return definitions.map((definition) =>
+    defineTool({
+      name: definition.name,
+      description: definition.description,
+      parameters: definition.parameters,
+      output: {
+        schema: { type: 'string' },
+        render: (_args, value) => [{ type: 'text', text: value }],
+      },
+      async execute(args, exec) {
+        const bridgeUrl = process.env.LUNAR_BRIDGE_URL;
+        const bridgeToken = process.env.LUNAR_BRIDGE_TOKEN;
+        if (!bridgeUrl || !bridgeToken) {
+          throw new Error('LunarStitch DSH bridge URL/token not configured.');
+        }
+        const response = await fetch(bridgeUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${bridgeToken}`,
+          },
+          body: JSON.stringify({
+            ...(args ?? {}),
+            action: definition.action,
+          }),
+          signal: exec?.signal,
+        });
+        const data = await response.json();
+        if (!response.ok || data.error) {
+          throw new Error(data.error ?? `LunarStitch Bridge HTTP ${response.status}`);
+        }
+        return JSON.stringify(data.result ?? { ok: true });
+      },
+    }),
+  );
+}
+
+export function apply(ctx) {
+  for (const tool of buildStudioTools()) {
+    ctx.tools.register(tool);
+  }
+}

@@ -22,8 +22,8 @@
     "@lunarstitch/plugin-physics": "0.1.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": ">=0.2.0",
-    "@deepseek-ai/dsh-sdk-client": ">=0.2.0"
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.1",
+    "@deepseek-ai/dsh-sdk-client": "0.2.2-rc.1"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-tools": { "optional": true },

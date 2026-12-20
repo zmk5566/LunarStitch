@@ -20,6 +20,10 @@ import {
   createEmptyDraftOverrides,
   type PatternDraftOverrides,
 } from '@lunarstitch/plugin-pattern-editor';
+import {
+  parseProjectBundle,
+  serializeProjectBundle,
+} from '../apps/studio/src/project-bundle.ts';
 
 test('detectStudioHostMode selects standalone vs dsh-plugin across URL, iframe, and global signals', () => {
   // Default desktop browser standalone session
@@ -345,4 +349,112 @@ test('Tailored Studio Waistcoat rename and designer descriptions exist for all s
   const craftMatches = examplesSrc.match(/^\s+craftNote:\s*\n?\s*'/gm) ?? [];
   assert.equal(descMatches.length, 10, 'All 10 studio examples should have a description');
   assert.equal(craftMatches.length, 10, 'All 10 studio examples should have a craftNote');
+});
+
+test('Project bundle round-trips .lunar source, mannequin overrides, arms, and Draft overrides losslessly', () => {
+  const draftOv: PatternDraftOverrides = {
+    schemaVersion: 'lunarstitch.pattern-draft/1',
+    panels: {
+      front_bodice: {
+        panelName: 'front_bodice',
+        nodes: { n2: { dx: 10, dy: 15 } },
+        segments: { neckline: { dc1x: 0, dc1y: -30, dc2x: 0, dc2y: -30, curved: true } },
+        darts: { front_waist_left: { dBaseX: 0, dBaseY: 0, dApexX: 0, dApexY: 20, dWidthMm: 6 } },
+      },
+    },
+  };
+  const json = serializeProjectBundle({
+    exampleId: 'tailored-bodice',
+    projectLabel: 'Tailored Linen Bodice Block',
+    source: 'lunarstitch 0.2;\nproject "Test" { units mm; }\n',
+    mannequinPreset: 'female-l',
+    mannequinMeasurements: { bust: 980, waist: 760 },
+    armDisplayMode: 'half',
+    patternDraftOverrides: draftOv,
+  });
+
+  const parsed = parseProjectBundle(json);
+  assert.equal(parsed.exampleId, 'tailored-bodice');
+  assert.equal(parsed.mannequinPreset, 'female-l');
+  assert.equal(parsed.mannequinMeasurements.bust, 980);
+  assert.equal(parsed.armDisplayMode, 'half');
+  assert.equal(parsed.patternDraftOverrides.panels.front_bodice.segments.neckline.dc1y, -30);
+
+  assert.throws(() => parseProjectBundle('not json'), /Invalid project file/);
+  assert.throws(() => parseProjectBundle('{"schemaVersion":"wrong"}'), /Unsupported project bundle/);
+});
+
+test('Studio DSH server plugin defines 21 valid tools and assistant middleware serves live status & config', async () => {
+  const { buildStudioTools, allowsStudioCommand } = await import(
+    '../apps/studio/server/lunar-studio-plugin/index.mjs'
+  );
+  const { lunarAssistantPlugin } = await import('../apps/studio/server/assistant.mjs');
+  const http = await import('node:http');
+
+  const tools = buildStudioTools();
+  assert.equal(tools.length, 21);
+  assert.equal(allowsStudioCommand('edit_draft_curve'), true);
+  assert.equal(allowsStudioCommand('inspect_studio'), true);
+  assert.equal(allowsStudioCommand('rm_rf_host'), false);
+
+  const plugin = lunarAssistantPlugin({}, { serverDir: path.resolve(process.cwd(), 'apps/studio/server') });
+  let middlewareFn: ((req: unknown, res: unknown, next: () => void) => void) | null = null;
+  const server = http.createServer((req, res) => {
+    if (middlewareFn) {
+      middlewareFn(req, res, () => {
+        res.writeHead(404);
+        res.end();
+      });
+    }
+  });
+  plugin.configureServer({
+    httpServer: server,
+    middlewares: {
+      use(fn: (req: unknown, res: unknown, next: () => void) => void) {
+        middlewareFn = fn;
+      },
+    },
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const statusRes = await fetch(`${baseUrl}/api/assistant/status`);
+    assert.equal(statusRes.status, 200);
+    const status = (await statusRes.json()) as {
+      ok: boolean;
+      configured: boolean;
+      token: string;
+      toolCount: number;
+    };
+    assert.equal(status.ok, true);
+    assert.equal(status.configured, false);
+    assert.equal(status.toolCount, 21);
+    assert.ok(status.token.length >= 32);
+
+    // Reject missing token
+    const badRes = await fetch(`${baseUrl}/api/assistant/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'deepseek-chat' }),
+    });
+    assert.equal(badRes.status, 403);
+
+    // Accept valid token
+    const okRes = await fetch(`${baseUrl}/api/assistant/config`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-lunar-token': status.token,
+      },
+      body: JSON.stringify({ apiKey: 'sk-test-session', model: 'deepseek-chat' }),
+    });
+    assert.equal(okRes.status, 200);
+    const updated = (await okRes.json()) as { configured: boolean };
+    assert.equal(updated.configured, true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

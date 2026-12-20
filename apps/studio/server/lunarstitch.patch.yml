@@ -1,0 +1,22 @@
+# LunarStitch v2 DeepSeek Harness (DSH) patch
+# Keeps the SDK kernel, session persistence, and DeepSeek Messages adapter;
+# disables raw shell/host-filesystem tools and mounts LunarStitch Studio tools.
+- id: persistent-bash
+  disabled: true
+- id: persistent-pwsh
+  disabled: true
+- id: terminal-bash
+  disabled: true
+- id: terminal-pwsh
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: tool-working-directory
+  disabled: true
+- insert:
+    - id: lunar-studio-tools
+      name: lunar-studio-tools
+
+- id: llm-deepseek
+  config:
+    baseURL: !!js process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com/anthropic"

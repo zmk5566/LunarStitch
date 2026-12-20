@@ -162,3 +162,65 @@ test('plugin-pattern-editor extracts & reshapes skirt, sleeve, work-shirt, and l
     await runtime.dispose();
   }
 });
+
+test('Draft curve and dart edits propagate into exported SVG/DXF and are callable via plugin-dsh tools', async () => {
+  const bodiceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'examples/apparel/tailored-bodice-block.lunar'),
+    'utf8',
+  );
+  const { buildLunarTools, GuardedProposalManager } = await import('@lunarstitch/plugin-dsh');
+  const runtime = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': bodiceSrc },
+    autoCompile: false,
+  });
+  await runtime.ready;
+  await runtime.lunar.compileFromVfs('/src/project.lunar');
+
+  const svgBefore = await runtime.vfs.readText('/out/project.svg');
+  const dxfBefore = await runtime.vfs.readText('/out/project.dxf');
+
+  const proposals = new GuardedProposalManager(runtime.ctx);
+  const tools = buildLunarTools(runtime.ctx, proposals);
+  const byName = new Map(tools.map((t) => [t.name, t]));
+  assert.ok(byName.has('lunar_inspect_draft'));
+  assert.ok(byName.has('lunar_edit_draft_curve'));
+  assert.ok(byName.has('lunar_edit_draft_dart'));
+  assert.ok(byName.has('lunar_reset_draft'));
+
+  const inspectRes = (await byName.get('lunar_inspect_draft')!.execute({
+    panel: 'front_bodice',
+  })) as { contours: Record<string, { nodes: unknown[] }> };
+  assert.equal(inspectRes.contours.front_bodice.nodes.length, 8);
+
+  const curveRes = (await byName.get('lunar_edit_draft_curve')!.execute({
+    panel: 'front_bodice',
+    segmentId: 'neckline',
+    slot: 'c1',
+    dxMm: 0,
+    dyMm: -40,
+    mirror: true,
+  })) as { ok: boolean };
+  assert.equal(curveRes.ok, true);
+
+  const dartRes = (await byName.get('lunar_edit_draft_dart')!.execute({
+    panel: 'front_bodice',
+    dartName: 'front_waist_left',
+    dApexYMm: 18,
+    widthMm: 32,
+    mirror: true,
+  })) as { ok: boolean };
+  assert.equal(dartRes.ok, true);
+
+  // Fabrication SVG & DXF outputs MUST reflect the sculpted curve & dart!
+  const svgAfter = await runtime.vfs.readText('/out/project.svg');
+  const dxfAfter = await runtime.vfs.readText('/out/project.dxf');
+  assert.notEqual(svgAfter, svgBefore, 'Exported SVG should reflect Draft curve & dart edits');
+  assert.notEqual(dxfAfter, dxfBefore, 'Exported DXF should reflect Draft curve & dart edits');
+
+  const resetRes = (await byName.get('lunar_reset_draft')!.execute({})) as { ok: boolean };
+  assert.equal(resetRes.ok, true);
+  assert.equal(runtime.patternEditor!.hasOverrides(), false);
+
+  await runtime.dispose();
+});
+

@@ -28,6 +28,9 @@ import type { MesherConfig } from '@lunarstitch/plugin-mesher';
 import {
   createEmptyDraftOverrides,
   hasAnyDraftOverrides,
+  setAnchorNodePosition,
+  setDartGeometryEdit,
+  setSegmentHandlePosition,
   type PatternDraftOverrides,
 } from '@lunarstitch/plugin-pattern-editor';
 import {
@@ -56,6 +59,7 @@ import {
 } from './atelier-presets.ts';
 import { CoDesignerChat } from './CoDesignerChat.tsx';
 import { ColorWheelPicker } from './ColorWheelPicker.tsx';
+import type { DshStudioCommand } from './dsh-bridge-client.ts';
 import {
   StudioHistory,
   type HistoryOrigin,
@@ -68,6 +72,10 @@ import {
 } from './host-mode.ts';
 import { PatternDraftPanel } from './PatternDraftPanel.tsx';
 import { PatternView2D } from './PatternView2D.tsx';
+import {
+  parseProjectBundle,
+  serializeProjectBundle,
+} from './project-bundle.ts';
 import {
   forkMaterialForPanelIfShared,
   linearRgbToHex,
@@ -286,6 +294,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const [proBridgeResult, setProBridgeResult] = useState<ProBridgeResultPayload | null>(null);
   const [proBridgeError, setProBridgeError] = useState<string | null>(null);
   const dxfInputRef = useRef<HTMLInputElement | null>(null);
+  const projectBundleInputRef = useRef<HTMLInputElement | null>(null);
   const arrangementInputRef = useRef<HTMLInputElement | null>(null);
 
   const runtime = useMemo(
@@ -350,13 +359,28 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       runtime.vfs.mount('/workspace', opfs);
       setOpfsBackend(opfs.getBackendKind());
       const savedPath = `/workspace/projects/${STUDIO_EXAMPLES[0].id}.lunar`;
+      let restoredAny = false;
       if (await runtime.vfs.exists(savedPath)) {
         const savedText = await runtime.vfs.readText(savedPath);
         if (savedText.trim()) {
           await runtime.vfs.writeText('/src/project.lunar', savedText);
-          setHasSavedOverride(true);
+          restoredAny = true;
         }
       }
+      const savedDraftPath = `/workspace/projects/${STUDIO_EXAMPLES[0].id}.draft.json`;
+      if (await runtime.vfs.exists(savedDraftPath)) {
+        try {
+          const parsedDraft = JSON.parse(await runtime.vfs.readText(savedDraftPath)) as PatternDraftOverrides;
+          if (parsedDraft?.schemaVersion === 'lunarstitch.pattern-draft/1' && parsedDraft.panels) {
+            runtime.patternEditor?.setOverrides(parsedDraft);
+            setDraftRev((r) => r + 1);
+            if (hasAnyDraftOverrides(parsedDraft)) restoredAny = true;
+          }
+        } catch {
+          // Ignore malformed persisted draft JSON
+        }
+      }
+      if (restoredAny) setHasSavedOverride(true);
       await refreshAll('/src/project.lunar');
     })();
     return () => {
@@ -374,6 +398,24 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           await runtime.vfs.writeText(`/workspace/traces/${projId}-trace.json`, traceJson);
         }
         setHasSavedOverride(true);
+      } catch {
+        // Ignore transient storage errors
+      }
+    },
+    [runtime],
+  );
+
+  const persistDraftOverridesToOpfs = useCallback(
+    async (projId: string, overrides: PatternDraftOverrides) => {
+      if (!opfsMountRef.current) return;
+      const draftPath = `/workspace/projects/${projId}.draft.json`;
+      try {
+        if (hasAnyDraftOverrides(overrides)) {
+          await runtime.vfs.writeText(draftPath, JSON.stringify(overrides, null, 2));
+          setHasSavedOverride(true);
+        } else if (await runtime.vfs.exists(draftPath)) {
+          await runtime.vfs.delete(draftPath);
+        }
       } catch {
         // Ignore transient storage errors
       }
@@ -440,13 +482,24 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       runtime.patternEditor?.setOverrides(
         snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
       );
+      await persistDraftOverridesToOpfs(
+        exampleId,
+        snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
+      );
       setDraftRev((r) => r + 1);
       setArmDisplayMode(snap.armDisplayMode);
       setSceneRev((r) => r + 1);
       await refreshAll('/src/project.lunar');
       setHistoryRev((r) => r + 1);
     },
-    [runtime, stopAndResetPhysics, persistActiveProjectToOpfs, exampleId, refreshAll],
+    [
+      runtime,
+      stopAndResetPhysics,
+      persistActiveProjectToOpfs,
+      persistDraftOverridesToOpfs,
+      exampleId,
+      refreshAll,
+    ],
   );
 
   const handleUndo = useCallback(async () => {
@@ -552,6 +605,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
 
       if (options.commit) {
         draftBaselineRef.current = null;
+        await persistDraftOverridesToOpfs(exampleId, nextOverrides);
         setVfsFiles(await runtime.vfs.walk('/'));
         if (await runtime.vfs.exists(selectedVfsPathRef.current)) {
           setViewerContent(await runtime.vfs.readText(selectedVfsPathRef.current));
@@ -560,7 +614,14 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         recordHistory(baseline, after, options.label, 'user');
       }
     },
-    [runtime, captureSnapshot, stopAndResetPhysics, recordHistory],
+    [
+      runtime,
+      captureSnapshot,
+      stopAndResetPhysics,
+      persistDraftOverridesToOpfs,
+      exampleId,
+      recordHistory,
+    ],
   );
 
   const handleResetDraftPanel = useCallback(
@@ -568,6 +629,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       if (!runtime.patternEditor?.hasOverrides(panelName)) return;
       const before = captureSnapshot();
       runtime.patternEditor.clearPanelOverride(panelName);
+      await persistDraftOverridesToOpfs(exampleId, runtime.patternEditor.getOverrides());
       setDraftRev((r) => r + 1);
       stopAndResetPhysics();
       await refreshAll('/src/project.lunar');
@@ -579,7 +641,15 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         'user',
       );
     },
-    [runtime, captureSnapshot, stopAndResetPhysics, refreshAll, recordHistory],
+    [
+      runtime,
+      captureSnapshot,
+      persistDraftOverridesToOpfs,
+      exampleId,
+      stopAndResetPhysics,
+      refreshAll,
+      recordHistory,
+    ],
   );
 
   // 60fps interactive AVBD animation loop OR off-main-thread Web Worker Pro equilibrium solve
@@ -887,18 +957,29 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     setProBridgeResult(null);
     setProBridgeError(null);
     let sourceToLoad = example.source;
+    let hasSaved = false;
     const savedPath = `/workspace/projects/${nextId}.lunar`;
     if (opfsMountRef.current && (await runtime.vfs.exists(savedPath))) {
       const savedText = await runtime.vfs.readText(savedPath);
       if (savedText.trim()) {
         sourceToLoad = savedText;
-        setHasSavedOverride(true);
-      } else {
-        setHasSavedOverride(false);
+        hasSaved = true;
       }
-    } else {
-      setHasSavedOverride(false);
     }
+    const savedDraftPath = `/workspace/projects/${nextId}.draft.json`;
+    if (opfsMountRef.current && (await runtime.vfs.exists(savedDraftPath))) {
+      try {
+        const parsedDraft = JSON.parse(await runtime.vfs.readText(savedDraftPath)) as PatternDraftOverrides;
+        if (parsedDraft?.schemaVersion === 'lunarstitch.pattern-draft/1' && parsedDraft.panels) {
+          runtime.patternEditor?.setOverrides(parsedDraft);
+          setDraftRev((r) => r + 1);
+          if (hasAnyDraftOverrides(parsedDraft)) hasSaved = true;
+        }
+      } catch {
+        // Ignore malformed persisted draft JSON
+      }
+    }
+    setHasSavedOverride(hasSaved);
     await runtime.vfs.writeText('/src/project.lunar', sourceToLoad);
     const firstParam = sourceToLoad.split('\n').find((line) => line.trim().startsWith('param '));
     if (firstParam) {
@@ -919,6 +1000,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     if (await runtime.vfs.exists(savedPath)) {
       await runtime.vfs.delete(savedPath);
     }
+    const savedDraftPath = `/workspace/projects/${exampleId}.draft.json`;
+    if (await runtime.vfs.exists(savedDraftPath)) {
+      await runtime.vfs.delete(savedDraftPath);
+    }
     setHasSavedOverride(false);
     stopAndResetPhysics();
     historyRef.current.reset();
@@ -928,6 +1013,74 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     setHistoryRev((r) => r + 1);
     await runtime.vfs.writeText('/src/project.lunar', example.source);
     await refreshAll('/src/project.lunar');
+  };
+
+  const handleSaveProjectBundle = useCallback(() => {
+    const snap = captureSnapshot();
+    const ex = STUDIO_EXAMPLES.find((e) => e.id === exampleId);
+    const json = serializeProjectBundle({
+      exampleId,
+      projectLabel: ex?.label ?? exampleId,
+      source: snap.source,
+      mannequinPreset: snap.mannequinPreset,
+      mannequinMeasurements: snap.mannequinMeasurements,
+      armDisplayMode: snap.armDisplayMode,
+      patternDraftOverrides: snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
+    });
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${exampleId}.lunarstitch.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }, [captureSnapshot, exampleId]);
+
+  const handleOpenProjectBundle = async (file: File) => {
+    setProposalError(null);
+    try {
+      const before = captureSnapshot();
+      const raw = await file.text();
+      const bundle = parseProjectBundle(raw);
+      const matchedEx = STUDIO_EXAMPLES.find((e) => e.id === bundle.exampleId);
+      const targetProjId = matchedEx ? matchedEx.id : exampleId;
+      if (matchedEx) setExampleId(matchedEx.id);
+
+      stopAndResetPhysics();
+      proposalManager.resetForProjectSwitch();
+      setProposals([]);
+      await runtime.vfs.writeText('/src/project.lunar', bundle.source);
+      setActiveSourceText(bundle.source);
+      await persistActiveProjectToOpfs(targetProjId, bundle.source);
+
+      runtime.mannequin?.setPresetOverride(bundle.mannequinPreset);
+      runtime.mannequin?.resetMeasurementOverrides();
+      if (Object.keys(bundle.mannequinMeasurements).length > 0) {
+        runtime.mannequin?.setMeasurementOverrides(bundle.mannequinMeasurements);
+      }
+      setArmDisplayMode(bundle.armDisplayMode);
+
+      runtime.patternEditor?.setOverrides(bundle.patternDraftOverrides);
+      await persistDraftOverridesToOpfs(targetProjId, bundle.patternDraftOverrides);
+      setDraftRev((r) => r + 1);
+      setSceneRev((r) => r + 1);
+      await refreshAll('/src/project.lunar');
+
+      recordHistory(
+        before,
+        captureSnapshot({
+          source: bundle.source,
+          mannequinPreset: bundle.mannequinPreset,
+          mannequinMeasurements: bundle.mannequinMeasurements,
+          armDisplayMode: bundle.armDisplayMode,
+          patternDraftOverrides: bundle.patternDraftOverrides,
+        }),
+        `Open Project: ${bundle.projectLabel}`,
+        'user',
+      );
+    } catch (error) {
+      setProposalError(error instanceof Error ? error.message : String(error));
+    }
   };
 
   const handleImportDxfFile = async (file: File) => {
@@ -1186,7 +1339,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       materialName: string,
       patches: Array<{ prop: string; value: string | null }>,
       isolatePanelName?: string | null,
-      meta?: { label?: string; coalesceKey?: string },
+      meta?: { label?: string; coalesceKey?: string; origin?: HistoryOrigin },
     ) => {
       await runtime.ready;
       const prevSource = await runtime.vfs.readText('/src/project.lunar');
@@ -1236,7 +1389,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         before,
         captureSnapshot({ source: nextSource }),
         meta?.label ?? fallbackLabel,
-        'user',
+        meta?.origin ?? 'user',
         meta?.coalesceKey,
       );
     },
@@ -1257,6 +1410,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       preset: AtelierMaterialPreset,
       applySwatchColor: boolean,
       isolatePanelName?: string | null,
+      origin: HistoryOrigin = 'user',
     ) => {
       const patches: Array<{ prop: string; value: string | null }> = [
         { prop: 'profile', value: `"${preset.profileRef}"` },
@@ -1282,6 +1436,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       const targetDisplay = isolatePanelName ? `${humanizeIdentifier(isolatePanelName)} → ` : '';
       await handlePatchActiveMaterial(materialName, patches, isolatePanelName, {
         label: `Material: ${targetDisplay}${preset.label}`,
+        origin,
       });
     },
     [handlePatchActiveMaterial],
@@ -1645,7 +1800,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   };
 
   const handleDirectPatchParam = useCallback(
-    async (paramName: string, nextValue: string) => {
+    async (paramName: string, nextValue: string, origin: HistoryOrigin = 'user') => {
       await runtime.ready;
       const curSource = await runtime.vfs.readText('/src/project.lunar');
       const escaped = paramName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1661,7 +1816,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         before,
         captureSnapshot({ source: nextSource }),
         `${humanizeIdentifier(paramName)} → ${nextValue}`,
-        'user',
+        origin,
         `param:${paramName}`,
       );
     },
@@ -1720,6 +1875,453 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const handleDiscardProposal = (id: string) => {
     proposalManager.discard(id);
     setProposals([...proposalManager.list()]);
+  };
+
+  /**
+   * Executes live DeepSeek Harness (DSH) native tool commands directly against the
+   * active LunarStitch Studio engine (VFS, params, materials, mannequin, Pattern Draft,
+   * physics, views, and StudioHistory with origin:'assistant').
+   */
+  const handleExecuteDshTool = async (command: DshStudioCommand): Promise<unknown> => {
+    await runtime.ready;
+    const activeIr = runtime.lunar.getActiveIr();
+    const action = command.action;
+
+    if (action === 'inspect_studio') {
+      const src = await runtime.vfs.readText('/src/project.lunar');
+      const body = runtime.mannequin?.getPrimaryMannequin() ?? null;
+      const fit = runtime.mannequin?.getFitAudit() ?? null;
+      const strain = physicsSnapshot?.strainAudit ?? runtime.mannequin?.getStrainAudit() ?? null;
+      const walk = runtime.patternEditor?.getSeamWalkAudit() ?? null;
+      return {
+        exampleId,
+        projectName: activeIr?.project.name ?? null,
+        activeView: layout.centerView,
+        selectedPanel,
+        panels: activeIr
+          ? Object.values(activeIr.panels).map((p) => ({
+              name: p.name,
+              shape: p.shape,
+              material: p.material,
+              widthMm: Number(p.width.toFixed(1)),
+              heightMm: Number(p.height.toFixed(1)),
+              hasDraftOverrides: runtime.patternEditor?.hasOverrides(p.name) ?? false,
+            }))
+          : [],
+        materials: activeIr
+          ? Object.values(activeIr.materials).map((m) => ({
+              name: m.name,
+              profileRef: m.profileRef,
+              colorHex: linearRgbToHex(m.appearance.baseColorFactor),
+              roughnessPct: Math.round(m.appearance.roughnessFactor * 100),
+              thicknessMm: m.thickness,
+            }))
+          : [],
+        editableParams: extractEditableParams(src, activeIr).map((p) => ({
+          name: p.name,
+          rawExpr: p.rawExpr,
+          value: p.valueMmOrScalar,
+          unit: p.unit,
+        })),
+        mannequin: body
+          ? {
+              preset: body.preset,
+              measurementsMm: body.measurementsMm,
+              arms: armDisplayModeRef.current,
+              hasCustomOverrides: runtime.mannequin?.hasCustomBodyOverrides() ?? false,
+            }
+          : null,
+        closures: activeIr
+          ? Object.values(activeIr.closures ?? {}).map((c) => ({
+              name: c.name,
+              kind: c.kind,
+              initiallyClosed: c.initiallyClosed,
+            }))
+          : [],
+        fitSummary: fit
+          ? {
+              note: fit.note,
+              measurements: fit.measurements.map((z) => ({
+                zone: z.zone,
+                easeMm: z.easeMm,
+                status: z.status,
+              })),
+            }
+          : null,
+        peakStretchRatio: strain?.globalMaxStretch ?? null,
+        seamWalkSummary: walk
+          ? {
+              totalSeams: walk.totalSeams,
+              matchedCount: walk.matchedCount,
+              easeCount: walk.easeCount,
+              mismatchCount: walk.mismatchCount,
+              maxAbsDeltaMm: walk.maxAbsDeltaMm,
+            }
+          : null,
+        pendingProposals: proposalManager
+          .list()
+          .filter((p) => p.status === 'pending')
+          .map((p) => ({ id: p.id, summary: p.summary })),
+        history: {
+          canUndo: historyRef.current.canUndo(),
+          canRedo: historyRef.current.canRedo(),
+          steps: historyRef.current.getEntries().length,
+          cursor: historyRef.current.getCursor(),
+        },
+      };
+    }
+
+    if (action === 'inspect_draft') {
+      const editor = runtime.patternEditor;
+      if (!editor) throw new Error('Pattern Editor plugin is currently disabled.');
+      const panelArg =
+        typeof command.panel === 'string' && command.panel.trim() ? command.panel.trim() : null;
+      return {
+        contours: panelArg
+          ? { [panelArg]: editor.getEditableContour(panelArg) }
+          : editor.getAllEditableContours(),
+        seamWalk: editor.getSeamWalkAudit(),
+        hasOverrides: editor.hasOverrides(panelArg ?? undefined),
+      };
+    }
+
+    if (action === 'read_vfs_file') {
+      const p = String(command.path ?? '');
+      if (!p.startsWith('/')) throw new Error('VFS path must start with /.');
+      if (!(await runtime.vfs.exists(p))) throw new Error(`VFS path '${p}' does not exist.`);
+      const text = await runtime.vfs.readText(p);
+      return {
+        path: p,
+        truncated: text.length > 16000,
+        content: text.slice(0, 16000),
+      };
+    }
+
+    if (action === 'diagnose_fit') {
+      const diag = await handleDiagnoseFit();
+      if (!diag) throw new Error('Fit diagnosis failed.');
+      return {
+        fitScore: diag.fitScore,
+        verdict: diag.verdict,
+        peakStretchRatio: diag.metrics.globalMaxStretch,
+        hotspots: diag.hotspots,
+        suggestedLevers: diag.suggestedLevers.slice(0, 6),
+        summary: diag.summary,
+      };
+    }
+
+    if (action === 'propose_param_patch') {
+      const paramName = String(command.paramName ?? '').trim();
+      const value = String(command.value ?? '').trim();
+      const summary =
+        typeof command.summary === 'string' && command.summary.trim()
+          ? command.summary.trim()
+          : `Adjust ${humanizeIdentifier(paramName)} → ${value}`;
+      const evalPhys = command.evaluatePhysics !== false;
+      const prop = await handleTestSliderParam(paramName, value, summary, evalPhys);
+      if (!prop) throw new Error(`Failed to propose ${paramName} = ${value}`);
+      return {
+        proposalId: prop.id,
+        status: prop.status,
+        summary: prop.summary,
+        compileOk: prop.compile.ok,
+        verdict: prop.physicsEvaluation?.deltaFromBaseline?.verdict ?? null,
+        physicsSummary: prop.physicsEvaluation?.deltaFromBaseline?.summary ?? null,
+      };
+    }
+
+    if (action === 'patch_param') {
+      const paramName = String(command.paramName ?? '').trim();
+      const value = String(command.value ?? '').trim();
+      await handleDirectPatchParam(paramName, value, 'assistant');
+      return { ok: true, paramName, value };
+    }
+
+    if (action === 'auto_refine_fit') {
+      const prop = await handleAutoOptimize();
+      if (!prop) throw new Error('Auto-refine fit did not produce a proposal.');
+      return {
+        proposalId: prop.id,
+        status: prop.status,
+        summary: prop.summary,
+        verdict: prop.physicsEvaluation?.deltaFromBaseline?.verdict ?? null,
+        physicsSummary: prop.physicsEvaluation?.deltaFromBaseline?.summary ?? null,
+      };
+    }
+
+    if (action === 'apply_proposal') {
+      const pid = String(command.proposalId ?? '').trim();
+      await handleApplyProposal(pid);
+      return { ok: true, appliedProposalId: pid };
+    }
+
+    if (action === 'grade_pattern_to_body') {
+      await handleGradePatternToBody();
+      return { ok: true, gradedToPreset: runtime.mannequin?.getPrimaryMannequin()?.preset ?? null };
+    }
+
+    if (
+      action === 'edit_draft_node' ||
+      action === 'edit_draft_curve' ||
+      action === 'edit_draft_dart' ||
+      action === 'reset_draft'
+    ) {
+      const editor = runtime.patternEditor;
+      if (!editor) throw new Error('Pattern Editor plugin is disabled.');
+      const before = captureSnapshot();
+      let label = 'AI Draft Edit';
+      let panel = typeof command.panel === 'string' && command.panel.trim() ? command.panel.trim() : '';
+
+      if (action === 'reset_draft') {
+        if (panel) {
+          editor.clearPanelOverride(panel);
+          label = `AI Reset Draft: ${humanizeIdentifier(panel)}`;
+        } else {
+          editor.clearAllOverrides();
+          label = 'AI Reset All Drafts';
+        }
+      } else {
+        const base = editor.getBaseContour(panel);
+        const cur = editor.getEditableContour(panel);
+        if (!base || !cur) throw new Error(`Unknown draft panel '${panel}'.`);
+        const mirror = command.mirror !== false;
+
+        if (action === 'edit_draft_node') {
+          const nodeId = String(command.nodeId ?? '');
+          const node = cur.nodes.find((n) => n.id === nodeId);
+          if (!node) throw new Error(`Unknown node '${nodeId}' on '${panel}'.`);
+          const dx = typeof command.dxMm === 'number' ? command.dxMm : 0;
+          const dy = typeof command.dyMm === 'number' ? command.dyMm : 0;
+          const next = setAnchorNodePosition(
+            base,
+            editor.getOverrides(),
+            nodeId,
+            node.x + dx,
+            node.y + dy,
+            mirror,
+          );
+          editor.setOverrides(next);
+          label = `AI Draft ${humanizeIdentifier(panel)}: ${node.label}`;
+        } else if (action === 'edit_draft_curve') {
+          const segId = String(command.segmentId ?? '');
+          const seg = cur.segments.find((s) => s.id === segId);
+          if (!seg) throw new Error(`Unknown segment '${segId}' on '${panel}'.`);
+          const dx = typeof command.dxMm === 'number' ? command.dxMm : 0;
+          const dy = typeof command.dyMm === 'number' ? command.dyMm : 0;
+          const slotRaw = String(command.slot ?? 'c1');
+          let next = editor.getOverrides();
+          if (slotRaw === 'both') {
+            next = setSegmentHandlePosition(base, next, segId, 'c1', seg.c1.x + dx, seg.c1.y + dy, false);
+            next = setSegmentHandlePosition(base, next, segId, 'c2', seg.c2.x - dx, seg.c2.y + dy, false);
+          } else {
+            const slot: 'c1' | 'c2' = slotRaw === 'c2' ? 'c2' : 'c1';
+            const pt = slot === 'c2' ? seg.c2 : seg.c1;
+            next = setSegmentHandlePosition(base, next, segId, slot, pt.x + dx, pt.y + dy, mirror);
+          }
+          editor.setOverrides(next);
+          label = `AI Draft ${humanizeIdentifier(panel)}: ${seg.label} curve`;
+        } else if (action === 'edit_draft_dart') {
+          const dartName = String(command.dartName ?? '');
+          const dart = cur.darts.find((d) => d.name === dartName);
+          if (!dart) throw new Error(`Unknown dart '${dartName}' on '${panel}'.`);
+          const next = setDartGeometryEdit(
+            base,
+            editor.getOverrides(),
+            dartName,
+            {
+              ...(typeof command.dApexXMm === 'number' ? { targetApexX: dart.apexX + command.dApexXMm } : {}),
+              ...(typeof command.dApexYMm === 'number' ? { targetApexY: dart.apexY + command.dApexYMm } : {}),
+              ...(typeof command.widthMm === 'number' ? { targetWidthMm: command.widthMm } : {}),
+            },
+            mirror,
+          );
+          editor.setOverrides(next);
+          label = `AI Draft ${humanizeIdentifier(panel)}: Dart ${humanizeIdentifier(dartName)}`;
+        }
+      }
+
+      const nextOv = editor.getOverrides();
+      setDraftRev((r) => r + 1);
+      stopAndResetPhysics();
+      await persistDraftOverridesToOpfs(exampleId, nextOv);
+      await refreshAll('/src/project.lunar');
+      setSceneRev((r) => r + 1);
+      recordHistory(before, captureSnapshot({ patternDraftOverrides: nextOv }), label, 'assistant');
+      if (panel) setSelectedPanel(panel);
+      return {
+        ok: true,
+        panel: panel || 'all',
+        contour: panel ? editor.getEditableContour(panel) : null,
+        seamWalk: editor.getSeamWalkAudit(),
+      };
+    }
+
+    if (action === 'set_material_preset') {
+      const presetId = String(command.presetId ?? '');
+      const allPresets = [...APPAREL_MATERIAL_PRESETS, ...LEATHER_MATERIAL_PRESETS];
+      const preset = allPresets.find((p) => p.id === presetId);
+      if (!preset) throw new Error(`Unknown material preset '${presetId}'.`);
+      const panelArg =
+        typeof command.panel === 'string' && command.panel.trim() ? command.panel.trim() : null;
+      const targetMat =
+        (panelArg && activeIr?.panels[panelArg]?.material) ||
+        (activeIr ? Object.keys(activeIr.materials)[0] : null);
+      if (!targetMat) throw new Error('No material available in active project.');
+      await handleApplyMaterialPreset(
+        targetMat,
+        preset,
+        command.keepColor !== true,
+        panelArg,
+        'assistant',
+      );
+      return { ok: true, preset: preset.label, panel: panelArg ?? 'shared' };
+    }
+
+    if (action === 'set_material_color') {
+      const hex = String(command.hex ?? '').trim();
+      if (!/^#[0-9a-fA-F]{6}$/.test(hex)) {
+        throw new Error(`Invalid hex color '${hex}'. Expected #RRGGBB.`);
+      }
+      const panelArg =
+        typeof command.panel === 'string' && command.panel.trim() ? command.panel.trim() : null;
+      const matArg =
+        typeof command.material === 'string' && command.material.trim()
+          ? command.material.trim()
+          : null;
+      const targetMat =
+        (panelArg && activeIr?.panels[panelArg]?.material) ||
+        (matArg && activeIr?.materials[matArg] ? matArg : null) ||
+        (activeIr ? Object.keys(activeIr.materials)[0] : null);
+      if (!targetMat) throw new Error('No material available in active project.');
+      await handlePatchActiveMaterial(
+        targetMat,
+        [{ prop: 'base_color', value: `"${hex.toUpperCase()}"` }],
+        panelArg,
+        { label: `AI Color → ${hex.toUpperCase()}`, origin: 'assistant' },
+      );
+      return { ok: true, hex: hex.toUpperCase(), panel: panelArg ?? 'shared', material: targetMat };
+    }
+
+    if (action === 'patch_material_property') {
+      const prop = String(command.prop ?? '').trim();
+      const val = String(command.value ?? '').trim();
+      const panelArg =
+        typeof command.panel === 'string' && command.panel.trim() ? command.panel.trim() : null;
+      const matArg =
+        typeof command.material === 'string' && command.material.trim()
+          ? command.material.trim()
+          : null;
+      const targetMat =
+        (panelArg && activeIr?.panels[panelArg]?.material) ||
+        (matArg && activeIr?.materials[matArg] ? matArg : null) ||
+        (activeIr ? Object.keys(activeIr.materials)[0] : null);
+      if (!targetMat) throw new Error('No material available.');
+      await handlePatchActiveMaterial(targetMat, [{ prop, value: val }], panelArg, {
+        label: `AI Material: ${humanizeIdentifier(prop)} → ${val}`,
+        origin: 'assistant',
+      });
+      return { ok: true, prop, value: val, panel: panelArg ?? 'shared' };
+    }
+
+    if (action === 'set_mannequin') {
+      if (!runtime.mannequin?.getPrimaryMannequin()) {
+        throw new Error('This leathercraft project does not use an apparel mannequin.');
+      }
+      const before = captureSnapshot();
+      stopAndResetPhysics();
+      if (typeof command.preset === 'string' && MANNEQUIN_PRESETS[command.preset]) {
+        runtime.mannequin.setPresetOverride(command.preset);
+      }
+      const measPatch: Partial<MannequinMeasurementsMm> = {};
+      if (typeof command.bustMm === 'number') measPatch.bust = command.bustMm;
+      if (typeof command.waistMm === 'number') measPatch.waist = command.waistMm;
+      if (typeof command.hipMm === 'number') measPatch.hip = command.hipMm;
+      if (typeof command.shoulderWidthMm === 'number') measPatch.shoulderWidth = command.shoulderWidthMm;
+      if (typeof command.heightMm === 'number') measPatch.height = command.heightMm;
+      if (Object.keys(measPatch).length > 0) {
+        runtime.mannequin.setMeasurementOverrides(measPatch);
+      }
+      let nextArms = armDisplayModeRef.current;
+      if (command.arms === 'off' || command.arms === 'half' || command.arms === 'full') {
+        nextArms = command.arms;
+        setArmDisplayMode(nextArms);
+      }
+      setSceneRev((r) => r + 1);
+      recordHistory(
+        before,
+        captureSnapshot({ armDisplayMode: nextArms }),
+        `AI Body Form → ${runtime.mannequin.getPrimaryMannequin()?.preset.toUpperCase() ?? 'Custom'}`,
+        'assistant',
+      );
+      const updatedBody = runtime.mannequin.getPrimaryMannequin();
+      return {
+        ok: true,
+        preset: updatedBody?.preset ?? null,
+        measurementsMm: updatedBody?.measurementsMm ?? null,
+        arms: nextArms,
+        fitAudit: runtime.mannequin.getFitAudit(),
+      };
+    }
+
+    if (action === 'set_hardware') {
+      if (command.closureKind === 'magnetic_snap' || command.closureKind === 'tuck_lock') {
+        await handleSwitchAllClosureKind(command.closureKind);
+      }
+      if (command.toggleClosures === true) {
+        handleToggleClosures();
+      }
+      return { ok: true };
+    }
+
+    if (action === 'set_studio_view') {
+      if (
+        command.view === 'split' ||
+        command.view === '3d' ||
+        command.view === '2d' ||
+        (command.view === 'draft' && pluginState.patternEditor)
+      ) {
+        updateLayout({ centerView: command.view });
+      }
+      if (typeof command.selectPanel === 'string' && activeIr?.panels[command.selectPanel]) {
+        handleSelectPanelInteractive(command.selectPanel);
+      }
+      if (command.simulate === 'live') {
+        setSolverMode('interactive');
+        runtime.physics?.setMode('interactive');
+        if (!runtime.physics?.getLastSnapshot()) {
+          const snap = runtime.physics?.initializeFromScene({ mode: 'interactive' });
+          if (snap) setPhysicsSnapshot(snap);
+        }
+        setSimRunning(true);
+      } else if (command.simulate === 'pro') {
+        startProSolve();
+      } else if (command.simulate === 'reset') {
+        handleResetSim();
+      }
+      return { ok: true, view: command.view ?? layout.centerView, selectedPanel: command.selectPanel ?? selectedPanel };
+    }
+
+    if (action === 'undo_edit') {
+      if (!historyRef.current.canUndo()) return { ok: false, message: 'Nothing to undo.' };
+      await handleUndo();
+      return {
+        ok: true,
+        cursor: historyRef.current.getCursor(),
+        steps: historyRef.current.getEntries().length,
+      };
+    }
+
+    if (action === 'redo_edit') {
+      if (!historyRef.current.canRedo()) return { ok: false, message: 'Nothing to redo.' };
+      await handleRedo();
+      return {
+        ok: true,
+        cursor: historyRef.current.getCursor(),
+        steps: historyRef.current.getEntries().length,
+      };
+    }
+
+    throw new Error(`Unsupported DSH studio command '${action}'.`);
   };
 
   const ir = compileResult?.ok ? compileResult.ir : null;
@@ -2211,6 +2813,17 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               e.target.value = '';
             }}
           />
+          <input
+            ref={projectBundleInputRef}
+            type="file"
+            accept=".json,.lunarstitch.json"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void handleOpenProjectBundle(f);
+              e.target.value = '';
+            }}
+          />
 
           <div className="popover-anchor" ref={exportMenuRef}>
             <button
@@ -2268,6 +2881,27 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                   <span className="vfs-meta">AAMA</span>
                 </button>
                 <div className="dropdown-divider" />
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    handleSaveProjectBundle();
+                  }}
+                >
+                  <span>Save Project (.lunarstitch.json)</span>
+                  <span className="vfs-meta">Bundle</span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    projectBundleInputRef.current?.click();
+                  }}
+                >
+                  <span>Open Project (.lunarstitch.json)…</span>
+                </button>
                 <button
                   type="button"
                   className="dropdown-item"
@@ -4634,6 +5268,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 onChangeMannequinPreset={handleChangeMannequinPreset}
                 onImportDxfFile={handleImportDxfFile}
                 onLoadStlFile={handleLoadStlFile}
+                activeView={layout.centerView}
+                selectedPanel={selectedPanel}
+                onExecuteDshTool={handleExecuteDshTool}
               />
             </div>
           </>

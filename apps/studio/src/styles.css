@@ -3021,3 +3021,63 @@ button.danger {
   background: rgba(248, 113, 113, 0.16);
   color: var(--err);
 }
+
+/* ============ DeepSeek Harness (DSH) Live Chat Indicators & Tool Chips ============ */
+.chat-status-dot.dsh-ready {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.2);
+}
+
+.chat-provider-pill.dsh-ready {
+  background: rgba(52, 211, 153, 0.14);
+  border-color: rgba(52, 211, 153, 0.4);
+  color: var(--ok);
+}
+
+.dsh-status-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 9px;
+}
+
+.chat-typing-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chat-tool-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.chat-tool-chip {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.chat-tool-chip.running {
+  background: var(--accent-dim);
+  border-color: rgba(216, 164, 99, 0.45);
+  color: var(--accent);
+}
+
+.chat-tool-chip.ok {
+  background: rgba(52, 211, 153, 0.12);
+  border-color: rgba(52, 211, 153, 0.35);
+  color: var(--ok);
+}
+
+.chat-tool-chip.error,
+.chat-tool-chip.err {
+  background: rgba(248, 113, 113, 0.12);
+  border-color: rgba(248, 113, 113, 0.35);
+  color: var(--err);
+}

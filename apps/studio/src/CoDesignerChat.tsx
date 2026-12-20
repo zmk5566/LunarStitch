@@ -10,6 +10,16 @@ import type {
   SceneFitAudit,
   SceneStrainAudit,
 } from '@lunarstitch/plugin-mannequin';
+import {
+  fetchDshServerStatus,
+  listDshConversations,
+  readDshConversation,
+  runDshTurn,
+  updateDshServerConfig,
+  type DshConversationSummary,
+  type DshServerStatus,
+  type DshStudioCommand,
+} from './dsh-bridge-client.ts';
 import { linearRgbToHex } from './source-patcher.ts';
 
 export type ChatAttachmentKind = 'image' | 'dxf' | 'stl' | 'lunar' | 'text' | 'file';
@@ -36,9 +46,10 @@ export interface ChatMessage {
   proposalId?: string;
   actionNote?: string;
   providerLabel?: string;
+  toolsUsed?: Array<{ action: string; error: string | null }>;
 }
 
-export type LlmProviderPreset = 'builtin' | 'deepseek' | 'openai' | 'ollama' | 'custom';
+export type LlmProviderPreset = 'dsh' | 'builtin' | 'deepseek' | 'openai' | 'ollama' | 'custom';
 
 export interface LlmConnectionSettings {
   provider: LlmProviderPreset;
@@ -53,6 +64,12 @@ const PROVIDER_DEFAULTS: Record<
   LlmProviderPreset,
   { label: string; baseUrl: string; model: string; requiresKey: boolean }
 > = {
+  dsh: {
+    label: 'DSH',
+    baseUrl: 'https://api.deepseek.com/anthropic',
+    model: 'deepseek-chat',
+    requiresKey: false,
+  },
   builtin: {
     label: 'Built-In',
     baseUrl: '',
@@ -130,6 +147,9 @@ export interface CoDesignerChatProps {
   onChangeMannequinPreset: (preset: string) => void;
   onImportDxfFile: (file: File) => Promise<void>;
   onLoadStlFile: (file: File) => void;
+  activeView?: string;
+  selectedPanel?: string | null;
+  onExecuteDshTool?: (command: DshStudioCommand) => Promise<unknown>;
 }
 
 function uid(prefix: string): string {
@@ -323,9 +343,26 @@ export function CoDesignerChat({
   onChangeMannequinPreset,
   onImportDxfFile,
   onLoadStlFile,
+  activeView = 'split',
+  selectedPanel = null,
+  onExecuteDshTool,
 }: CoDesignerChatProps) {
   const [settings, setSettings] = useState<LlmConnectionSettings>(() => loadLlmSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [dshStatus, setDshStatus] = useState<DshServerStatus | null>(null);
+  const [dshSessionId, setDshSessionId] = useState<string>(() =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : '00000000-0000-4000-8000-000000000001',
+  );
+  const [dshRecentChats, setDshRecentChats] = useState<DshConversationSummary[]>([]);
+  const [dshChatsOpen, setDshChatsOpen] = useState(false);
+  const [dshServerKeyDraft, setDshServerKeyDraft] = useState('');
+  const [dshConfigNotice, setDshConfigNotice] = useState<string | null>(null);
+  const [liveStatusText, setLiveStatusText] = useState<string | null>(null);
+  const [liveTools, setLiveTools] = useState<
+    Array<{ action: string; status: 'running' | 'ok' | 'error' }>
+  >([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draftText, setDraftText] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
@@ -337,6 +374,116 @@ export function CoDesignerChat({
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const dragDepthRef = useRef(0);
+
+  // Probe the local Vite/Node DeepSeek Harness (DSH) server on mount
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const status = await fetchDshServerStatus();
+      if (cancelled || !status) return;
+      setDshStatus(status);
+      // Auto-select DeepSeek Harness when available and user hasn't picked a custom external provider
+      setSettings((prev) => {
+        if (prev.provider === 'builtin') {
+          const next: LlmConnectionSettings = {
+            ...prev,
+            provider: 'dsh',
+            model: status.model || prev.model,
+            baseUrl: status.baseUrl || prev.baseUrl,
+          };
+          saveLlmSettings(next);
+          return next;
+        }
+        return prev;
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Refresh persisted DSH conversation list whenever project or DSH token changes
+  const refreshDshConversations = useCallback(async () => {
+    if (!dshStatus?.token) return;
+    const list = await listDshConversations(dshStatus.token, `project:${exampleId}`);
+    setDshRecentChats(list);
+  }, [dshStatus?.token, exampleId]);
+
+  useEffect(() => {
+    void refreshDshConversations();
+  }, [refreshDshConversations]);
+
+  const startNewDshChat = () => {
+    setMessages([]);
+    setDshChatsOpen(false);
+    setDshSessionId(
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `00000000-0000-4000-8000-${Date.now().toString(16).padStart(12, '0').slice(-12)}`,
+    );
+  };
+
+  const handleLoadDshConversation = async (id: string) => {
+    if (!dshStatus?.token) return;
+    setDshChatsOpen(false);
+    const archived = await readDshConversation(dshStatus.token, id, `project:${exampleId}`);
+    const converted: ChatMessage[] = [];
+    for (const entry of archived) {
+      if (entry.role === 'user') {
+        converted.push({
+          id: entry.id,
+          role: 'user',
+          text: entry.text,
+          timestamp: Date.now(),
+        });
+      } else if (entry.role === 'assistant') {
+        converted.push({
+          id: entry.id,
+          role: 'assistant',
+          text: entry.text,
+          timestamp: Date.now(),
+          providerLabel: 'DeepSeek Harness (DSH)',
+        });
+      }
+    }
+    setDshSessionId(id);
+    setMessages(converted);
+  };
+
+  const handleSaveDshServerConfig = async () => {
+    if (!dshStatus?.token) return;
+    setDshConfigNotice(null);
+    try {
+      const updated = await updateDshServerConfig(dshStatus.token, {
+        ...(dshServerKeyDraft.trim() ? { apiKey: dshServerKeyDraft.trim() } : {}),
+        model: settings.model,
+        baseUrl: settings.baseUrl,
+      });
+      setDshStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              configured: updated.configured,
+              keySource: updated.configured
+                ? prev.keySource === 'environment' && !dshServerKeyDraft.trim()
+                  ? 'environment'
+                  : 'session'
+                : 'none',
+              model: updated.model,
+              baseUrl: updated.baseUrl,
+            }
+          : prev,
+      );
+      setDshServerKeyDraft('');
+      setDshConfigNotice(
+        updated.configured
+          ? 'DSH server configured and ready for multi-step tool calling.'
+          : 'Saved model settings (set DEEPSEEK_API_KEY to enable live DSH turns).',
+      );
+    } catch (err) {
+      setDshConfigNotice(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const editableParams = useMemo(
     () =>
@@ -874,15 +1021,100 @@ export function CoDesignerChat({
       setPendingAttachments([]);
     }
     setSending(true);
+    setLiveStatusText(null);
+    setLiveTools([]);
 
     try {
+      const useDshHarness =
+        settings.provider === 'dsh' &&
+        Boolean(dshStatus?.ok && dshStatus.configured && onExecuteDshTool);
+
       const useRemote =
+        !useDshHarness &&
         settings.provider !== 'builtin' &&
+        settings.provider !== 'dsh' &&
         Boolean(settings.baseUrl.trim()) &&
         (!PROVIDER_DEFAULTS[settings.provider].requiresKey || Boolean(settings.apiKey.trim()));
 
       let reply: ChatMessage;
-      if (useRemote) {
+      if (useDshHarness && dshStatus && onExecuteDshTool) {
+        let lastProposalId: string | undefined;
+        try {
+          const dshRes = await runDshTurn({
+            token: dshStatus.token,
+            sessionId: dshSessionId,
+            text,
+            locale: /[\u4e00-\u9fff]/.test(text) ? 'zh-CN' : 'en-US',
+            context: {
+              projectId: exampleId,
+              projectLabel,
+              activeView,
+              selectedPanel,
+              panelNames: ir ? Object.keys(ir.panels) : [],
+              materialNames: ir ? Object.keys(ir.materials) : [],
+              mannequinPreset: mannequin?.preset ?? null,
+              fitMeasurements: fitAudit?.measurements ?? null,
+              peakStretchRatio: strainAudit?.globalMaxStretch ?? null,
+              closuresTotalCount,
+              closuresEngagedCount,
+              editableParams: editableParams.map((p) => ({
+                name: p.name,
+                value: p.rawExpr,
+              })),
+            },
+            attachments: atts.map((a) => ({
+              name: a.name,
+              kind: a.kind,
+              mimeType: a.mimeType,
+              textPreview: a.textPreview,
+            })),
+            onStatus: (statusTxt) => setLiveStatusText(statusTxt),
+            onToolStart: (cmd) => {
+              setLiveStatusText(`Running ${cmd.action}…`);
+              setLiveTools((prev) => [...prev, { action: cmd.action, status: 'running' }]);
+            },
+            onToolFinish: (cmd, ok) => {
+              setLiveTools((prev) => {
+                const copy = [...prev];
+                for (let i = copy.length - 1; i >= 0; i -= 1) {
+                  if (copy[i].action === cmd.action && copy[i].status === 'running') {
+                    copy[i] = { action: cmd.action, status: ok ? 'ok' : 'error' };
+                    break;
+                  }
+                }
+                return copy;
+              });
+            },
+            executeTool: async (cmd) => {
+              const res = await onExecuteDshTool(cmd);
+              if (res && typeof res === 'object' && 'proposalId' in (res as Record<string, unknown>)) {
+                const pid = (res as Record<string, unknown>).proposalId;
+                if (typeof pid === 'string') lastProposalId = pid;
+              }
+              return res;
+            },
+          });
+
+          reply = {
+            id: uid('msg'),
+            role: 'assistant',
+            text: dshRes.text,
+            timestamp: Date.now(),
+            proposalId: lastProposalId,
+            toolsUsed: dshRes.tools,
+            providerLabel: `DeepSeek Harness · ${dshStatus.model}`,
+          };
+          void refreshDshConversations();
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          const fallback = await runBuiltInAssistant(text, atts);
+          reply = {
+            ...fallback,
+            text: `${fallback.text}\n\n*(DSH note: ${errMsg})*`,
+            providerLabel: 'DSH Fallback · Built-In',
+          };
+        }
+      } else if (useRemote) {
         try {
           reply = await runRemoteLlm(messages, text, atts);
         } catch (err) {
@@ -895,12 +1127,28 @@ export function CoDesignerChat({
           };
         }
       } else {
-        reply = await runBuiltInAssistant(text, atts);
+        const fallback = await runBuiltInAssistant(text, atts);
+        if (settings.provider === 'dsh' && dshStatus && !dshStatus.configured) {
+          const isZh = /[\u4e00-\u9fff]/.test(text);
+          reply = {
+            ...fallback,
+            text: `${fallback.text}\n\n${
+              isZh
+                ? '*(提示：DeepSeek Harness 服务端已就绪，但尚未配置 `DEEPSEEK_API_KEY`。可在 `apps/studio/.env.local` 填入或点击上方 **⚙** 接入完整多步工具调用。)*'
+                : '*(Note: DeepSeek Harness server is ready — add `DEEPSEEK_API_KEY` in `apps/studio/.env.local` or click **⚙** above to enable full multi-step DSH tool calling.)*'
+            }`,
+            providerLabel: 'DSH Standby · Built-In',
+          };
+        } else {
+          reply = fallback;
+        }
       }
 
       setMessages((prev) => [...prev, reply]);
     } finally {
       setSending(false);
+      setLiveStatusText(null);
+      setLiveTools([]);
     }
   };
 
@@ -934,11 +1182,19 @@ export function CoDesignerChat({
   }, [mannequin, closuresTotalCount, closuresEngagedCount]);
 
   const providerBadge =
-    settings.provider === 'builtin'
-      ? 'Local'
-      : PROVIDER_DEFAULTS[settings.provider].requiresKey && !settings.apiKey.trim()
-        ? `${PROVIDER_DEFAULTS[settings.provider].label} (No key)`
-        : PROVIDER_DEFAULTS[settings.provider].label;
+    settings.provider === 'dsh'
+      ? dshStatus?.configured
+        ? 'DSH · Ready'
+        : dshStatus
+          ? 'DSH · Set Key'
+          : 'DSH · Offline'
+      : settings.provider === 'builtin'
+        ? 'Local'
+        : PROVIDER_DEFAULTS[settings.provider].requiresKey && !settings.apiKey.trim()
+          ? `${PROVIDER_DEFAULTS[settings.provider].label} (No key)`
+          : PROVIDER_DEFAULTS[settings.provider].label;
+
+  const isDshReady = settings.provider === 'dsh' && Boolean(dshStatus?.configured);
 
   return (
     <aside
@@ -968,18 +1224,71 @@ export function CoDesignerChat({
     >
       <div className="pane-header">
         <div className="pane-header-title">
-          <span className="chat-status-dot" aria-hidden="true" />
+          <span
+            className={`chat-status-dot ${isDshReady ? 'dsh-ready' : ''}`}
+            aria-hidden="true"
+          />
           <strong>Co-Designer</strong>
-          <span className="chat-provider-pill" title="Active assistant backend">
+          <span
+            className={`chat-provider-pill ${isDshReady ? 'dsh-ready' : ''}`}
+            title={
+              dshStatus
+                ? `DeepSeek Harness server active (${dshStatus.toolCount} native Studio tools, key: ${dshStatus.keySource})`
+                : 'Active assistant backend'
+            }
+          >
             {providerBadge}
           </span>
         </div>
         <div className="pane-header-actions">
+          {dshRecentChats.length > 0 && (
+            <div className="popover-anchor">
+              <button
+                type="button"
+                className={`icon-btn ${dshChatsOpen ? 'active' : ''}`}
+                onClick={() => setDshChatsOpen((v) => !v)}
+                title="Recent DSH conversations for this project"
+                aria-label="Recent conversations"
+              >
+                ◷
+              </button>
+              {dshChatsOpen && (
+                <div className="dropdown-menu align-right" style={{ width: 240 }}>
+                  <button
+                    type="button"
+                    className="dropdown-item"
+                    onClick={startNewDshChat}
+                  >
+                    <strong>+ New Conversation</strong>
+                  </button>
+                  <div className="dropdown-divider" />
+                  {dshRecentChats.slice(0, 8).map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className="dropdown-item"
+                      onClick={() => void handleLoadDshConversation(c.id)}
+                    >
+                      <span
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {c.title}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           <button
             type="button"
             className={`icon-btn ${settingsOpen ? 'active' : ''}`}
             onClick={() => setSettingsOpen((v) => !v)}
-            title="Configure LLM API (DeepSeek / OpenAI / Ollama)"
+            title="Configure DeepSeek Harness (DSH) or LLM API"
             aria-label="LLM settings"
           >
             ⚙
@@ -988,9 +1297,9 @@ export function CoDesignerChat({
             <button
               type="button"
               className="icon-btn"
-              onClick={() => setMessages([])}
-              title="Clear conversation"
-              aria-label="Clear conversation"
+              onClick={startNewDshChat}
+              title="New conversation"
+              aria-label="New conversation"
             >
               ↺
             </button>
@@ -1010,20 +1319,79 @@ export function CoDesignerChat({
       {settingsOpen && (
         <div className="chat-settings-drawer">
           <div className="control-row">
-            <label htmlFor="llm-provider">Model Provider</label>
+            <label htmlFor="llm-provider">Agent Runtime</label>
             <select
               id="llm-provider"
               value={settings.provider}
               onChange={(e) => handleSelectProvider(e.target.value as LlmProviderPreset)}
             >
+              <option value="dsh">DeepSeek Harness (DSH · Full Tools)</option>
               <option value="builtin">Built-In Studio (Zero Key)</option>
-              <option value="deepseek">DeepSeek API</option>
+              <option value="deepseek">Direct DeepSeek API (Browser)</option>
               <option value="openai">OpenAI (Vision)</option>
               <option value="ollama">Local Ollama (Vision)</option>
               <option value="custom">Custom OpenAI-Compatible</option>
             </select>
           </div>
-          {settings.provider !== 'builtin' && (
+          {settings.provider === 'dsh' && (
+            <>
+              <div className="dsh-status-card">
+                <div className="control-row">
+                  <span>DSH Bridge</span>
+                  <span className={`status-pill ${dshStatus?.configured ? 'ok' : ''}`}>
+                    {dshStatus
+                      ? dshStatus.configured
+                        ? `Ready · ${dshStatus.toolCount} tools`
+                        : `Connected · ${dshStatus.toolCount} tools (no key)`
+                      : 'Server offline'}
+                  </span>
+                </div>
+                {dshStatus && (
+                  <p className="chat-settings-hint" style={{ marginTop: 4 }}>
+                    Key source: <code>{dshStatus.keySource}</code>. For classroom hosting, put{' '}
+                    <code>DEEPSEEK_API_KEY</code> in <code>apps/studio/.env.local</code> so students
+                    never need a key.
+                  </p>
+                )}
+              </div>
+              {dshStatus && (
+                <>
+                  <div className="control-stack">
+                    <label htmlFor="dsh-model">DSH Model</label>
+                    <input
+                      id="dsh-model"
+                      value={settings.model}
+                      onChange={(e) => updateSettings({ model: e.target.value })}
+                      placeholder="deepseek-chat"
+                    />
+                  </div>
+                  <div className="control-stack">
+                    <label htmlFor="dsh-server-key">
+                      Session DeepSeek API Key (sent only to local DSH server)
+                    </label>
+                    <input
+                      id="dsh-server-key"
+                      type="password"
+                      value={dshServerKeyDraft}
+                      onChange={(e) => setDshServerKeyDraft(e.target.value)}
+                      placeholder={
+                        dshStatus.configured ? 'Configured on server (enter to replace)' : 'sk-...'
+                      }
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => void handleSaveDshServerConfig()}
+                  >
+                    Save &amp; Connect DSH
+                  </button>
+                  {dshConfigNotice && <p className="chat-settings-hint">{dshConfigNotice}</p>}
+                </>
+              )}
+            </>
+          )}
+          {settings.provider !== 'builtin' && settings.provider !== 'dsh' && (
             <>
               <div className="control-stack">
                 <label htmlFor="llm-base-url">Base URL</label>
@@ -1060,8 +1428,8 @@ export function CoDesignerChat({
             </>
           )}
           <p className="chat-settings-hint">
-            Embedded inside DeepSeek Harness (<code>?host=dsh</code>)? This sidebar hides
-            automatically so DSH stays your single chat shell.
+            Embedded inside an external DeepSeek Harness host (<code>?host=dsh</code>)? This
+            sidebar hides automatically so the host stays your single chat shell.
           </p>
         </div>
       )}
@@ -1137,6 +1505,19 @@ export function CoDesignerChat({
                           </div>
                         ),
                       )}
+                    </div>
+                  )}
+
+                  {msg.toolsUsed && msg.toolsUsed.length > 0 && (
+                    <div className="chat-tool-chips">
+                      {msg.toolsUsed.map((t, i) => (
+                        <span
+                          key={`${t.action}-${i}`}
+                          className={`chat-tool-chip ${t.error ? 'err' : 'ok'}`}
+                        >
+                          {t.error ? '✕' : '✓'} {t.action}
+                        </span>
+                      ))}
                     </div>
                   )}
 
@@ -1234,9 +1615,20 @@ export function CoDesignerChat({
 
         {(sending || cyberBusy) && (
           <div className="chat-bubble-row assistant">
-            <div className="chat-bubble assistant chat-typing">
-              <span className="pro-spinner" aria-hidden="true" />
-              <span>{cyberBusy || 'Thinking…'}</span>
+            <div className="chat-bubble assistant chat-typing-wrap">
+              <div className="chat-typing">
+                <span className="pro-spinner" aria-hidden="true" />
+                <span>{cyberBusy || liveStatusText || 'Thinking…'}</span>
+              </div>
+              {liveTools.length > 0 && (
+                <div className="chat-tool-chips">
+                  {liveTools.map((t, idx) => (
+                    <span key={`${t.action}-${idx}`} className={`chat-tool-chip ${t.status}`}>
+                      {t.status === 'running' ? '⚙' : t.status === 'ok' ? '✓' : '✕'} {t.action}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}

@@ -1,5 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { CompileResult, LunarIr } from '@lunarstitch/core';
+import {
+  setAnchorNodePosition,
+  setDartGeometryEdit,
+  setSegmentHandlePosition,
+} from '@lunarstitch/plugin-pattern-editor';
 import { VirtualComputedMount, type VfsDiffEntry, type VfsOverlayBranch } from '@lunarstitch/vfs';
 import {
   diagnoseFitAndStrain,
@@ -924,6 +929,7 @@ export function buildLunarTools(
       parameters: {
         views: {
           type: 'array',
+          items: { type: 'string' },
           description: 'List of views: "3/4", "front", "side", "back", "top", "2d-pattern". Defaults to ["3/4", "front", "side", "back"].',
         },
         mode: {
@@ -983,6 +989,7 @@ export function buildLunarTools(
       parameters: {
         sizes: {
           type: 'array',
+          items: { type: 'string' },
           description: 'ASTM mannequin presets to audit (e.g. ["female-xs","female-s","female-m","female-l","female-xl"]). Defaults to ["female-s","female-m","female-l"].',
         },
         gradingStrategy: {
@@ -991,6 +998,11 @@ export function buildLunarTools(
         },
         paramSweep: {
           type: 'object',
+          additionalProperties: false,
+          properties: {
+            param: { type: 'string', required: true },
+            values: { type: 'array', items: { type: 'string' }, required: true },
+          },
           description: 'Optional { param: string, values: string[] } sweep for leather bags or custom parameter sensitivity audits.',
         },
         maxFrames: { type: 'number', description: 'Max Pro convergence frames per variant (default 110).' },
@@ -1048,6 +1060,182 @@ export function buildLunarTools(
         return {
           ...res,
           vfsOutputs: ['/cybernetic/optimization-log.json', '/cybernetic/decision-trace.json'],
+        };
+      },
+    },
+    {
+      name: 'lunar_inspect_draft',
+      description:
+        'Inspect editable 2D Pattern Draft geometry (anchor nodes, cubic Bézier curve handles, darts, and active non-destructive overrides) plus Walk-Seam length matching.',
+      parameters: {
+        panel: {
+          type: 'string',
+          description: 'Optional panel name (e.g. "front_bodice", "skirt_front", "flap"). Omit to list all panels.',
+        },
+      },
+      async execute(args) {
+        const editor = ctx.get('patternEditor');
+        if (!editor) throw new Error('patternEditor plugin is not loaded.');
+        const panel = typeof args.panel === 'string' && args.panel.trim() ? args.panel.trim() : null;
+        return {
+          contours: panel
+            ? { [panel]: editor.getEditableContour(panel) }
+            : editor.getAllEditableContours(),
+          seamWalk: editor.getSeamWalkAudit(),
+          hasOverrides: editor.hasOverrides(panel ?? undefined),
+        };
+      },
+    },
+    {
+      name: 'lunar_edit_draft_node',
+      description:
+        'Move a semantic anchor vertex on a pattern panel in the non-destructive 2D Pattern Draft layer (updates 2D cut/sew outlines, CDT mesh, 3D drape, SVG/DXF/PDF, and Walk Seam).',
+      parameters: {
+        panel: { type: 'string', description: 'Panel name (from lunar_inspect_draft).' },
+        nodeId: { type: 'string', description: 'Anchor node ID (e.g. "n2", "n3").' },
+        dxMm: { type: 'number', description: 'Relative horizontal shift in mm (positive = right).' },
+        dyMm: { type: 'number', description: 'Relative vertical shift in mm (positive = up).' },
+        mirror: { type: 'boolean', description: 'Mirror horizontally on symmetric pieces (default true).' },
+      },
+      async execute(args) {
+        const editor = ctx.get('patternEditor');
+        if (!editor) throw new Error('patternEditor plugin is not loaded.');
+        const panel = String(args.panel ?? '');
+        const nodeId = String(args.nodeId ?? '');
+        const base = editor.getBaseContour(panel);
+        const cur = editor.getEditableContour(panel);
+        if (!base || !cur) throw new Error(`Unknown draft panel '${panel}'.`);
+        const curNode = cur.nodes.find((n) => n.id === nodeId);
+        if (!curNode) throw new Error(`Unknown node '${nodeId}' on '${panel}'.`);
+        const dx = typeof args.dxMm === 'number' ? args.dxMm : 0;
+        const dy = typeof args.dyMm === 'number' ? args.dyMm : 0;
+        const next = setAnchorNodePosition(
+          base,
+          editor.getOverrides(),
+          nodeId,
+          curNode.x + dx,
+          curNode.y + dy,
+          args.mirror !== false,
+        );
+        editor.setOverrides(next);
+        const compiled = await ctx.lunar.compileFromVfs(ctx.lunar.getActiveSourcePath());
+        return {
+          ok: compiled.ok,
+          panel,
+          nodeId,
+          contour: editor.getEditableContour(panel),
+          seamWalk: editor.getSeamWalkAudit(),
+        };
+      },
+    },
+    {
+      name: 'lunar_edit_draft_curve',
+      description:
+        'Sculpt a cubic Bézier curve edge (e.g. neckline, armhole_right, side_right, hem, cap_right, top) by shifting its c1/c2 control handles in mm.',
+      parameters: {
+        panel: { type: 'string', description: 'Panel name.' },
+        segmentId: { type: 'string', description: 'Edge segment ID (e.g. "neckline", "armhole_right", "hem").' },
+        slot: { type: 'string', description: '"c1", "c2", or "both" (default "c1" with mirror=true shifts both symmetrically on centered edges).' },
+        dxMm: { type: 'number', description: 'Horizontal shift in mm.' },
+        dyMm: { type: 'number', description: 'Vertical shift in mm (negative = scoop deeper downward).' },
+        mirror: { type: 'boolean', description: 'Mirror symmetrically on L/R symmetric pieces (default true).' },
+      },
+      async execute(args) {
+        const editor = ctx.get('patternEditor');
+        if (!editor) throw new Error('patternEditor plugin is not loaded.');
+        const panel = String(args.panel ?? '');
+        const segmentId = String(args.segmentId ?? '');
+        const base = editor.getBaseContour(panel);
+        const cur = editor.getEditableContour(panel);
+        if (!base || !cur) throw new Error(`Unknown draft panel '${panel}'.`);
+        const curSeg = cur.segments.find((s) => s.id === segmentId);
+        if (!curSeg) throw new Error(`Unknown segment '${segmentId}' on '${panel}'.`);
+        const dx = typeof args.dxMm === 'number' ? args.dxMm : 0;
+        const dy = typeof args.dyMm === 'number' ? args.dyMm : 0;
+        const mirror = args.mirror !== false;
+        const slotRaw = String(args.slot ?? 'c1');
+        let next = editor.getOverrides();
+        if (slotRaw === 'both') {
+          next = setSegmentHandlePosition(base, next, segmentId, 'c1', curSeg.c1.x + dx, curSeg.c1.y + dy, false);
+          next = setSegmentHandlePosition(base, next, segmentId, 'c2', curSeg.c2.x - dx, curSeg.c2.y + dy, false);
+        } else {
+          const slot: 'c1' | 'c2' = slotRaw === 'c2' ? 'c2' : 'c1';
+          const pt = slot === 'c2' ? curSeg.c2 : curSeg.c1;
+          next = setSegmentHandlePosition(base, next, segmentId, slot, pt.x + dx, pt.y + dy, mirror);
+        }
+        editor.setOverrides(next);
+        const compiled = await ctx.lunar.compileFromVfs(ctx.lunar.getActiveSourcePath());
+        return {
+          ok: compiled.ok,
+          panel,
+          segmentId,
+          contour: editor.getEditableContour(panel),
+          seamWalk: editor.getSeamWalkAudit(),
+        };
+      },
+    },
+    {
+      name: 'lunar_edit_draft_dart',
+      description:
+        'Reshape a garment dart by shifting its apex position or changing its intake width in mm (mirrors L/R paired darts when mirror=true).',
+      parameters: {
+        panel: { type: 'string', description: 'Panel name.' },
+        dartName: { type: 'string', description: 'Dart name (from lunar_inspect_draft).' },
+        dApexXMm: { type: 'number', description: 'Relative apex X shift in mm.' },
+        dApexYMm: { type: 'number', description: 'Relative apex Y shift in mm (positive = longer dart upward).' },
+        widthMm: { type: 'number', description: 'New dart base intake width in mm (6..72).' },
+        mirror: { type: 'boolean', description: 'Mirror paired left/right dart symmetrically (default true).' },
+      },
+      async execute(args) {
+        const editor = ctx.get('patternEditor');
+        if (!editor) throw new Error('patternEditor plugin is not loaded.');
+        const panel = String(args.panel ?? '');
+        const dartName = String(args.dartName ?? '');
+        const base = editor.getBaseContour(panel);
+        const cur = editor.getEditableContour(panel);
+        if (!base || !cur) throw new Error(`Unknown draft panel '${panel}'.`);
+        const curDart = cur.darts.find((d) => d.name === dartName);
+        if (!curDart) throw new Error(`Unknown dart '${dartName}' on '${panel}'.`);
+        const next = setDartGeometryEdit(
+          base,
+          editor.getOverrides(),
+          dartName,
+          {
+            ...(typeof args.dApexXMm === 'number' ? { targetApexX: curDart.apexX + args.dApexXMm } : {}),
+            ...(typeof args.dApexYMm === 'number' ? { targetApexY: curDart.apexY + args.dApexYMm } : {}),
+            ...(typeof args.widthMm === 'number' ? { targetWidthMm: args.widthMm } : {}),
+          },
+          args.mirror !== false,
+        );
+        editor.setOverrides(next);
+        const compiled = await ctx.lunar.compileFromVfs(ctx.lunar.getActiveSourcePath());
+        return {
+          ok: compiled.ok,
+          panel,
+          dartName,
+          contour: editor.getEditableContour(panel),
+          seamWalk: editor.getSeamWalkAudit(),
+        };
+      },
+    },
+    {
+      name: 'lunar_reset_draft',
+      description:
+        'Reset non-destructive Pattern Draft geometric overrides for one panel or all panels back to their parametric base.',
+      parameters: {
+        panel: { type: 'string', description: 'Panel name to reset, or omit to reset all panels.' },
+      },
+      async execute(args) {
+        const editor = ctx.get('patternEditor');
+        if (!editor) throw new Error('patternEditor plugin is not loaded.');
+        const panel = typeof args.panel === 'string' && args.panel.trim() ? args.panel.trim() : null;
+        if (panel) editor.clearPanelOverride(panel);
+        else editor.clearAllOverrides();
+        const compiled = await ctx.lunar.compileFromVfs(ctx.lunar.getActiveSourcePath());
+        return {
+          ok: compiled.ok,
+          reset: panel ?? 'all',
+          seamWalk: editor.getSeamWalkAudit(),
         };
       },
     },
