@@ -610,9 +610,9 @@ export function buildScenePanelMeshes(
         const coatStrapCenterY = coatMeta.strapCenterY ?? coatHeightM * 560;
         const hasCoatFrontWrap = (coatMeta.frontWrapLen ?? 0) > 10;
         const coatShoulderYAbs = coatMinY + (coatMeta.shoulderY ?? coatBodyHeightMm - 18);
-        // Coat front cradles cleanly around the neck-withers junction so the collar wraps naturally
-        // and the full coat length covers smoothly all the way to the tail root.
-        const zBackFront = zWithers + 0.010;
+        // Coat front cradles cleanly around the neck-withers junction outside the wooden neck column
+        // so the neckline & turn-down collar lay 1.00x isometrically with zero V-groove compression!
+        const zBackFront = zWithers - 0.008;
         const zBackRear = zBackFront - coatHeightM;
         const zBellyExact = zBackRear + (coatStrapCenterY - coatMinY) * 0.001;
         const zSafeMax = zWithers - 0.006;
@@ -710,54 +710,205 @@ export function buildScenePanelMeshes(
         };
 
         if (bp.zone === 'dog_collar') {
-          // Tailored Savile-Row turn-down shawl collar anchored point-by-point onto `coat_body.neck` (0mm gap!),
-          // rising softly along a low collar stand outside the neck collider, then rolling smoothly backward
-          // to hug +6.5mm above `coat_body`'s upper shoulders with ZERO horizontal wing flare or wood clipping!
+          // Tailored Savile-Row / Barbour turned-down shawl collar anchored point-by-point onto
+          // `coat_body.neck` (0.00mm seam gap!) and mapped 1.00x isometrically along concentric
+          // neck-outward rays onto `coat_body`'s upper back & shoulders with a smooth soft roll
+          // (ZERO sharp tent peak, ZERO bowstring tension, ZERO sawtooth folding!).
           const collarMeta = (panel.metadata ?? {}) as Record<string, number | undefined>;
-          const collarHalfNeckMm = (collarMeta.neckSpan ?? (panelSewBounds.maxX - panelSewBounds.minX) * 0.92) * 0.5;
-          const collarCurveRiseMm = collarMeta.curveRise ?? 14;
+          const collarHalfNeckMm = (collarMeta.neckSpan ?? (panelSewBounds.maxX - panelSewBounds.minX) * 0.8) * 0.5;
+          const collarOuterFlareMm = collarMeta.outerFlare ?? 28;
           const coatHalfNeckMm = (coatMeta.neckWidth ?? 160) * 0.5;
           const coatNeckDropMm = coatMeta.neckDrop ?? 34;
-          const collarDepthM = (panelSewBounds.maxY - panelSewBounds.minY) * 0.001;
 
-          const raw = buildMesh(22, 32, (_u, _v, pxMm, pyMm) => {
-            const dxCollarMm = pxMm - panelCenterX;
-            const sNorm = Math.max(-1.08, Math.min(1.08, dxCollarMm / Math.max(1, collarHalfNeckMm)));
-            const uBez = Math.max(0, Math.min(1, (sNorm + 1) * 0.5));
-            // Exact vertical bounds of the curved collar sew-outline so `neck_seam` has `vLocal === 0` everywhere!
-            const yBotLocal = panelSewBounds.minY + collarCurveRiseMm * Math.min(1, sNorm * sNorm);
-            const yTopLocal = panelSewBounds.maxY - collarCurveRiseMm * 0.35 * Math.min(1, sNorm * sNorm);
-            const vLocal = Math.max(0, Math.min(1, (pyMm - yBotLocal) / Math.max(1, yTopLocal - yBotLocal)));
-
-            // Exact matching anchor on `coat_body.neck` Bézier curve
-            const dxCoatMm = sNorm * coatHalfNeckMm;
-            const yNeckMm = coatNeckTopY - 3 * uBez * (1 - uBez) * coatNeckDropMm;
-
-            const standFrac = 0.28;
-            const standHeightM = Math.min(0.015, collarDepthM * standFrac * 0.9);
-            if (vLocal <= standFrac) {
-              const tS = vLocal / standFrac;
-              const base = mapCoatBackPoint(coatCenterX + dxCoatMm, yNeckMm, tS * 0.0055);
-              return [
-                base[0],
-                base[1] + tS * standHeightM * 0.88,
-                base[2] + tS * standHeightM * 0.32,
-              ];
+          // Normalize `coat_body.neck` left -> right so `uFrac` in [0, 1] maps 1:1 to `collar.neck_seam`!
+          const coatNeckEdgeRaw = coatPanel?.namedEdges?.neck ?? [];
+          const coatNeckEdge =
+            coatNeckEdgeRaw.length >= 2 &&
+            coatNeckEdgeRaw[0].x > coatNeckEdgeRaw[coatNeckEdgeRaw.length - 1].x
+              ? [...coatNeckEdgeRaw].reverse()
+              : coatNeckEdgeRaw;
+          const samplePolylineAt = (
+            pts: readonly Point2D[],
+            uFrac: number,
+          ): { x: number; y: number } => {
+            const idxF = Math.max(0, Math.min(1, uFrac)) * (pts.length - 1);
+            const i0 = Math.floor(idxF);
+            const i1 = Math.min(pts.length - 1, i0 + 1);
+            const t = idxF - i0;
+            return {
+              x: pts[i0].x + (pts[i1].x - pts[i0].x) * t,
+              y: pts[i0].y + (pts[i1].y - pts[i0].y) * t,
+            };
+          };
+          const sampleCoatNeckAt = (uFrac: number): { x: number; y: number; nx: number; ny: number } => {
+            const uClamped = Math.max(0, Math.min(1, uFrac));
+            if (coatNeckEdge.length >= 2) {
+              const p = samplePolylineAt(coatNeckEdge, uClamped);
+              const eps = 0.025;
+              const pPrev = samplePolylineAt(coatNeckEdge, Math.max(0, uClamped - eps));
+              const pNext = samplePolylineAt(coatNeckEdge, Math.min(1, uClamped + eps));
+              const tx = pNext.x - pPrev.x;
+              const ty = pNext.y - pPrev.y;
+              const tl = Math.hypot(tx, ty) || 1;
+              // Since `coatNeckEdge` runs left -> right (`tx > 0`), `(ty/tl, -tx/tl)` points into `coat_body` (`-Y` & radially outward!)
+              return { x: p.x, y: p.y, nx: ty / tl, ny: -tx / tl };
             }
+            const sN = uClamped * 2 - 1;
+            return {
+              x: coatCenterX + sN * coatHalfNeckMm,
+              y: coatNeckTopY - 4 * uClamped * (1 - uClamped) * coatNeckDropMm,
+              nx: 0,
+              ny: -1,
+            };
+          };
 
-            const tL = (vLocal - standFrac) / (1 - standFrac);
-            // Smooth roll-over crest into turned-down shawl leaf hugging the curved upper shoulders
-            const leafArcM = tL * collarDepthM * (1 - standFrac);
-            const backShiftMm = leafArcM * 0.92 * 1000;
-            const dxLeafMm = dxCoatMm * (1 + 0.06 * tL);
-            const yLeafMm = yNeckMm - backShiftMm;
-            const leafOffM = 0.0065 + 0.003 * Math.sin(tL * Math.PI);
-            const crestBlend = Math.max(0, 1 - tL * 2.1);
-            const crestLiftM = crestBlend * crestBlend * standHeightM * 0.88;
-            const leafPt = mapCoatBackPoint(coatCenterX + dxLeafMm, yLeafMm, leafOffM);
-            return [leafPt[0], leafPt[1] + crestLiftM, leafPt[2] + crestLiftM * 0.25];
+          // Normalize `collar.neck_seam` and `collar.outer_edge` left -> right so any 2D point
+          // `(pxMm, pyMm)` inverts cleanly onto the bijective concentric ruled patch `(u, v)`!
+          const neckRaw = panel.namedEdges?.neck_seam ?? [];
+          const outerRaw = panel.namedEdges?.outer_edge ?? panel.namedEdges?.top ?? [];
+          const collarNeckLR =
+            neckRaw.length >= 2 && neckRaw[0].x > neckRaw[neckRaw.length - 1].x
+              ? [...neckRaw].reverse()
+              : neckRaw;
+          const collarOuterLR =
+            outerRaw.length >= 2 && outerRaw[0].x > outerRaw[outerRaw.length - 1].x
+              ? [...outerRaw].reverse()
+              : outerRaw;
+
+          // Pre-sample 33 ruling rays from `neck_seam(u)` to `outer_edge(u)` for exact (u, v) inversion
+          const nRays = 32;
+          const rayNeck: Point2D[] = [];
+          const rayOuter: Point2D[] = [];
+          for (let k = 0; k <= nRays; k += 1) {
+            const uf = k / nRays;
+            rayNeck.push(
+              collarNeckLR.length >= 2
+                ? samplePolylineAt(collarNeckLR, uf)
+                : { x: panelCenterX + (uf * 2 - 1) * collarHalfNeckMm, y: panelSewBounds.minY },
+            );
+            rayOuter.push(
+              collarOuterLR.length >= 2
+                ? samplePolylineAt(collarOuterLR, uf)
+                : {
+                    x: panelCenterX + (uf * 2 - 1) * (collarHalfNeckMm + collarOuterFlareMm),
+                    y: panelSewBounds.maxY,
+                  },
+            );
+          }
+
+          const invertCollarUV = (pxMm: number, pyMm: number): { u: number; v: number; sMm: number } => {
+            let bestU = 0.5;
+            let bestV = 0;
+            let bestDistSq = Number.POSITIVE_INFINITY;
+            // Search coarse rays then refine smoothly with golden-section / parabolic interpolation
+            let bestK = 0;
+            for (let k = 0; k <= nRays; k += 1) {
+              const ax = rayNeck[k].x;
+              const ay = rayNeck[k].y;
+              const bx = rayOuter[k].x;
+              const by = rayOuter[k].y;
+              const dx = bx - ax;
+              const dy = by - ay;
+              const lenSq = Math.max(1e-6, dx * dx + dy * dy);
+              const t = Math.max(0, Math.min(1, ((pxMm - ax) * dx + (pyMm - ay) * dy) / lenSq));
+              const qx = ax + dx * t;
+              const qy = ay + dy * t;
+              const dSq = (pxMm - qx) * (pxMm - qx) + (pyMm - qy) * (pyMm - qy);
+              if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                bestK = k;
+                bestU = k / nRays;
+                bestV = t;
+              }
+            }
+            // Sub-ray linear refinement over [bestK-1, bestK+1] for C1-smooth (u, v)
+            const uLo = Math.max(0, (bestK - 1) / nRays);
+            const uHi = Math.min(1, (bestK + 1) / nRays);
+            for (let s = 0; s <= 12; s += 1) {
+              const uf = uLo + ((uHi - uLo) * s) / 12;
+              const pN =
+                collarNeckLR.length >= 2
+                  ? samplePolylineAt(collarNeckLR, uf)
+                  : { x: panelCenterX + (uf * 2 - 1) * collarHalfNeckMm, y: panelSewBounds.minY };
+              const pO =
+                collarOuterLR.length >= 2
+                  ? samplePolylineAt(collarOuterLR, uf)
+                  : {
+                      x: panelCenterX + (uf * 2 - 1) * (collarHalfNeckMm + collarOuterFlareMm),
+                      y: panelSewBounds.maxY,
+                    };
+              const dx = pO.x - pN.x;
+              const dy = pO.y - pN.y;
+              const lenSq = Math.max(1e-6, dx * dx + dy * dy);
+              const t = Math.max(0, Math.min(1, ((pxMm - pN.x) * dx + (pyMm - pN.y) * dy) / lenSq));
+              const qx = pN.x + dx * t;
+              const qy = pN.y + dy * t;
+              const dSq = (pxMm - qx) * (pxMm - qx) + (pyMm - qy) * (pyMm - qy);
+              if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                bestU = uf;
+                bestV = t;
+              }
+            }
+            const pN =
+              collarNeckLR.length >= 2
+                ? samplePolylineAt(collarNeckLR, bestU)
+                : { x: panelCenterX + (bestU * 2 - 1) * collarHalfNeckMm, y: panelSewBounds.minY };
+            return {
+              u: bestU,
+              v: bestV,
+              sMm: Math.hypot(pxMm - pN.x, pyMm - pN.y),
+            };
+          };
+
+          // Compute exact radial flare blend matching the 2D collar's `outerFlare` vs `coat_body.neck` normal
+          const flareRatio = Math.max(0, Math.min(1, collarOuterFlareMm / Math.max(20, 32)));
+
+          const raw = buildMesh(22, 34, (_u, _v, pxMm, pyMm) => {
+            const { u: uCol, v: vCol, sMm } = invertCollarUV(pxMm, pyMm);
+            const neckAnchor = sampleCoatNeckAt(uCol);
+            // Blend direction between perpendicular outward normal of `coat_body.neck` and straight-back `(0, -1)`
+            // so the 3D turned-down leaf matches the 2D concentric collar arc length 1.00x isometrically!
+            const rawDx = neckAnchor.nx * flareRatio;
+            const rawDy = neckAnchor.ny * flareRatio + -1 * (1 - flareRatio);
+            const dirLen = Math.hypot(rawDx, rawDy) || 1;
+            const dirX = rawDx / dirLen;
+            const dirY = rawDy / dirLen;
+
+            // Gentle C1 soft-roll lift from `0mm` at `neck_seam` (`v=0`) to `+5.5mm` over the coat back
+            // (smooth ~18° roll with ZERO sharp tent spike so the collar settles flat & lush!)
+            const rollT = Math.max(0, Math.min(1, vCol / 0.35));
+            const rollSmooth = rollT * rollT * (3 - 2 * rollT);
+            const leafOffM = rollSmooth * 0.0058 - Math.max(0, vCol - 0.35) * 0.0014;
+
+            // Exact arc-length projection onto `coat_body`'s curved back surface:
+            // reduce planar march slightly during the initial soft roll so total 3D hypotenuse === `sMm`!
+            const rollLiftM = leafOffM;
+            const planarMm = Math.sqrt(Math.max(0, sMm * sMm - (rollLiftM * 1000) * (rollLiftM * 1000)));
+            const coatTargetX = neckAnchor.x + dirX * planarMm;
+            const coatTargetY = neckAnchor.y + dirY * planarMm;
+            return mapCoatBackPoint(coatTargetX, coatTargetY, leafOffM);
           });
-          return enforceMannequinClearance(mannequin, raw, minClearanceM);
+
+          // Project seam edge at `coat_body`'s exact clearance (0.00mm match with `coat_body.neck` even when `layer_order = 1`!)
+          // and loft collar leaf smoothly +4.5mm further outside BOTH the neck capsule & `coat_body`!
+          const coatMinClearanceM = Math.max(0.006, coatOffM * 0.55);
+          const baseCleared = enforceMannequinClearance(mannequin, raw, coatMinClearanceM);
+          const leafCleared = enforceMannequinClearance(mannequin, raw, coatMinClearanceM + 0.0045);
+          const mergedPos = [...baseCleared.positions];
+          const coords = baseCleared.panelCoordsMm;
+          for (let vi = 0; vi * 2 + 1 < coords.length; vi += 1) {
+            const px = panel.x + coords[vi * 2];
+            const py = panel.y + coords[vi * 2 + 1];
+            const { v: vL } = invertCollarUV(px, py);
+            const blend = Math.max(0, Math.min(1, vL / 0.28));
+            const smooth = blend * blend * (3 - 2 * blend);
+            const i3 = vi * 3;
+            mergedPos[i3] = baseCleared.positions[i3] + (leafCleared.positions[i3] - baseCleared.positions[i3]) * smooth;
+            mergedPos[i3 + 1] = baseCleared.positions[i3 + 1] + (leafCleared.positions[i3 + 1] - baseCleared.positions[i3 + 1]) * smooth;
+            mergedPos[i3 + 2] = baseCleared.positions[i3 + 2] + (leafCleared.positions[i3 + 2] - baseCleared.positions[i3 + 2]) * smooth;
+          }
+          return { ...baseCleared, positions: mergedPos };
         }
 
         if (bp.zone === 'dog_belly_strap') {

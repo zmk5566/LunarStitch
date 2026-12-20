@@ -491,8 +491,12 @@ export class UnifiedAvbdThinShellSolver {
   private readonly panelIdOfVertex: Int32Array;
   private readonly layerOrderOfVertex: Int32Array;
   private maxLayerOrder = 0;
+  private maxDelayedLayerOrder = 0;
+  private readonly layerDelayOfVertex: Float32Array;
   private bodyCenterZ = 0;
   private bodyShoulderY = 1.43;
+  private bodyIsCanine = false;
+  private bodySpineY = 0.31;
   private readonly thicknessOfVertex: Float32Array;
   private readonly frictionOfVertex: Float32Array;
   private readonly dampingOfVertex: Float32Array;
@@ -679,6 +683,7 @@ export class UnifiedAvbdThinShellSolver {
     this.invMass = new Float64Array(this.vertexCount);
     this.panelIdOfVertex = new Int32Array(this.vertexCount);
     this.layerOrderOfVertex = new Int32Array(this.vertexCount);
+    this.layerDelayOfVertex = new Float32Array(this.vertexCount);
     this.thicknessOfVertex = new Float32Array(this.vertexCount);
     this.frictionOfVertex = new Float32Array(this.vertexCount);
     this.dampingOfVertex = new Float32Array(this.vertexCount);
@@ -707,10 +712,17 @@ export class UnifiedAvbdThinShellSolver {
     }
     if (mannequins.length > 0) {
       const m0 = mannequins[0];
-      const sh = m0.landmarks.shoulder_l?.position;
-      if (sh) {
-        this.bodyShoulderY = sh.y;
-        this.bodyCenterZ = sh.z;
+      if (m0.species === 'canine') {
+        this.bodyIsCanine = true;
+        this.bodySpineY =
+          m0.landmarks.cf_bust?.position.y ??
+          (m0.colliderProxy.bounds.min.y + m0.colliderProxy.bounds.max.y) * 0.52;
+      } else {
+        const sh = m0.landmarks.shoulder_l?.position;
+        if (sh) {
+          this.bodyShoulderY = sh.y;
+          this.bodyCenterZ = sh.z;
+        }
       }
     }
     for (let fIdx = 0; fIdx < supportForms.length; fIdx += 1) {
@@ -1355,17 +1367,28 @@ export class UnifiedAvbdThinShellSolver {
         const b1 = this.dofOfVertex[ir.triangles[tB + 1]];
         const b2 = this.dofOfVertex[ir.triangles[tB + 2]];
 
-        this.isSeamVertex[a0] = 1;
-        this.isSeamVertex[a1] = 1;
-        this.isSeamVertex[a2] = 1;
-        this.isSeamVertex[b0] = 1;
-        this.isSeamVertex[b1] = 1;
-        this.isSeamVertex[b2] = 1;
-
-        if (sz.welded) continue;
-
         const [wa0, wa1, wa2] = pair.baryA;
         const [wb0, wb1, wb2] = pair.baryB;
+        if (pA.layerOrder !== pB.layerOrder) {
+          // Cross-layer sewn overlap (e.g. turned-down collar `layerOrder=1` over coat back `layerOrder=0`):
+          // tag ONLY true seam-edge vertices (`weight > 1e-4`) so interior row-1 vertices of the
+          // outer layer still receive full cloth-over-cloth loft above the inner layer!
+          if (wa0 > 1e-4) this.isSeamVertex[a0] = 1;
+          if (wa1 > 1e-4) this.isSeamVertex[a1] = 1;
+          if (wa2 > 1e-4) this.isSeamVertex[a2] = 1;
+          if (wb0 > 1e-4) this.isSeamVertex[b0] = 1;
+          if (wb1 > 1e-4) this.isSeamVertex[b1] = 1;
+          if (wb2 > 1e-4) this.isSeamVertex[b2] = 1;
+        } else {
+          this.isSeamVertex[a0] = 1;
+          this.isSeamVertex[a1] = 1;
+          this.isSeamVertex[a2] = 1;
+          this.isSeamVertex[b0] = 1;
+          this.isSeamVertex[b1] = 1;
+          this.isSeamVertex[b2] = 1;
+        }
+
+        if (sz.welded) continue;
         const ax = wa0 * this.pos[a0 * 3] + wa1 * this.pos[a1 * 3] + wa2 * this.pos[a2 * 3];
         const ay = wa0 * this.pos[a0 * 3 + 1] + wa1 * this.pos[a1 * 3 + 1] + wa2 * this.pos[a2 * 3 + 1];
         const az = wa0 * this.pos[a0 * 3 + 2] + wa1 * this.pos[a1 * 3 + 2] + wa2 * this.pos[a2 * 3 + 2];
@@ -1395,6 +1418,38 @@ export class UnifiedAvbdThinShellSolver {
           ly: 0,
           lz: 0,
         });
+      }
+    }
+
+    // Sequential multi-layer release delay (`lOrder * 0.24s`) applies ONLY to separate unjoined outer
+    // garments (e.g. waistcoat over shirt); sewn outer layers (e.g. turn-down collar stitched to coat_body)
+    // stay active at `t = 0` alongside their host panel so the shared seam never stretches while still
+    // keeping strict one-way outer-over-inner V-T separation!
+    if (this.maxLayerOrder > 0) {
+      const panelLayer = ir.panels.map((p) => p.layerOrder ?? 0);
+      const panelDelayed = new Uint8Array(ir.panels.length);
+      for (let pIdx = 0; pIdx < ir.panels.length; pIdx += 1) {
+        const lO = panelLayer[pIdx];
+        if (lO <= 0) continue;
+        let joinedToInner = false;
+        for (let other = 0; other < ir.panels.length; other += 1) {
+          if (panelLayer[other] < lO) {
+            const pk = pIdx < other ? pIdx * 1024 + other : other * 1024 + pIdx;
+            if (this.seamConnectedPanels.has(pk)) {
+              joinedToInner = true;
+              break;
+            }
+          }
+        }
+        if (!joinedToInner) {
+          panelDelayed[pIdx] = 1;
+          if (lO > this.maxDelayedLayerOrder) this.maxDelayedLayerOrder = lO;
+        }
+      }
+      for (let i = 0; i < this.vertexCount; i += 1) {
+        const pIdx = this.panelIdOfVertex[i];
+        const lO = this.layerOrderOfVertex[i];
+        this.layerDelayOfVertex[i] = lO > 0 && panelDelayed[pIdx] ? lO * 0.24 : 0;
       }
     }
 
@@ -2997,6 +3052,8 @@ export class UnifiedAvbdThinShellSolver {
               triLayerOrder: this.triLayerOrder,
               bodyCenterZ: this.bodyCenterZ,
               bodyShoulderY: this.bodyShoulderY,
+              bodyIsCanine: this.bodyIsCanine,
+              bodySpineY: this.bodySpineY,
             }
           : {}),
         out: this.vtContacts,
@@ -3051,9 +3108,9 @@ export class UnifiedAvbdThinShellSolver {
       pos[v3 + 2] = pinned[2];
       return false;
     }
-    if (this.maxLayerOrder > 0) {
-      const lOrder = this.layerOrderOfVertex[vi];
-      if (lOrder > 0 && this.simTimeSeconds < lOrder * 0.24) {
+    if (this.maxDelayedLayerOrder > 0) {
+      const lDelay = this.layerDelayOfVertex[vi];
+      if (lDelay > 0 && this.simTimeSeconds < lDelay) {
         return false;
       }
     }
@@ -4439,9 +4496,8 @@ export class UnifiedAvbdThinShellSolver {
         prevPos[i3 + 2] = pos[i3 + 2];
 
         const pinned = this.pinnedVertices.get(i);
-        const lOrder = this.maxLayerOrder > 0 ? this.layerOrderOfVertex[i] : 0;
-        const layerStartSec = lOrder * 0.24;
-        if (pinned || (lOrder > 0 && this.simTimeSeconds < layerStartSec)) {
+        const layerStartSec = this.maxDelayedLayerOrder > 0 ? this.layerDelayOfVertex[i] : 0;
+        if (pinned || (layerStartSec > 0 && this.simTimeSeconds < layerStartSec)) {
           if (pinned) {
             pos[i3] = pinned[0];
             pos[i3 + 1] = pinned[1];
@@ -4463,7 +4519,7 @@ export class UnifiedAvbdThinShellSolver {
         const vz = vel[i3 + 2] * effCarry;
         const localGy = isParkedTail
           ? 0
-          : lOrder > 0
+          : layerStartSec > 0
             ? gY * (0.08 + 0.92 * smoothstep((this.simTimeSeconds - layerStartSec) / 0.22))
             : effGy;
 
@@ -4570,7 +4626,7 @@ export class UnifiedAvbdThinShellSolver {
       : smoothstep(this.simTimeSeconds / Math.max(0.05, this.stitchRampSeconds));
     const pe = this.computePotentialEnergyJ();
     const loadSettled =
-      stitchProgress >= 0.999 && this.simTimeSeconds >= 0.25 + this.maxLayerOrder * 0.32;
+      stitchProgress >= 0.999 && this.simTimeSeconds >= 0.25 + this.maxDelayedLayerOrder * 0.32;
 
     if (loadSettled && maxV < 0.025 && ke < 8e-5) {
       this.stableFrameStreak += 1;

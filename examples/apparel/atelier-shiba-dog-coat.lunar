@@ -99,17 +99,18 @@ project "Atelier Shiba Dog Coat" {
     shape = dog_collar;
     part = collar_unit;
     material = collar_trim;
-    width = 202mm;
+    width = 198mm;
     height = collar_depth;
-    curve_rise = 13mm;
-    outer_flare = 6mm;
+    curve_rise = 15mm;
+    outer_flare = 30mm;
     seam_allowance = sa;
     edge_finish = turned_hem;
     origin_x = coat_width + panel_gap;
-    origin_y = coat_length - collar_depth;
+    origin_y = coat_length - collar_depth - 15mm;
     mannequin = shiba_form;
     body_zone = dog_collar;
     body_offset = 7.5mm;
+    layer_order = 1;
   }
 
   // Piece 3: Matching British-olive deep-chest girth belt with 3-slot adjustable tack-button track
@@ -131,7 +132,7 @@ project "Atelier Shiba Dog Coat" {
 
   // Grainlines & center-back matching notches for 1:1 studio cutting
   grainline coat_spine_grain { panel = coat_body;   length = 220mm; angle = 90deg; }
-  grainline collar_grain     { panel = collar;      length = 34mm;  angle = 90deg; }
+  grainline collar_grain     { panel = collar;      length = 28mm;  angle = 90deg; }
   grainline belly_grain      { panel = belly_strap; length = 148mm; angle = 0deg; }
 
   notch neck_center_notch   { panel = coat_body; edge = neck;      fraction = 0.50; kind = single; }

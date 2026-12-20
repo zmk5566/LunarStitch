@@ -1411,6 +1411,7 @@ export function Viewport3D({
         if (enableCraft && creaseProfile) {
           geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(creaseProfile.aoColors), 3));
         }
+        const panelLayerOrder = ir?.panels[pm.panelName]?.bodyPlacement?.layerOrder ?? 0;
         const physMat = new THREE.MeshPhysicalMaterial({
           roughness: appearance?.roughnessFactor ?? 0.78,
           metalness: appearance?.metallicFactor ?? 0,
@@ -1420,6 +1421,9 @@ export function Viewport3D({
           side: useSolidLeatherShell ? THREE.FrontSide : THREE.DoubleSide,
           transparent: a < 1,
           opacity: a,
+          polygonOffset: panelLayerOrder > 0,
+          polygonOffsetFactor: panelLayerOrder > 0 ? -1.5 * panelLayerOrder : 0,
+          polygonOffsetUnits: panelLayerOrder > 0 ? -2 * panelLayerOrder : 0,
         });
         physMat.color.setRGB(r, g, b);
         physMat.aoMapIntensity = 0.55;

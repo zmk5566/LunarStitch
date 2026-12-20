@@ -305,26 +305,38 @@ function buildFastCanineMannequinCollider(mannequin: CompiledMannequin): FastCol
       let finalNz = bestNz / nLen;
 
       // Smooth Boltzmann union with Shiba neck column & 4 sculpted leg capsules
+      // For `ci === 0` (neck-to-withers junction), apply a C1 smooth-min fillet (`k = 12mm`)
+      // so collar/neckline cloth glides smoothly instead of wedging into a sharp 90° concave V-groove!
       for (let ci = 0; ci < capsules.length; ci += 1) {
         const capRes = evaluateTaperedCapsuleDistance(capsules[ci], x, y, z);
         const diff = capRes.distanceM - finalDist;
-        if (diff < 0.008) {
+        const filletK = ci === 0 ? 0.012 : 0;
+        const blendSpan = ci === 0 ? 0.012 : 0.008;
+        if (Math.abs(diff) < blendSpan || capRes.distanceM < finalDist) {
+          const smoothSubtract =
+            filletK > 0
+              ? (() => {
+                  const h = Math.max(0, filletK - Math.abs(diff)) / filletK;
+                  return h * h * filletK * 0.25;
+                })()
+              : 0;
           if (capRes.distanceM < finalDist) {
-            const wTorso = Math.exp(-Math.max(0, -diff) / 0.0028);
+            const wTorso = Math.exp(-Math.max(0, -diff) / (ci === 0 ? 0.0055 : 0.0028));
             const bx = capRes.nx + wTorso * finalNx;
             const by = capRes.ny + wTorso * finalNy;
             const bz = capRes.nz + wTorso * finalNz;
             const bLen = Math.hypot(bx, by, bz) || 1;
-            finalDist = capRes.distanceM;
+            finalDist = capRes.distanceM - smoothSubtract;
             finalNx = bx / bLen;
             finalNy = by / bLen;
             finalNz = bz / bLen;
           } else {
-            const wCap = Math.exp(-diff / 0.0028);
+            const wCap = Math.exp(-diff / (ci === 0 ? 0.0055 : 0.0028));
             const bx = finalNx + wCap * capRes.nx;
             const by = finalNy + wCap * capRes.ny;
             const bz = finalNz + wCap * capRes.nz;
             const bLen = Math.hypot(bx, by, bz) || 1;
+            finalDist = finalDist - smoothSubtract;
             finalNx = bx / bLen;
             finalNy = by / bLen;
             finalNz = bz / bLen;
@@ -1152,6 +1164,8 @@ export class TriangleSpatialHash {
     triLayerOrder?: Int32Array;
     bodyCenterZ?: number;
     bodyShoulderY?: number;
+    bodyIsCanine?: boolean;
+    bodySpineY?: number;
     out: VertexTriangleContact[];
   }): number {
     const {
@@ -1178,6 +1192,8 @@ export class TriangleSpatialHash {
       triLayerOrder,
       bodyCenterZ = 0,
       bodyShoulderY = 1.43,
+      bodyIsCanine = false,
+      bodySpineY = 0.31,
       out,
     } = params;
 
@@ -1286,10 +1302,17 @@ export class TriangleSpatialHash {
         const pairKey = pV < pT ? pV * 1024 + pT : pT * 1024 + pV;
         const seamJoined = seamConnectedPanels.has(pairKey);
         if (seamJoined) {
-          // Never fight seam zippers right along a stitched boundary, AND keep minDist strictly
-          // below lap targetGapM = 0.55*(tA+tB) so stacked layers prevent crossing without tug-of-war!
-          if (seamV || triHasSeamVert[t] === 1) continue;
-          minDist = (tV + triThickness[t]) * 0.42;
+          // Never fight seam zippers right along a stitched boundary!
+          // For same-layer butt seams, skip both seam vertices and seam-adjacent triangles.
+          // For sewn outer overlap layers (e.g. turned-down collar `layerOrder = 1` over coat back
+          // `layerOrder = 0`), keep skipping `seamV` so the stitch line zips tight, and let ONLY
+          // outer-layer interior vertices (`layerV > layerT && !seamV`) ride cleanly above the inner
+          // host triangles (including seam-adjacent rings!) with zero redundant boundary chatter!
+          if (seamV || (!crossGarmentLayer && triHasSeamVert[t] === 1)) continue;
+          if (crossGarmentLayer && layerV < layerT) continue;
+          minDist = crossGarmentLayer
+            ? (tV + triThickness[t]) * 0.5 + 0.0024
+            : (tV + triThickness[t]) * 0.42;
         } else if (crossGarmentLayer) {
           // Stacked multi-layer garments (e.g. outer vest over inner shirt): smooth 3.4mm cloth-on-cloth loft
           minDist = (tV + triThickness[t]) * 0.5 + 0.0034;
@@ -1356,15 +1379,25 @@ export class TriangleSpatialHash {
         const onInterior = cp.w0 > 0.02 && cp.w1 > 0.02 && cp.w2 > 0.02;
         if (crossGarmentLayer) {
           // C1-smooth barycentric edge feathering eliminates discontinuous 0 <-> 100% contact
-          // chatter when staggered garment hems/armholes slide across each other's boundary edges!
+          // chatter when staggered garment hems/armholes/collar tips slide across boundary edges!
           const minW = Math.min(cp.w0, cp.w1, cp.w2);
           if (minW <= 1e-4) continue;
+          if (seamJoined && triHasSeamVert[t] === 1) {
+            const wSeam =
+              (isSeamVertex[a] === 1 ? cp.w0 : 0) +
+              (isSeamVertex[b] === 1 ? cp.w1 : 0) +
+              (isSeamVertex[c] === 1 ? cp.w2 : 0);
+            if (wSeam > 0.94) continue;
+            const seamRamp = Math.max(0.45, Math.min(1, (1 - wSeam) / 0.65));
+            minDist = (tV + triThickness[t]) * 0.5 + 0.0024 * seamRamp;
+          }
           const feather = Math.min(1, minW / 0.16);
-          kScale = 0.28 * feather * feather;
+          kScale = (seamJoined ? 0.36 : 0.28) * feather * feather;
           const ox = cp.qx;
-          const shT = Math.max(0, Math.min(1, (cp.qy - (bodyShoulderY - 0.1)) / 0.1));
-          const oy = 0.6 * shT;
-          const oz = cp.qz - bodyCenterZ;
+          const oy = bodyIsCanine
+            ? Math.max(0.025, cp.qy - bodySpineY)
+            : 0.6 * Math.max(0, Math.min(1, (cp.qy - (bodyShoulderY - 0.1)) / 0.1));
+          const oz = bodyIsCanine ? 0 : cp.qz - bodyCenterZ;
           const wantSign = layerV > layerT ? 1 : -1;
           const outDot = tnx * ox + tny * oy + tnz * oz;
           const orient =

@@ -872,57 +872,64 @@ export function buildDogCollar(
 ): ShapeCompileResult {
   const width = positiveLengthMm(props.width, `${panelName}.width`);
   const height = positiveLengthMm(props.height, `${panelName}.height`);
-  const curveRise = optLength(props, 'curve_rise', Math.min(height * 0.25, 18), panelName);
-  const outerFlare = optLength(props, 'outer_flare', 18, panelName);
+  const curveRise = optLength(props, 'curve_rise', Math.min(height * 0.32, 16), panelName);
+  const outerFlare = optLength(props, 'outer_flare', 28, panelName);
   const seamAllowanceMm = optSeamAllowance(props, panelName, 10);
 
   const cx = x + width / 2 + outerFlare;
   const halfInner = width / 2;
   const halfOuter = width / 2 + outerFlare;
   const yBot = y;
-  const yTop = y + height;
+  // Authentic flat-to-rolled Barbour turn-down collar geometry:
+  // `neck_seam` curves CONCAVE DOWNWARD (arching UP at center-back by `curveRise`),
+  // while `outer_edge` sweeps CONCENTRICALLY OUTSIDE with radial `outerFlare` so the
+  // turned-down leaf matches the broader 3D shoulder circumference with ZERO bowstring tension!
+  const endOuterY = yBot + height * 0.86;
+  const innerCtrlY = yBot + (curveRise * 4) / 3;
+  const outerMidY = yBot + curveRise + height;
+  const outerCtrlY = (4 * outerMidY - endOuterY) / 3;
 
-  const pInnerL: Point2D = { x: cx - halfInner, y: yBot + curveRise };
-  const pInnerR: Point2D = { x: cx + halfInner, y: yBot + curveRise };
-  const pOuterR: Point2D = { x: cx + halfOuter, y: yTop - curveRise * 0.4 };
-  const pOuterL: Point2D = { x: cx - halfOuter, y: yTop - curveRise * 0.4 };
+  const pInnerL: Point2D = { x: cx - halfInner, y: yBot };
+  const pInnerR: Point2D = { x: cx + halfInner, y: yBot };
+  const pOuterR: Point2D = { x: cx + halfOuter, y: endOuterY };
+  const pOuterL: Point2D = { x: cx - halfOuter, y: endOuterY };
 
-  // Bottom seam edge (`neck_seam`, left -> right)
+  // Bottom concave neckline seam (`neck_seam`, left -> right, arching UP at center-back)
   const neckSeam = sampleCubicBezier(
     {
       p0: pInnerL,
-      c1: { x: cx - halfInner * 0.45, y: yBot },
-      c2: { x: cx + halfInner * 0.45, y: yBot },
+      c1: { x: cx - halfInner * 0.46, y: innerCtrlY },
+      c2: { x: cx + halfInner * 0.46, y: innerCtrlY },
       p3: pInnerR,
     },
-    14,
+    16,
   );
-  // Gently rounded right collar tip
+  // Gently rounded right Barbour shawl tip
   const endRight = sampleCubicBezier(
     {
       p0: pInnerR,
-      c1: { x: cx + halfOuter + 4, y: yBot + height * 0.35 },
-      c2: { x: cx + halfOuter + 4, y: yTop - height * 0.25 },
+      c1: { x: cx + halfInner + outerFlare * 0.72 + 4, y: yBot + height * 0.24 },
+      c2: { x: cx + halfOuter + 4, y: endOuterY - height * 0.26 },
       p3: pOuterR,
     },
     8,
   );
-  // Swept outer turn-down collar rim (right -> left)
+  // Concentric swept outer turn-down collar rim (right -> left)
   const outerEdge = sampleCubicBezier(
     {
       p0: pOuterR,
-      c1: { x: cx + halfOuter * 0.48, y: yTop + 6 },
-      c2: { x: cx - halfOuter * 0.48, y: yTop + 6 },
+      c1: { x: cx + halfOuter * 0.48, y: outerCtrlY },
+      c2: { x: cx - halfOuter * 0.48, y: outerCtrlY },
       p3: pOuterL,
     },
-    16,
+    18,
   );
-  // Gently rounded left collar tip
+  // Gently rounded left Barbour shawl tip
   const endLeft = sampleCubicBezier(
     {
       p0: pOuterL,
-      c1: { x: cx - halfOuter - 4, y: yTop - height * 0.25 },
-      c2: { x: cx - halfOuter - 4, y: yBot + height * 0.35 },
+      c1: { x: cx - halfOuter - 4, y: endOuterY - height * 0.26 },
+      c2: { x: cx - halfInner - outerFlare * 0.72 - 4, y: yBot + height * 0.24 },
       p3: pInnerL,
     },
     8,
@@ -938,7 +945,7 @@ export function buildDogCollar(
 
   return {
     width: width + outerFlare * 2,
-    height,
+    height: height + curveRise,
     outline,
     sewOutline,
     seamAllowanceMm,
