@@ -16,7 +16,7 @@ import accordionZipSource from '../../../examples/leather/lunar-accordion-zip-ba
 export interface StudioExample {
   id: string;
   label: string;
-  domain: 'apparel' | 'leather';
+  domain: 'apparel' | 'pets' | 'leather';
   description: string;
   highlights: string[];
   craftNote: string;
@@ -150,7 +150,7 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
   {
     id: 'shiba-bandana',
     label: 'Atelier Shiba Bandana',
-    domain: 'apparel',
+    domain: 'pets',
     description:
       'Charming heritage pet neckerchief drafted flat as a true 152mm × 152mm terracotta cotton square, folded along its diagonal and stitched shut into a plush double-ply triangle, hung on a woven sand-cotton neck cord fastened around the Shiba Inu neck with one adjustable antique-brass clasp.',
     highlights: [
@@ -183,7 +183,7 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
   {
     id: 'shiba-dog-coat',
     label: 'Atelier Shiba Dog Coat',
-    domain: 'apparel',
+    domain: 'pets',
     description:
       'Gender-neutral quadruped field-wear showcase: a tailored Barbour-style British-olive waxed-twill dog coat with full-perimeter heritage-tan double-fold contrast bias binding, trim 26mm slim-dog brisket chest strap & deep-chest girth belt fastened flush onto solid right-side coat panels via sleek 28mm antique-brass Tri-Glide sliders, dorsal cast-brass leash D-ring, and sculpted Shiba Inu medallion badge.',
     highlights: [

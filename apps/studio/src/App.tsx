@@ -3436,6 +3436,13 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 </option>
               ))}
             </optgroup>
+            <optgroup label="Pets">
+              {STUDIO_EXAMPLES.filter((e) => e.domain === 'pets').map((ex) => (
+                <option key={ex.id} value={ex.id}>
+                  {ex.label}
+                </option>
+              ))}
+            </optgroup>
             <optgroup label="Leathercraft">
               {STUDIO_EXAMPLES.filter((e) => e.domain === 'leather').map((ex) => (
                 <option key={ex.id} value={ex.id}>
@@ -3465,7 +3472,11 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 <div className="project-info-head">
                   <strong>{currentExample.label}</strong>
                   <span className="project-domain-pill">
-                    {currentExample.domain === 'leather' ? 'Leathercraft' : 'Apparel'}
+                    {currentExample.domain === 'leather'
+                      ? 'Leathercraft'
+                      : currentExample.domain === 'pets'
+                        ? 'Pets'
+                        : 'Apparel'}
                   </span>
                 </div>
                 <p className="project-info-desc">{currentExample.description}</p>
