@@ -2445,7 +2445,7 @@ export function createStrapTipClampGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-const TRIGLIDE_WEBBING_SEGS = 28;
+const TRIGLIDE_WEBBING_SEGS = 42;
 
 /**
  * L4 Analytic Hybrid-Threaded Webbing Ribbon Geometry for `tri_glide` sliders:
@@ -2461,18 +2461,19 @@ export function createTriGlideWebbingGeometry(): THREE.BufferGeometry {
   for (let i = 0; i < TRIGLIDE_WEBBING_SEGS; i += 1) {
     const a = i * 4;
     const b = (i + 1) * 4;
-    // Top face (0, 1)
-    indices.push(a + 0, b + 0, b + 1, a + 0, b + 1, a + 1);
-    // Bottom face (3, 2)
-    indices.push(a + 3, a + 2, b + 2, a + 3, b + 2, b + 3);
-    // Left side edge (3, 0)
-    indices.push(a + 3, b + 3, b + 0, a + 3, b + 0, a + 0);
-    // Right side edge (1, 2)
-    indices.push(a + 1, b + 1, b + 2, a + 1, b + 2, a + 2);
+    // Outward-facing CCW winding so normals face +Y (top), -Y (bottom), -Z (left), +Z (right)!
+    // Top face (0=-Z, 1=+Z): (+Z) x (+X) = +Y outward!
+    indices.push(a + 0, b + 1, b + 0, a + 0, a + 1, b + 1);
+    // Bottom face (3=-Z, 2=+Z): (+X) x (+Z) = -Y outward!
+    indices.push(a + 3, b + 3, b + 2, a + 3, b + 2, a + 2);
+    // Left side edge (3=bot-Z, 0=top-Z): (+X) x (+Y) = -Z outward!
+    indices.push(a + 3, a + 0, b + 0, a + 3, b + 0, b + 3);
+    // Right side edge (1=top+Z, 2=bot+Z): (+Y) x (+X) = +Z outward!
+    indices.push(a + 1, b + 2, b + 1, a + 1, a + 2, b + 2);
   }
-  // End cap at final station
+  // End cap at final station (+X outward!)
   const last = TRIGLIDE_WEBBING_SEGS * 4;
-  indices.push(last + 0, last + 3, last + 2, last + 0, last + 2, last + 1);
+  indices.push(last + 0, last + 1, last + 2, last + 0, last + 2, last + 3);
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -2855,11 +2856,26 @@ export function updateClosureVisualMeshes(
       const frameThickM = 0.0046;
 
       // Orient main `日` brass frame on `panelA` (sets _xAxis, _zAxis, _q cleanly!)
+      // For self-panel horizontal chest wraps (`panelA === panelB`), keep the strap travel direction
+      // gracefully horizontal around the chest even under deep tightening so the tail hugs the brisket
+      // instead of tilting upward toward the chin!
+      const effTanA = _tA.clone();
+      if (engaged && spec.panelA === spec.panelB) {
+        const rawDir = _tA.clone().sub(_posA);
+        const rawLen = rawDir.length() || 1;
+        rawDir.multiplyScalar(1 / rawLen);
+        const clampedY = Math.max(-0.18, Math.min(0.08, rawDir.y));
+        rawDir.y = clampedY;
+        if (rawDir.lengthSq() > 1e-6) {
+          rawDir.normalize();
+          effTanA.copy(_posA).addScaledVector(rawDir, 0.01);
+        }
+      }
       orientOnSurface(
         partA,
         _posA,
         _nA,
-        _tA,
+        effTanA,
         spec.normalOffsetAM + 0.00015,
         halfLenM,
         frameThickM,
@@ -2890,7 +2906,7 @@ export function updateClosureVisualMeshes(
             strapHalfWidM,
             frameThickM,
             conservedTailM,
-            spec.panelA === spec.panelB ? 0.088 : 0.105,
+            spec.panelA === spec.panelB ? 0.080 : 0.114,
           );
           webbingMesh.position.copy(frameOrigin);
           webbingMesh.quaternion.copy(frameQuat);

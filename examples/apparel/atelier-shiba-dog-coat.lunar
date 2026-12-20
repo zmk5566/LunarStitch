@@ -16,10 +16,10 @@ project "Atelier Shiba Dog Coat" {
 
   param coat_width = 368mm;
   param coat_length = 382mm;
-  param front_wrap_len = 131mm;
+  param front_wrap_len = 153mm;
   param front_wrap_width = 46mm;
   param collar_depth = 48mm;
-  param belly_strap_len = 280mm;
+  param belly_strap_len = 320mm;
   param belly_strap_w = 46mm;
   param sa = 10mm;
   param panel_gap = 56mm;
@@ -189,7 +189,7 @@ project "Atelier Shiba Dog Coat" {
     pitch = 3.2mm;
   }
 
-  // Stepless antique-brass Tri-Glide slider (日字调长滑扣) cinching the front chest wrap (±14mm live travel + 12mm 2D tail)
+  // Stepless antique-brass Tri-Glide slider (日字调长滑扣) cinching the front chest wrap (±32mm live travel + 16mm 2D tail)
   closure chest_clasp {
     kind = tri_glide;
     panel_a = coat_body;
@@ -202,14 +202,14 @@ project "Atelier Shiba Dog Coat" {
     length = 24mm;
     stack_thickness = 3.8mm;
     base_length = 105mm;
-    adjust_range = 28mm;
-    tail_allowance = 12mm;
+    adjust_range = 64mm;
+    tail_allowance = 16mm;
     adjust_angle = 90deg;
     holding_force = 65N;
     finish = antique_brass;
   }
 
-  // Stepless antique-brass Tri-Glide slider (日字调长滑扣) cinching the girth belt (±22mm live travel + 18mm 2D tail)
+  // Stepless antique-brass Tri-Glide slider (日字调长滑扣) cinching the girth belt (±60mm live travel + 20mm 2D tail)
   closure belly_clasp {
     kind = tri_glide;
     panel_a = belly_strap;
@@ -221,8 +221,8 @@ project "Atelier Shiba Dog Coat" {
     width = 46mm;
     length = 26mm;
     base_length = 240mm;
-    adjust_range = 44mm;
-    tail_allowance = 18mm;
+    adjust_range = 120mm;
+    tail_allowance = 20mm;
     adjust_angle = 0deg;
     holding_force = 65N;
     finish = antique_brass;

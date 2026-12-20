@@ -1676,6 +1676,8 @@ export function Viewport3D({
                   metalness: 0.02,
                 });
             if ('side' in webMat) (webMat as THREE.Material).side = THREE.DoubleSide;
+            // Cloned panel material may carry seam-AO `vertexColors: true`; analytic webbing has no color attribute!
+            if ('vertexColors' in webMat) (webMat as THREE.MeshStandardMaterial).vertexColors = false;
             const webbingMesh = new THREE.Mesh(createTriGlideWebbingGeometry(), webMat);
             webbingMesh.renderOrder = 12;
             webbingMesh.userData.closureName = cl.name;

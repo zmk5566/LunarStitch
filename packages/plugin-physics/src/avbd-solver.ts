@@ -238,6 +238,8 @@ interface ClosureConstraint {
   wb1: number;
   wb2: number;
   restGapM: number;
+  /** Smoothly ramping target standoff (m) that reels large live offset jumps cleanly without shock. */
+  rampGapM: number;
   initialRestGapM: number;
   baseClothHalfSumM: number;
   initialDistM: number;
@@ -1617,6 +1619,7 @@ export class UnifiedAvbdThinShellSolver {
           wb1,
           wb2,
           restGapM: cl.restGapM,
+          rampGapM: cl.restGapM,
           initialRestGapM: cl.restGapM,
           baseClothHalfSumM,
           initialDistM: Math.max(cl.restGapM, initDistM),
@@ -1699,6 +1702,7 @@ export class UnifiedAvbdThinShellSolver {
               wb1: swb1,
               wb2: swb2,
               restGapM: cl.restGapM,
+              rampGapM: cl.restGapM,
               initialRestGapM: cl.restGapM,
               baseClothHalfSumM,
               initialDistM: Math.max(cl.restGapM, sInitDist),
@@ -2161,6 +2165,7 @@ export class UnifiedAvbdThinShellSolver {
       cl.lastTensionN = 0;
       cl.cPrev = 0;
       cl.restGapM = cl.initialRestGapM;
+      cl.rampGapM = cl.initialRestGapM;
       if (Math.abs(cl.activeOffsetMm - cl.initialOffsetMm) > 1e-4) {
         this.setClosureAdjustment(cl.name, cl.initialOffsetMm);
       }
@@ -2445,6 +2450,33 @@ export class UnifiedAvbdThinShellSolver {
             cl.wa1 = bestBary[1];
             cl.wa2 = bestBary[2];
             cl.activeOffsetMm = clampedOff;
+            // Smoothly reel in large offset jumps (>15mm) so huge ±60mm adjustments cinch gracefully without shock
+            const nax =
+              cl.wa0 * this.pos[cl.a0 * 3] +
+              cl.wa1 * this.pos[cl.a1 * 3] +
+              cl.wa2 * this.pos[cl.a2 * 3];
+            const nay =
+              cl.wa0 * this.pos[cl.a0 * 3 + 1] +
+              cl.wa1 * this.pos[cl.a1 * 3 + 1] +
+              cl.wa2 * this.pos[cl.a2 * 3 + 1];
+            const naz =
+              cl.wa0 * this.pos[cl.a0 * 3 + 2] +
+              cl.wa1 * this.pos[cl.a1 * 3 + 2] +
+              cl.wa2 * this.pos[cl.a2 * 3 + 2];
+            const nbx =
+              cl.wb0 * this.pos[cl.b0 * 3] +
+              cl.wb1 * this.pos[cl.b1 * 3] +
+              cl.wb2 * this.pos[cl.b2 * 3];
+            const nby =
+              cl.wb0 * this.pos[cl.b0 * 3 + 1] +
+              cl.wb1 * this.pos[cl.b1 * 3 + 1] +
+              cl.wb2 * this.pos[cl.b2 * 3 + 1];
+            const nbz =
+              cl.wb0 * this.pos[cl.b0 * 3 + 2] +
+              cl.wb1 * this.pos[cl.b1 * 3 + 2] +
+              cl.wb2 * this.pos[cl.b2 * 3 + 2];
+            const curSepM = Math.hypot(nax - nbx, nay - nby, naz - nbz);
+            cl.rampGapM = curSepM > cl.restGapM + 0.014 ? curSepM : cl.restGapM;
             cl.cPrev = 0;
             topologyChanged = true;
             changed = true;
@@ -2632,7 +2664,8 @@ export class UnifiedAvbdThinShellSolver {
       const by = cl.wb0 * pos[b0 + 1] + cl.wb1 * pos[b1 + 1] + cl.wb2 * pos[b2 + 1];
       const bz = cl.wb0 * pos[b0 + 2] + cl.wb1 * pos[b1 + 2] + cl.wb2 * pos[b2 + 2];
       const d = Math.hypot(ax - bx, ay - by, az - bz);
-      cl.cPrev = Math.max(0, d - cl.restGapM);
+      const effRest = Math.max(cl.restGapM, cl.rampGapM);
+      cl.cPrev = Math.max(0, d - effRest);
     }
   }
 
@@ -3040,10 +3073,18 @@ export class UnifiedAvbdThinShellSolver {
     let h12 = 0;
     let h22 = mInvH2;
 
+    const isViParked = this.parkedTailVertex[vi] === 1;
     // 2. Incident Orthotropic 2D Membrane Triangles (Warp + Weft + Bias Shear + Rayleigh Damping)
     const tEnd = this.vTriOff[vi + 1];
     for (let ptr = this.vTriOff[vi]; ptr < tEnd; ptr += 1) {
       const m = this.membraneTris[this.vTriIdx[ptr]];
+      // Mechanically decouple active cloth from analytically parked tail triangles past an engaged `tri_glide`!
+      if (
+        !isViParked &&
+        (this.parkedTailVertex[m.i0] || this.parkedTailVertex[m.i1] || this.parkedTailVertex[m.i2])
+      ) {
+        continue;
+      }
       const corner = this.vTriCorner[ptr];
       const su = corner === 0 ? m.su0 : corner === 1 ? m.su1 : m.su2;
       const sv = corner === 0 ? m.sv0 : corner === 1 ? m.sv1 : m.sv2;
@@ -3137,6 +3178,15 @@ export class UnifiedAvbdThinShellSolver {
     const hEnd = this.vHingeOff[vi + 1];
     for (let ptr = this.vHingeOff[vi]; ptr < hEnd; ptr += 1) {
       const hg = this.hinges[this.vHingeIdx[ptr]];
+      if (
+        !isViParked &&
+        (this.parkedTailVertex[hg.v0] ||
+          this.parkedTailVertex[hg.v1] ||
+          this.parkedTailVertex[hg.v2] ||
+          this.parkedTailVertex[hg.v3])
+      ) {
+        continue;
+      }
       const role = this.vHingeRole[ptr];
       const cr = role === 0 ? hg.c0 : role === 1 ? hg.c1 : role === 2 ? hg.c2 : hg.c3;
       if (cr === 0) continue;
@@ -3334,7 +3384,8 @@ export class UnifiedAvbdThinShellSolver {
         const ry = ay - by;
         const rz = az - bz;
         const d = Math.hypot(rx, ry, rz);
-        const targetDist = cl.restGapM + (cl.initialDistM - cl.restGapM) * (1 - stitchProgress);
+        const effRest = Math.max(cl.restGapM, cl.rampGapM);
+        const targetDist = effRest + (cl.initialDistM - effRest) * (1 - stitchProgress);
         if (d > targetDist + 1e-6 && d > 1e-8) {
           const invD = 1 / d;
           const nx = rx * invD;
@@ -4262,6 +4313,9 @@ export class UnifiedAvbdThinShellSolver {
     for (let c = 0; c < this.closures.length; c += 1) {
       const cl = this.closures[c];
       if (cl.cooldownSec > 0) cl.cooldownSec = Math.max(0, cl.cooldownSec - h);
+      if (cl.rampGapM > cl.restGapM) {
+        cl.rampGapM = Math.max(cl.restGapM, cl.rampGapM - 0.38 * h);
+      }
 
       const a0 = cl.a0 * 3, a1 = cl.a1 * 3, a2 = cl.a2 * 3;
       const b0 = cl.b0 * 3, b1 = cl.b1 * 3, b2 = cl.b2 * 3;
@@ -4402,7 +4456,7 @@ export class UnifiedAvbdThinShellSolver {
         }
 
         const isParkedTail = this.parkedTailVertex[i] === 1;
-        const effCarry = isParkedTail ? velCarry * 0.32 : velCarry;
+        const effCarry = isParkedTail ? velCarry * 0.15 : velCarry;
         const vx = vel[i3] * effCarry;
         const vy = vel[i3 + 1] * effCarry;
         const vz = vel[i3 + 2] * effCarry;
@@ -4490,7 +4544,7 @@ export class UnifiedAvbdThinShellSolver {
     let maxV = 0;
     let sumV2 = 0;
     for (let i = 0; i < nVerts; i += 1) {
-      if (this.invMass[i] === 0 || this.pinnedVertices.has(i)) continue;
+      if (this.invMass[i] === 0 || this.pinnedVertices.has(i) || this.parkedTailVertex[i] === 1) continue;
       const v2 = vel[i * 3] ** 2 + vel[i * 3 + 1] ** 2 + vel[i * 3 + 2] ** 2;
       ke += 0.5 * this.mass[i] * v2;
       sumV2 += v2;
