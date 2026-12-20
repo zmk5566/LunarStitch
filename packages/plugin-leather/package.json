@@ -1,6 +1,6 @@
 {
   "name": "@lunarstitch/plugin-leather",
-  "version": "0.1.0",
+  "version": "2.0.0-beta.1",
   "private": true,
   "type": "module",
   "exports": {
@@ -8,6 +8,6 @@
   },
   "dependencies": {
     "@deepseek-ai/cordis": "^4.1.0",
-    "@lunarstitch/core": "0.1.0"
+    "@lunarstitch/core": "2.0.0-beta.1"
   }
 }
