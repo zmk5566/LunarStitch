@@ -1,5 +1,4 @@
 export type BuiltinOrnamentId =
-  | 'lunarstitch_badge'
   | 'sculpted_rosette'
   | 'atelier_bow'
   | 'seal_charm';

@@ -241,7 +241,7 @@ export const definitions = [
     name: 'list_ornaments',
     action: 'list_ornaments',
     description:
-      'List all placed 3D surface ornaments/badges/flowers on the garment or bag, available built-in procedural presets (lunarstitch_badge, sculpted_rosette, atelier_bow, seal_charm), and uploaded custom .stl ornament assets.',
+      'List all placed 3D surface ornaments/badges/flowers on the garment or bag, available built-in procedural presets (sculpted_rosette, atelier_bow, seal_charm), and uploaded custom .stl ornament assets.',
     parameters: {},
   },
   {
@@ -257,7 +257,7 @@ export const definitions = [
       },
       presetId: {
         type: 'string',
-        enum: ['lunarstitch_badge', 'sculpted_rosette', 'atelier_bow', 'seal_charm'],
+        enum: ['sculpted_rosette', 'atelier_bow', 'seal_charm'],
         description: 'Built-in procedural ornament preset (omit if placing a custom assetId).',
       },
       assetId: {

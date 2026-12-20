@@ -189,7 +189,7 @@ export class EmbellishmentService extends Service {
     const kind: 'builtin' | 'stl' =
       input.kind ?? (input.assetId ? 'stl' : 'builtin');
     const presetId: BuiltinOrnamentId | undefined =
-      kind === 'builtin' ? (input.presetId ?? 'lunarstitch_badge') : undefined;
+      kind === 'builtin' ? (input.presetId ?? 'sculpted_rosette') : undefined;
     const cat = presetId ? getBuiltinCatalogEntry(presetId) : null;
     const customAsset = kind === 'stl' && input.assetId ? this.state.customAssets[input.assetId] : null;
     if (kind === 'stl' && !customAsset) {
@@ -309,7 +309,7 @@ export class EmbellishmentService extends Service {
       return parsed;
     }
 
-    const presetId = placement.presetId ?? 'lunarstitch_badge';
+    const presetId = placement.presetId ?? 'sculpted_rosette';
     const p = placement.presetParams;
     const cacheKey =
       presetId === 'sculpted_rosette'

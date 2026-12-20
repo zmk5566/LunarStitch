@@ -2679,7 +2679,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       const presetId = (
         typeof command.presetId === 'string' && command.presetId.trim()
           ? command.presetId.trim()
-          : 'lunarstitch_badge'
+          : 'sculpted_rosette'
       ) as BuiltinOrnamentId;
       const placement = emb.addPlacement({
         panel: panelArg || spot.panel,

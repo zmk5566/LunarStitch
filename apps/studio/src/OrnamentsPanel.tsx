@@ -76,7 +76,7 @@ export function OrnamentsPanel({
 }: OrnamentsPanelProps) {
   const [activeBrush, setActiveBrush] = useState<OrnamentBrushTarget>({
     kind: 'builtin',
-    presetId: 'lunarstitch_badge',
+    presetId: 'sculpted_rosette',
   });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -99,7 +99,7 @@ export function OrnamentsPanel({
 
   const resolvedBrush: OrnamentBrushTarget =
     activeBrush.kind === 'stl' && !customAssets.some((a) => a.id === activeBrush.assetId)
-      ? { kind: 'builtin', presetId: 'lunarstitch_badge' }
+      ? { kind: 'builtin', presetId: 'sculpted_rosette' }
       : activeBrush;
 
   const isPinActive = pinModeTarget !== null;

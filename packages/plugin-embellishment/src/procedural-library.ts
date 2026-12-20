@@ -8,18 +8,6 @@ import type {
 
 export const BUILTIN_ORNAMENT_CATALOG: readonly BuiltinOrnamentCatalogEntry[] = [
   {
-    id: 'lunarstitch_badge',
-    name: 'LunarStitch Emblem Badge',
-    shortLabel: 'Lunar Badge',
-    description:
-      'Signature beveled brass medallion with raised crescent moon, four-point atelier star, and slanted saddle-stitch border beads.',
-    defaultSizeMm: 36,
-    defaultMassGrams: 14,
-    defaultFinish: 'antique_brass',
-    defaultColorHex: '#c8a055',
-    defaultMountKind: 'pin',
-  },
-  {
     id: 'sculpted_rosette',
     name: 'Sculpted Rosette Flower',
     shortLabel: 'Rosette',
@@ -365,107 +353,6 @@ class MeshBuilder {
 }
 
 /**
- * Generates the signature **LunarStitch Emblem Badge**:
- * - Beveled circular brass medallion (`r = 0.50`) with recessed enamel/satin well
- * - Sculpted raised crescent moon with domed profile
- * - Four-point atelier compass star tucked inside the lunar crescent
- * - 18 slanted saddle-stitch beads tracing the inner gallery track
- */
-export function generateLunarStitchBadge(): OrnamentGeometryData {
-  const b = new MeshBuilder();
-
-  // 1. Medallion body: flat back at z=0, crisp chamfered outer edge, raised bezel rim, recessed center well
-  b.addLathe(
-    [
-      [0.485, 0.0],
-      [0.5, 0.015],
-      [0.5, 0.072],
-      [0.478, 0.098],
-      [0.432, 0.098],
-      [0.415, 0.062],
-      [0.0, 0.062],
-    ],
-    56,
-  );
-
-  // 2. Sculpted crescent moon built as a thick parametric arch band (zero self-intersection!)
-  const crescentSteps = 26;
-  const crescentProfileSteps = 5;
-  const zWell = 0.06;
-  const rOuter = 0.255;
-  const cxMoon = -0.02;
-  const cyMoon = 0.0;
-  // Angle spans from -112 deg to +112 deg facing right (classic waxing/atelier lunar C!)
-  const aMin = (-122 * Math.PI) / 180;
-  const aMax = (122 * Math.PI) / 180;
-  const evalCrescent = (u: number, v: number, isTop: boolean): [number, number, number] => {
-    // u in [0,1] along crescent arc (+CCW); v in [0,1] from OUTER edge to INNER edge (-R)
-    // so e_u x e_v = (+CCW) x (-R) = +Z (strictly outward normal on top relief face!)
-    const ang = aMin + (aMax - aMin) * u + Math.PI; // centered around left (-X) so horns point right (+X)
-    const taper = Math.sin(u * Math.PI); // 0 at tips, 1 at belly
-    const halfWidth = 0.008 + 0.088 * Math.pow(taper, 0.85);
-    const rCenter = rOuter - 0.055 - (1 - taper) * 0.012;
-    const r = rCenter + (0.5 - v) * 2 * halfWidth;
-    const x = cxMoon + Math.cos(ang) * r;
-    const y = cyMoon + Math.sin(ang) * r;
-    if (!isTop) return [x, y, zWell];
-    // Crowned dome relief highest along spine (v=0.5) & belly (u=0.5)
-    const archProfile = Math.sin(v * Math.PI);
-    const lift = 0.02 + (0.052 * Math.pow(taper, 0.55) + 0.016) * (0.45 + 0.55 * archProfile);
-    return [x, y, zWell + lift];
-  };
-  b.addThickParametricPatch(
-    crescentSteps,
-    crescentProfileSteps,
-    (u, v) => evalCrescent(u, v, true),
-    (u, v) => evalCrescent(u, v, false),
-  );
-
-  // 3. Four-point atelier star sparkle nestled in the crescent hollow
-  const starCx = 0.135;
-  const starCy = 0.045;
-  const starOuter = 0.088;
-  const starInner = 0.024;
-  const starPts: Array<[number, number]> = [];
-  for (let i = 0; i < 8; i += 1) {
-    const a = (i / 8) * Math.PI * 2;
-    const r = i % 2 === 0 ? starOuter : starInner;
-    starPts.push([starCx + Math.cos(a) * r, starCy + Math.sin(a) * r]);
-  }
-  b.addBeveledPolygon(starPts, zWell, zWell + 0.068, 0.006, 0.022);
-
-  // Secondary tiny star accent below
-  const star2Cx = 0.175;
-  const star2Cy = -0.075;
-  const star2Pts: Array<[number, number]> = [];
-  for (let i = 0; i < 8; i += 1) {
-    const a = (i / 8) * Math.PI * 2;
-    const r = i % 2 === 0 ? 0.046 : 0.013;
-    star2Pts.push([star2Cx + Math.cos(a) * r, star2Cy + Math.sin(a) * r]);
-  }
-  b.addBeveledPolygon(star2Pts, zWell, zWell + 0.052, 0.004, 0.015);
-
-  // 4. Signature slanted saddle-stitch border beads around inner track
-  const beadCount = 18;
-  const rTrack = 0.365;
-  for (let i = 0; i < beadCount; i += 1) {
-    const theta = (i / beadCount) * Math.PI * 2;
-    const tangent = theta + Math.PI * 0.5 + 0.24; // 14-degree slanted saddle stitch!
-    b.addOrientedPill(
-      Math.cos(theta) * rTrack,
-      Math.sin(theta) * rTrack,
-      zWell,
-      tangent,
-      0.064,
-      0.021,
-      0.026,
-    );
-  }
-
-  return normalizeRawTrianglesToOrnament(b.coords, 'lunarstitch_badge', 40);
-}
-
-/**
  * Generates a parametric **Sculpted Rosette / Camellia Flower**:
  * - Flat calyx base resting cleanly against cloth at `z = 0`
  * - Multi-layered golden-angle cupped 3D petals with softly curled tips
@@ -698,8 +585,6 @@ export function generateBuiltinOrnament(
   params?: RosetteParams,
 ): OrnamentGeometryData {
   switch (id) {
-    case 'lunarstitch_badge':
-      return generateLunarStitchBadge();
     case 'sculpted_rosette':
       return generateSculptedRosette(params);
     case 'atelier_bow':
@@ -707,6 +592,6 @@ export function generateBuiltinOrnament(
     case 'seal_charm':
       return generateSealCharm();
     default:
-      return generateLunarStitchBadge();
+      return generateSculptedRosette(params);
   }
 }

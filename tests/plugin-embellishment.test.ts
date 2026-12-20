@@ -18,8 +18,8 @@ import { StudioHistory, type StudioSnapshot } from '../apps/studio/src/edit-hist
 import { parseProjectBundle, serializeProjectBundle } from '../apps/studio/src/project-bundle.ts';
 import { allowsStudioCommand, buildStudioTools } from '../apps/studio/server/lunar-studio-plugin/index.mjs';
 
-test('procedural ornament library builds valid, finite, z=0 aligned meshes for all 4 presets', () => {
-  assert.equal(BUILTIN_ORNAMENT_CATALOG.length, 4);
+test('procedural ornament library builds valid, finite, z=0 aligned meshes for all 3 presets', () => {
+  assert.equal(BUILTIN_ORNAMENT_CATALOG.length, 3);
 
   for (const entry of BUILTIN_ORNAMENT_CATALOG) {
     const geo = generateBuiltinOrnament(entry.id as BuiltinOrnamentId);
@@ -61,14 +61,14 @@ test('procedural ornament library builds valid, finite, z=0 aligned meshes for a
 });
 
 test('Binary & ASCII STL export and import round-trip preserves dimensions and flush z=0 alignment', () => {
-  const badge = generateBuiltinOrnament('lunarstitch_badge');
-  const binStl = serializeGeometryToBinaryStl(badge, 40, 'LunarStitch Emblem');
-  assert.equal(binStl.byteLength, 84 + badge.triangleCount * 50);
+  const seal = generateBuiltinOrnament('seal_charm');
+  const binStl = serializeGeometryToBinaryStl(seal, 40, 'Atelier Wax Seal');
+  assert.equal(binStl.byteLength, 84 + seal.triangleCount * 50);
 
-  const reparsed = parseStlToNormalizedGeometry(binStl, 'emblem-40mm.stl');
-  assert.equal(reparsed.triangleCount, badge.triangleCount);
-  assert.ok(Math.abs(reparsed.normalizedBounds.width - badge.normalizedBounds.width) < 1e-3);
-  assert.ok(Math.abs(reparsed.normalizedBounds.depth - badge.normalizedBounds.depth) < 1e-3);
+  const reparsed = parseStlToNormalizedGeometry(binStl, 'seal-40mm.stl');
+  assert.equal(reparsed.triangleCount, seal.triangleCount);
+  assert.ok(Math.abs(reparsed.normalizedBounds.width - seal.normalizedBounds.width) < 1e-3);
+  assert.ok(Math.abs(reparsed.normalizedBounds.depth - seal.normalizedBounds.depth) < 1e-3);
 
   // ASCII STL pyramid test
   const asciiStl = `solid test_charm
@@ -124,10 +124,10 @@ test('barycentric surface anchoring, AVBD physical mass coupling, 2D EMBELLISH e
   const frontPanel = ir.panels.front_bodice;
   assert.ok(frontPanel);
 
-  // Pin a 35g brass LunarStitch Emblem Badge on left chest + a 6g rosette near shoulder
+  // Pin a 35g brass Wax Seal Brooch on left chest + a 6g rosette near shoulder
   const badge = emb.addPlacement({
     panel: 'front_bodice',
-    presetId: 'lunarstitch_badge',
+    presetId: 'seal_charm',
     localXMm: frontPanel.width * 0.66,
     localYMm: frontPanel.height * 0.72,
     sizeMm: 38,
