@@ -2341,72 +2341,80 @@ export function createTriGlideFrameGeometry(): THREE.BufferGeometry {
   };
 
   const outer = roundedRect(1.0, 1.0, 0.22);
-  // Two crisp hollow webbing slots flanking the solid center crossbar (x in [-0.16, +0.16])!
-  outer.holes.push(slotPath(-0.72, -0.16, 0.80, 0.09));
-  outer.holes.push(slotPath(0.16, 0.72, 0.80, 0.09));
+  // Two crisp hollow webbing slots flanking the solid center crossbar (x in [-0.15, +0.15])
+  outer.holes.push(slotPath(-0.72, -0.15, 0.835, 0.085));
+  outer.holes.push(slotPath(0.15, 0.72, 0.835, 0.085));
 
   const geo = new THREE.ExtrudeGeometry(outer, {
-    depth: 0.56,
+    depth: 0.36,
     bevelEnabled: true,
-    bevelThickness: 0.18,
-    bevelSize: 0.045,
+    bevelThickness: 0.08,
+    bevelSize: 0.035,
     bevelSegments: 3,
     curveSegments: 14,
   });
   // ExtrudeGeometry extrudes along +Z from XY plane -> rotate -90deg around X so
   // Shape X stays X (along strap), Shape Y maps to -Z (across strap), extrusion maps to +Y (outward normal)!
   geo.rotateX(-Math.PI / 2);
-  // Drop slightly below y=0 so the side rails cradle the strap edges with zero air gap
-  geo.translate(0, 0.04, 0);
+  // Position brass casting in Y in [0.26, 0.78] so strap glides cleanly UNDER rear/front bars & OVER center bar!
+  geo.translate(0, 0.34, 0);
   geo.computeVertexNormals();
   return geo;
 }
 
 /**
- * L4 Matching Cast-Brass Rectangular Strap Keeper Loop (织带金属限位环):
- * Slim single-slot rectangular brass keeper anchored on `panelB` to hold the folded strap tail flush!
- * Normalized: X in [-0.42, 0.42] (along strap), Z in [-1, 1] (across strap width), Y in [0, +0.78].
+ * L4 Matching Cast-Brass Hollow-Tunnel Strap Keeper Loop (织带金属限位环):
+ * Authentic YZ-ring extruded along X so the woven strap slides cleanly INSIDE the hollow
+ * rectangular brass tunnel with ZERO metal-fabric intersection even in extreme close-ups!
+ * Normalized: X in [-0.36, +0.36] (collar length along strap), Y in [0, 1] (outward height), Z in [-1, 1] (across strap width).
  */
 export function createTriGlideKeeperGeometry(): THREE.BufferGeometry {
+  // Draw YZ cross-section in Shape XY where shape.x = Z (across strap [-1, 1]) and shape.y = Y (height [0, 1])
   const outer = new THREE.Shape();
-  const rx = 0.42;
-  const ry = 1.0;
+  const rw = 1.0;
+  const hBot = 0.0;
+  const hTop = 1.0;
   const r = 0.14;
-  outer.moveTo(-rx + r, -ry);
-  outer.lineTo(rx - r, -ry);
-  outer.quadraticCurveTo(rx, -ry, rx, -ry + r);
-  outer.lineTo(rx, ry - r);
-  outer.quadraticCurveTo(rx, ry, rx - r, ry);
-  outer.lineTo(-rx + r, ry);
-  outer.quadraticCurveTo(-rx, ry, -rx, ry - r);
-  outer.lineTo(-rx, -ry + r);
-  outer.quadraticCurveTo(-rx, -ry, -rx + r, -ry);
+  outer.moveTo(-rw + r, hBot);
+  outer.lineTo(rw - r, hBot);
+  outer.quadraticCurveTo(rw, hBot, rw, hBot + r);
+  outer.lineTo(rw, hTop - r);
+  outer.quadraticCurveTo(rw, hTop, rw - r, hTop);
+  outer.lineTo(-rw + r, hTop);
+  outer.quadraticCurveTo(-rw, hTop, -rw, hTop - r);
+  outer.lineTo(-rw, hBot + r);
+  outer.quadraticCurveTo(-rw, hBot, -rw + r, hBot);
 
+  // Generous hollow inner tunnel for the flat olive twill strap to glide through cleanly!
   const hole = new THREE.Path();
-  const hx = 0.16;
-  const hy = 0.82;
-  const hr = 0.06;
-  hole.moveTo(-hx + hr, -hy);
-  hole.lineTo(hx - hr, -hy);
-  hole.quadraticCurveTo(hx, -hy, hx, -hy + hr);
-  hole.lineTo(hx, hy - hr);
-  hole.quadraticCurveTo(hx, hy, hx - hr, hy);
-  hole.lineTo(-hx + hr, hy);
-  hole.quadraticCurveTo(-hx, hy, -hx, hy - hr);
-  hole.lineTo(-hx, -hy + hr);
-  hole.quadraticCurveTo(-hx, -hy, -hx + hr, -hy);
+  const hw = 0.87;
+  const tBot = 0.18;
+  const tTop = 0.74;
+  const hr = 0.07;
+  hole.moveTo(-hw + hr, tBot);
+  hole.lineTo(hw - hr, tBot);
+  hole.quadraticCurveTo(hw, tBot, hw, tBot + hr);
+  hole.lineTo(hw, tTop - hr);
+  hole.quadraticCurveTo(hw, tTop, hw - hr, tTop);
+  hole.lineTo(-hw + hr, tTop);
+  hole.quadraticCurveTo(-hw, tTop, -hw, tTop - hr);
+  hole.lineTo(-hw, tBot + hr);
+  hole.quadraticCurveTo(-hw, tBot, -hw + hr, tBot);
   outer.holes.push(hole);
 
   const geo = new THREE.ExtrudeGeometry(outer, {
-    depth: 0.44,
+    depth: 0.56,
     bevelEnabled: true,
-    bevelThickness: 0.14,
-    bevelSize: 0.035,
+    bevelThickness: 0.08,
+    bevelSize: 0.025,
     bevelSegments: 2,
-    curveSegments: 12,
+    curveSegments: 10,
   });
-  geo.rotateX(-Math.PI / 2);
-  geo.translate(0, 0.02, 0);
+  // ExtrudeGeometry extrudes along +Z from XY (shape.x -> X, shape.y -> Y, depth -> Z).
+  // Center extrusion around Z=0, then rotate +90deg around Y so:
+  //   depth (Z) -> +X (along strap), shape.x (X) -> -Z (across strap), shape.y (Y) -> +Y (outward height)!
+  geo.translate(0, 0, -0.28);
+  geo.rotateY(Math.PI / 2);
   geo.computeVertexNormals();
   return geo;
 }
@@ -2501,23 +2509,25 @@ export function updateTriGlideWebbingGeometry(
   const posArr = posAttr.array as Float32Array;
   const uvArr = uvAttr.array as Float32Array;
 
-  const ribbonHalfT = 0.00085; // crisp 1.7mm woven twill/webbing strap thickness
+  const ribbonHalfT = 0.00062; // crisp 1.24mm woven twill/webbing strap thickness
   const nStations = TRIGLIDE_WEBBING_SEGS + 1;
-  const sWrapSegs = 12; // stations 0..12 cover S-weave inside the brass frame [-halfLenM .. +halfLenM]
-  const sTailSegs = TRIGLIDE_WEBBING_SEGS - sWrapSegs; // stations 12..28 cover curved tail [0 .. tailLenM]
+  const sWrapSegs = 16; // stations 0..16 cover S-weave inside the brass frame [-1.1*halfLenM .. +1.1*halfLenM]
+  const sTailSegs = TRIGLIDE_WEBBING_SEGS - sWrapSegs; // stations 16..42 cover curved tail [0 .. tailLenM]
 
   const xs = new Float64Array(nStations);
   const ys = new Float64Array(nStations);
 
-  // 1. Analytic S-weave through Tri-Glide slots & OVER the center brass crossbar!
-  const yEntry = 0.0009;
-  const yCrown = frameThickM * 0.96; // arches cleanly OVER the center brass bar!
-  const yExit = frameThickM * 0.36; // exits neatly under the front brass bar!
+  // 1. Collision-free analytic S-weave: UNDER rear brass bar -> OVER center crossbar -> UNDER front brass bar!
+  //    (Brass frame sits in Y = [0.26, 0.78] * frameThickM = [1.14mm, 3.43mm])
+  const yEntry = 0.00045; // top = 1.07mm < 1.14mm (cleanly UNDER rear brass bar!)
+  const yCrown = frameThickM * 0.78 + ribbonHalfT + 0.00008; // bot = 3.51mm > 3.43mm (cleanly OVER center bar!)
+  const yExit = 0.00048; // top = 1.10mm < 1.14mm (cleanly UNDER front brass bar & into hollow keeper!)
   for (let i = 0; i <= sWrapSegs; i += 1) {
-    const u = i / sWrapSegs; // 0 -> -halfLenM, 0.5 -> center crossbar (x=0), 1 -> +halfLenM
-    const x = -halfLenM * 1.05 + u * (halfLenM * 2.15);
-    // Smooth raised bell over center crossbar (u = 0.5)
-    const arch = Math.pow(Math.sin(u * Math.PI), 1.45);
+    const u = i / sWrapSegs; // 0 -> -1.10*halfLenM, 0.5 -> center crossbar (x=0), 1 -> +1.10*halfLenM
+    const x = (-1.1 + 2.2 * u) * halfLenM;
+    // Flat under outer rear/front bars (u <= 0.18 or u >= 0.82), smooth broad arch over center crossbar!
+    const s = Math.max(0, Math.min(1, (u - 0.18) / 0.64));
+    const arch = s > 0 && s < 1 ? Math.pow(Math.sin(s * Math.PI), 0.58) : 0;
     const baseY = yEntry + (yExit - yEntry) * u;
     const y = baseY + (yCrown - baseY) * arch;
     xs[i] = x;
@@ -2609,6 +2619,56 @@ export function updateTriGlideWebbingGeometry(
 }
 
 /**
+ * Tests whether a 2D panel-local point `(xMm, yMm)` lies inside the masked crossed/tail zone
+ * of any currently engaged `tri_glide` closure (shared by both cloth triangle masking AND 3D stitch masking
+ * so zero orphaned hem stitches ever float in mid-air past a buckle!).
+ */
+function isPoint2DInMaskedTriGlideTail(
+  panelName: string,
+  xMm: number,
+  yMm: number,
+  activeTriGlides: BoundClosureVisual[],
+  liveStateByName?: Map<string, LiveClosureVisualState>,
+  marginBackMm = 1.5,
+): boolean {
+  for (const cl of activeTriGlides) {
+    if (cl.localXA === undefined || cl.localYA === undefined) continue;
+    const axisAng = cl.adjustAxisAngleRad ?? 0;
+    const ax = Math.cos(axisAng);
+    const ay = Math.sin(axisAng);
+    const tx = -ay;
+    const ty = ax;
+    const halfBand = Math.max(14, ((cl.widthM ?? cl.radiusM * 2) * 1000) * 0.72);
+    const activeOff = liveStateByName?.get(cl.name)?.activeOffsetMm ?? cl.activeOffsetMm ?? 0;
+
+    if (cl.panelA === panelName) {
+      const dx = xMm - cl.localXA;
+      const dy = yMm - cl.localYA;
+      const along = dx * ax + dy * ay;
+      const across = Math.abs(dx * tx + dy * ty);
+      if (along > activeOff - marginBackMm && across <= halfBand) {
+        return true;
+      }
+    }
+    if (
+      cl.panelA === cl.panelB &&
+      cl.panelB === panelName &&
+      cl.localXB !== undefined &&
+      cl.localYB !== undefined
+    ) {
+      const dxB = xMm - cl.localXB;
+      const dyB = yMm - cl.localYB;
+      const alongB = dxB * ax + dyB * ay;
+      const acrossB = Math.abs(dxB * tx + dyB * ty);
+      if (alongB > -Math.max(2.0, marginBackMm) && acrossB <= halfBand) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Builds a masked triangle index array for a cloth panel that cleanly hides excess crossed/tail
  * triangles past any currently engaged `tri_glide` buckle (replaced seamlessly by the analytic
  * S-threaded webbing + conserved-length tail + brass tip clamp!). Restores all triangles when open.
@@ -2636,39 +2696,14 @@ export function computeMaskedPanelIndicesForClosures(
     const v2 = src[i + 2];
     const cx = (coords[v0 * 2] + coords[v1 * 2] + coords[v2 * 2]) / 3;
     const cy = (coords[v0 * 2 + 1] + coords[v1 * 2 + 1] + coords[v2 * 2 + 1]) / 3;
-    let hidden = false;
-
-    for (const cl of activeTriGlides) {
-      if (cl.localXA === undefined || cl.localYA === undefined) continue;
-      const axisAng = cl.adjustAxisAngleRad ?? 0;
-      const ax = Math.cos(axisAng);
-      const ay = Math.sin(axisAng);
-      const tx = -ay;
-      const ty = ax;
-      const halfBand = Math.max(14, ((cl.widthM ?? cl.radiusM * 2) * 1000) * 0.72);
-      const activeOff = liveStateByName?.get(cl.name)?.activeOffsetMm ?? cl.activeOffsetMm ?? 0;
-
-      if (cl.panelA === pm.panelName) {
-        const dx = cx - cl.localXA;
-        const dy = cy - cl.localYA;
-        const along = dx * ax + dy * ay;
-        const across = Math.abs(dx * tx + dy * ty);
-        if (along > activeOff - 1.5 && across <= halfBand) {
-          hidden = true;
-          break;
-        }
-      }
-      if (cl.panelA === cl.panelB && cl.panelB === pm.panelName && cl.localXB !== undefined && cl.localYB !== undefined) {
-        const dxB = cx - cl.localXB;
-        const dyB = cy - cl.localYB;
-        const alongB = dxB * ax + dyB * ay;
-        const acrossB = Math.abs(dxB * tx + dyB * ty);
-        if (alongB > -2.0 && acrossB <= halfBand) {
-          hidden = true;
-          break;
-        }
-      }
-    }
+    const hidden = isPoint2DInMaskedTriGlideTail(
+      pm.panelName,
+      cx,
+      cy,
+      activeTriGlides,
+      liveStateByName,
+      1.5,
+    );
 
     if (hidden) {
       out[i] = v0;
@@ -2851,9 +2886,9 @@ export function updateClosureVisualMeshes(
       // - `partB`: matching slim cast-brass rectangular strap keeper loop hugging the tail
       // - `tipClampMesh`: sculpted antique-brass metal webbing tip clamp (金属包头/绳头) at exact tail end!
       const halfLenM = (spec.lengthM ?? 0.026) * 0.5;
-      const strapHalfWidM = (spec.widthM ?? r * 2) * 0.46;
-      const halfWidM = ((spec.widthM ?? r * 2) + 0.005) * 0.5;
-      const frameThickM = 0.0046;
+      const strapHalfWidM = (spec.widthM ?? r * 2) * 0.43;
+      const halfWidM = ((spec.widthM ?? r * 2) + 0.0065) * 0.5;
+      const frameThickM = 0.0044;
 
       // Orient main `日` brass frame on `panelA` (sets _xAxis, _zAxis, _q cleanly!)
       // For self-panel horizontal chest wraps (`panelA === panelB`), keep the strap travel direction
@@ -2906,18 +2941,24 @@ export function updateClosureVisualMeshes(
             strapHalfWidM,
             frameThickM,
             conservedTailM,
-            spec.panelA === spec.panelB ? 0.080 : 0.114,
+            spec.panelA === spec.panelB ? 0.056 : 0.084,
           );
           webbingMesh.position.copy(frameOrigin);
           webbingMesh.quaternion.copy(frameQuat);
           webbingMesh.scale.set(1, 1, 1);
 
-          // Position matching slim brass keeper loop neatly along the curved tail
-          const keeperLocal = new THREE.Vector3(tailMeta.keeperX, tailMeta.keeperY - 0.0006, 0).applyQuaternion(frameQuat);
+          // Position hollow-tunnel brass keeper loop dead-center around the curved tail (strap glides INSIDE!)
+          const keeperHeightM = 0.0038;
+          const kOff = keeperHeightM * 0.46;
+          const keeperLocal = new THREE.Vector3(
+            tailMeta.keeperX + Math.sin(tailMeta.keeperPitchRad) * kOff,
+            tailMeta.keeperY - Math.cos(tailMeta.keeperPitchRad) * kOff,
+            0,
+          ).applyQuaternion(frameQuat);
           partB.position.copy(frameOrigin).add(keeperLocal);
           const keeperPitchQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), tailMeta.keeperPitchRad);
           partB.quaternion.copy(frameQuat).multiply(keeperPitchQ);
-          partB.scale.set(halfLenM * 0.78, frameThickM * 0.88, halfWidM * 0.96);
+          partB.scale.set(halfLenM * 0.68, keeperHeightM, halfWidM * 0.96);
 
           // Mount sculpted antique-brass Metal Strap Tip Clamp (金属绳头/包头) flush onto exact end of tail!
           if (tipClampMesh) {
@@ -3108,17 +3149,56 @@ export function updateCraftInstancedMeshes(
   normalsByPanel: Map<string, Float32Array>,
   mannequinCenterZ: number | null,
   writeColors = false,
+  liveClosureStateByName?: Map<string, LiveClosureVisualState>,
 ): void {
   if (stitchInstMesh && craft.totalStitchInstances > 0) {
     let idx = 0;
     const _n0 = new THREE.Vector3();
     const _n1 = new THREE.Vector3();
+    const activeTriGlides = craft.closures.filter(
+      (c) =>
+        c.kind === 'tri_glide' &&
+        (liveClosureStateByName?.get(c.name)?.engaged ?? c.initiallyClosed),
+    );
+
+    const evalBound2D = (bp: BoundSurfacePoint, coords: number[] | Float32Array): [number, number] => [
+      bp.b0 * coords[bp.triV0 * 2] + bp.b1 * coords[bp.triV1 * 2] + bp.b2 * coords[bp.triV2 * 2],
+      bp.b0 * coords[bp.triV0 * 2 + 1] + bp.b1 * coords[bp.triV1 * 2 + 1] + bp.b2 * coords[bp.triV2 * 2 + 1],
+    ];
 
     for (let sIdx = 0; sIdx < craft.stitches.length; sIdx += 1) {
       const s = craft.stitches[sIdx];
       const pm = panelMeshesByName.get(s.panelName);
       const norms = normalsByPanel.get(s.panelName);
       if (!pm || !norms) continue;
+
+      // Mask out any hem/seam stitches located on the hidden cloth tail past an engaged `tri_glide`
+      // so zero orphaned dashed stitch loops ever float in mid-air around the buckle!
+      if (activeTriGlides.length > 0 && pm.panelCoordsMm.length > 0) {
+        const [sx2, sy2] = evalBound2D(s.start, pm.panelCoordsMm);
+        const [ex2, ey2] = evalBound2D(s.end, pm.panelCoordsMm);
+        if (
+          isPoint2DInMaskedTriGlideTail(s.panelName, sx2, sy2, activeTriGlides, liveClosureStateByName, 7.0) ||
+          isPoint2DInMaskedTriGlideTail(s.panelName, ex2, ey2, activeTriGlides, liveClosureStateByName, 7.0)
+        ) {
+          _mat.makeScale(0, 0, 0);
+          stitchInstMesh.setMatrixAt(idx, _mat);
+          if (writeColors) {
+            _color.setHex(s.colorHex);
+            stitchInstMesh.setColorAt(idx, _color);
+          }
+          idx += 1;
+          if (s.bothFaces) {
+            stitchInstMesh.setMatrixAt(idx, _mat);
+            if (writeColors) {
+              _color.setHex(s.colorHex);
+              stitchInstMesh.setColorAt(idx, _color);
+            }
+            idx += 1;
+          }
+          continue;
+        }
+      }
 
       evalBoundPoint(s.start, pm.positions, norms, _p0, _n0);
       evalBoundPoint(s.end, pm.positions, norms, _p1, _n1);

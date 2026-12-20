@@ -1624,15 +1624,17 @@ export function Viewport3D({
         zipperSliderMeshRef.current = zipperSliderInst;
       }
 
+      const initLiveStateMap = new Map(
+        (physicsSnapshot?.closureStates ?? []).map((s) => [s.name, s]),
+      );
+
       // Layer 4b: First-class paired closures (`turn_lock`, `tuck_lock`, `magnetic_snap`,
-      //           `button`, and live-adjustable `tack_button` with multi-slot keyhole buttonholes)!
+      //           `button`, `tack_button`, and stepless `tri_glide` sliders)!
       if (craft.closures.length > 0) {
         const engagedMap = new Map<string, boolean>(
           (physicsSnapshot?.closureStates ?? []).map((s) => [s.name, s.engaged]),
         );
-        const liveStateMap = new Map(
-          (physicsSnapshot?.closureStates ?? []).map((s) => [s.name, s]),
-        );
+        const liveStateMap = initLiveStateMap;
         for (const cl of craft.closures) {
           const hitGeo = new THREE.BoxGeometry(1, 1, 1);
           const hitMat = new THREE.MeshBasicMaterial({
@@ -1843,6 +1845,7 @@ export function Viewport3D({
         baseNormalsByPanel,
         manCenterZ,
         true,
+        initLiveStateMap,
       );
       updateDRingAndZipperMeshes(
         craft,
@@ -2039,6 +2042,9 @@ export function Viewport3D({
         mannequin && mannequin.species !== 'canine'
           ? (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5
           : null;
+      const liveStateMap = new Map(
+        (physicsSnapshot?.closureStates ?? []).map((s) => [s.name, s]),
+      );
       updateCraftInstancedMeshes(
         craft,
         stitchMeshRef.current,
@@ -2050,6 +2056,7 @@ export function Viewport3D({
         baseNormalsByPanel,
         manCenterZ,
         false,
+        liveStateMap,
       );
       updateDRingAndZipperMeshes(
         craft,
@@ -2074,9 +2081,6 @@ export function Viewport3D({
       if (closureMeshListRef.current.length > 0) {
         const engagedMap = new Map<string, boolean>(
           (physicsSnapshot?.closureStates ?? []).map((s) => [s.name, s.engaged]),
-        );
-        const liveStateMap = new Map(
-          (physicsSnapshot?.closureStates ?? []).map((s) => [s.name, s]),
         );
         updateClosureVisualMeshes(
           closureMeshListRef.current,
@@ -2335,6 +2339,17 @@ export function Viewport3D({
       } else {
         mat.emissive.setHex(0x000000);
         mat.emissiveIntensity = 0;
+      }
+    }
+    // Keep analytic `tri_glide` strap webbing shading 100% matched with its parent panel's selection/hover state!
+    for (const entry of closureMeshListRef.current) {
+      if (!entry.webbingMesh) continue;
+      const srcMesh = panelObjectMapRef.current.get(entry.spec.panelA);
+      const srcMat = srcMesh?.material as THREE.MeshStandardMaterial | undefined;
+      const webMat = entry.webbingMesh.material as THREE.MeshStandardMaterial | undefined;
+      if (srcMat?.emissive && webMat?.emissive) {
+        webMat.emissive.copy(srcMat.emissive);
+        webMat.emissiveIntensity = srcMat.emissiveIntensity;
       }
     }
   }, [hoveredSurface, hoveredPanel, selectedPanel, displayMode, panelMeshes]);
@@ -2841,6 +2856,9 @@ export function Viewport3D({
                   color: 'var(--text)',
                   boxShadow: '0 8px 20px rgba(0,0,0,0.45)',
                   whiteSpace: 'nowrap',
+                  maxWidth: 'calc(100% - 16px)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
                   display: 'flex',
                   alignItems: 'center',
                   gap: 8,
@@ -2896,8 +2914,9 @@ export function Viewport3D({
                   borderRadius: 10,
                   padding: '8px 12px',
                   boxShadow: '0 12px 30px rgba(0,0,0,0.58)',
-                  minWidth: 320,
-                  maxWidth: 'min(480px, calc(100% - 24px))',
+                  width: 'min(430px, calc(100% - 16px))',
+                  minWidth: 0,
+                  boxSizing: 'border-box',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 7,
@@ -2908,19 +2927,20 @@ export function Viewport3D({
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    gap: 10,
+                    flexWrap: 'wrap',
+                    gap: '6px 10px',
                     fontSize: 12,
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <strong style={{ color: 'var(--accent)' }}>{label}</strong>
-                    <span style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--muted)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '3px 8px', minWidth: 0 }}>
+                    <strong style={{ color: 'var(--accent)', whiteSpace: 'nowrap' }}>{label}</strong>
+                    <span style={{ fontFamily: 'var(--mono)', fontSize: 11, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
                       {effLen !== undefined ? `${effLen.toFixed(0)}mm` : `${curOff >= 0 ? '+' : ''}${curOff.toFixed(1)}mm`}
                       {tailLen !== undefined ? ` · Tail ${tailLen.toFixed(0)}mm` : ''}
                       {live && engaged ? ` · ${live.tensionN.toFixed(1)}N` : ''}
                     </span>
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                     {onToggleClosureEngaged && (
                       <button
                         type="button"
@@ -2943,7 +2963,7 @@ export function Viewport3D({
                 </div>
 
                 {range > 1e-3 && onAdjustClosure && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                     <div className="segmented-control" style={{ flexShrink: 0 }}>
                       {[
                         { label: 'Tight', off: -halfRange },
@@ -2961,7 +2981,7 @@ export function Viewport3D({
                         </button>
                       ))}
                     </div>
-                    <div className="control-stack" style={{ flex: 1, minWidth: 0 }}>
+                    <div className="control-stack" style={{ flex: '1 1 110px', minWidth: 96 }}>
                       <input
                         type="range"
                         aria-label={`${label} working length`}
