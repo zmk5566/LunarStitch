@@ -416,8 +416,8 @@ export function exportLayeredSvg(
           },
         );
         // Sewn fabric belt-keeper loop bar-tacks (Part B) along the tail-receive side of panel B
-        const keeperOff = -44;
-        const kHalfL = 6.0;
+        const keeperOff = -29;
+        const kHalfL = 5.5;
         const kHalfW = halfW * 0.96;
         hardwareElements.push(
           {

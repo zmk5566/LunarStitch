@@ -359,6 +359,8 @@ interface RoutedStrapRuntime {
   /** Triangle range [triStart, triEnd) in `this.triV0/V1/V2` belonging to host `panelB`. */
   hostTriStart: number;
   hostTriEnd: number;
+  /** Optional masked excess tip of `panelB` past the buckle pad (`alongB > 12mm`) excluded from host routing. */
+  ignoredHostTriMask?: Uint8Array;
   /** Initial 3D rest chord distance (m) between root seam and buckle entry on `panelB`. */
   initChordM: number;
   /** Nominal Stage-A rest arc length (m) along Zone 1 so `activeOffsetMm = 0` starts with natural snug tension. */
@@ -5596,7 +5598,35 @@ export class UnifiedAvbdThinShellSolver {
         const a3 = s * 3, b3 = (s + 1) * 3;
         initArcM += Math.hypot(rPos[b3] - rPos[a3], rPos[b3 + 1] - rPos[a3 + 1], rPos[b3 + 2] - rPos[a3 + 2]);
       }
-      const initRestArcM = Math.max(baseWorkingMm * 0.001 - halfBuckleLenM, initArcM - 0.012, initChordM * 1.12);
+      const initRestArcM = Math.max(baseWorkingMm * 0.001 - halfBuckleLenM, initArcM - 0.014, initChordM * 1.02);
+
+      // For same-panel integral lobes (`panelA === panelB`), exclude `panelB`'s visually masked excess tip
+      // (`alongB > 12mm` past the buckle's Box-X pad) from Over-Layer Host Routing so the incoming strap
+      // hugs the real mannequin chest snugly instead of riding over an invisible phantom flap!
+      let ignoredHostTriMask: Uint8Array | undefined;
+      if (isIntegralLobe && hostTriEnd > hostTriStart) {
+        const halfBandMm = Math.max(14, (cl.barWidthMm ?? 46) * 0.72);
+        const mask = new Uint8Array(hostTriEnd - hostTriStart);
+        let anyMasked = false;
+        for (let t = hostTriStart; t < hostTriEnd; t += 1) {
+          const tBase = t * 3;
+          const ov0 = ir.triangles[tBase];
+          const ov1 = ir.triangles[tBase + 1];
+          const ov2 = ir.triangles[tBase + 2];
+          const cxMm = (ir.restCoordsMm[ov0 * 2] + ir.restCoordsMm[ov1 * 2] + ir.restCoordsMm[ov2 * 2]) / 3;
+          const cyMm =
+            (ir.restCoordsMm[ov0 * 2 + 1] + ir.restCoordsMm[ov1 * 2 + 1] + ir.restCoordsMm[ov2 * 2 + 1]) / 3;
+          const dxB = cxMm - cl.baseLocalXB;
+          const dyB = cyMm - cl.baseLocalYB;
+          const alongB = dxB * ax + dyB * ay;
+          const acrossB = Math.abs(dxB * tx + dyB * ty);
+          if (alongB > 12.0 && acrossB <= halfBandMm) {
+            mask[t - hostTriStart] = 1;
+            anyMasked = true;
+          }
+        }
+        if (anyMasked) ignoredHostTriMask = mask;
+      }
 
       this.routedStraps.push({
         closureName: cl.name,
@@ -5627,6 +5657,7 @@ export class UnifiedAvbdThinShellSolver {
         latSign,
         hostTriStart,
         hostTriEnd,
+        ...(ignoredHostTriMask ? { ignoredHostTriMask } : {}),
         initChordM,
         initRestArcM,
         smoothTensionN: 0,
@@ -6018,6 +6049,9 @@ export class UnifiedAvbdThinShellSolver {
             let pushNx = tmpN[0], pushNy = tmpN[1], pushNz = tmpN[2];
 
             for (let t = rs.hostTriStart; t < rs.hostTriEnd; t += 1) {
+              if (rs.ignoredHostTriMask && rs.ignoredHostTriMask[t - rs.hostTriStart] === 1) {
+                continue;
+              }
               const tv0 = this.triV0[t];
               const tv1 = this.triV1[t];
               const tv2 = this.triV2[t];
@@ -6103,15 +6137,33 @@ export class UnifiedAvbdThinShellSolver {
         Math.max(0.76, Math.min(1.15, (rs.baseWorkingLengthM + cl.activeOffsetMm * 0.001) / Math.max(0.05, rs.baseWorkingLengthM)));
       const chordExcess = Math.max(0, chordDist - targetChordM);
       if (engaged && chordExcess > 1e-4) {
-        const kCinch = 120; // N/m conservative unilateral cinch across belly
+        const kCinch = 120; // N/m conservative unilateral cinch across torso/brisket
         const pullF = Math.min(6.0, kCinch * chordExcess);
         const ux = cdx / chordDist, uy = cdy / chordDist, uz = cdz / chordDist;
-        rs.rootForce[0] += (ux * pullF - rs.rootForce[0]) * forceAlpha;
-        rs.rootForce[1] += (uy * pullF - rs.rootForce[1]) * forceAlpha;
-        rs.rootForce[2] += (uz * pullF - rs.rootForce[2]) * forceAlpha;
-        rs.buckleForce[0] += (-ux * pullF - rs.buckleForce[0]) * forceAlpha;
-        rs.buckleForce[1] += (-uy * pullF - rs.buckleForce[1]) * forceAlpha;
-        rs.buckleForce[2] += (-uz * pullF - rs.buckleForce[2]) * forceAlpha;
+        // Strip inward radial component at both ends so cinching glides smoothly around curved
+        // brisket/ribcage without driving host cloth into the solid mannequin collider!
+        let rfx = ux, rfy = uy, rfz = uz;
+        this.evalOutwardRadial(rootX, rootY, rootZ, tmpN);
+        const rIn = rfx * tmpN[0] + rfy * tmpN[1] + rfz * tmpN[2];
+        if (rIn < 0) {
+          rfx -= rIn * tmpN[0];
+          rfy -= rIn * tmpN[1];
+          rfz -= rIn * tmpN[2];
+        }
+        let bfx = -ux, bfy = -uy, bfz = -uz;
+        this.evalOutwardRadial(targetEX, targetEY, targetEZ, tmpN);
+        const bIn = bfx * tmpN[0] + bfy * tmpN[1] + bfz * tmpN[2];
+        if (bIn < 0) {
+          bfx -= bIn * tmpN[0];
+          bfy -= bIn * tmpN[1];
+          bfz -= bIn * tmpN[2];
+        }
+        rs.rootForce[0] += (rfx * pullF - rs.rootForce[0]) * forceAlpha;
+        rs.rootForce[1] += (rfy * pullF - rs.rootForce[1]) * forceAlpha;
+        rs.rootForce[2] += (rfz * pullF - rs.rootForce[2]) * forceAlpha;
+        rs.buckleForce[0] += (bfx * pullF - rs.buckleForce[0]) * forceAlpha;
+        rs.buckleForce[1] += (bfy * pullF - rs.buckleForce[1]) * forceAlpha;
+        rs.buckleForce[2] += (bfz * pullF - rs.buckleForce[2]) * forceAlpha;
       } else {
         rs.rootForce[0] *= 1 - forceAlpha;
         rs.rootForce[1] *= 1 - forceAlpha;
@@ -6181,11 +6233,34 @@ export class UnifiedAvbdThinShellSolver {
    */
   private syncRoutedStrapPanelVertices(): void {
     const clothPos = this.pos;
+    const tmpR0: [number, number, number] = [0, 0, 0];
+    const tmpR1: [number, number, number] = [0, 0, 0];
     for (const rs of this.routedStraps) {
       const N = rs.stationCount;
       const rPos = rs.pos;
       const rNorm = rs.normals;
       const lenM = Math.max(1e-4, rs.curWorkingLengthM);
+
+      // Compute exact live 3D root seam axis across `rootAnchorsB` so Station-0 seam vertices align flush (0.0mm gap!)
+      let hasRootAxis = false;
+      let rax = 0, ray = 0, raz = 1;
+      let rootSpanM = 0.034;
+      if (rs.replacesPanelA && rs.rootAnchorsB.length >= 2) {
+        this.evalBaryPos(rs.rootAnchorsB[0], tmpR0);
+        this.evalBaryPos(rs.rootAnchorsB[rs.rootAnchorsB.length - 1], tmpR1);
+        const dx = tmpR1[0] - tmpR0[0];
+        const dy = tmpR1[1] - tmpR0[1];
+        const dz = tmpR1[2] - tmpR0[2];
+        const dl = Math.hypot(dx, dy, dz);
+        if (dl > 1e-4) {
+          rax = dx / dl;
+          ray = dy / dl;
+          raz = dz / dl;
+          rootSpanM = dl;
+          hasRootAxis = true;
+        }
+      }
+
       for (const m of rs.panelAVertMapping) {
         const u = Math.max(0, Math.min(1, m.sM / lenM));
         const fIdx = u * (N - 1);
@@ -6212,7 +6287,7 @@ export class UnifiedAvbdThinShellSolver {
         ty /= tl;
         tz /= tl;
 
-        // Lateral axis zDir = tan x norm
+        // Lateral axis zDir = tan x norm (blending smoothly to exact root seam axis at s = 0!)
         let zx = ty * nz - tz * ny;
         let zy = tz * nx - tx * nz;
         let zz = tx * ny - ty * nx;
@@ -6221,11 +6296,36 @@ export class UnifiedAvbdThinShellSolver {
         zy /= zl;
         zz /= zl;
 
+        if (hasRootAxis && m.sM < 0.015) {
+          const blend = 1 - m.sM / 0.015;
+          const alignSign = zx * rax + zy * ray + zz * raz < 0 ? -1 : 1;
+          zx = zx * (1 - blend) + rax * alignSign * blend;
+          zy = zy * (1 - blend) + ray * alignSign * blend;
+          zz = zz * (1 - blend) + raz * alignSign * blend;
+          const bl = Math.hypot(zx, zy, zz) || 1;
+          zx /= bl;
+          zy /= bl;
+          zz /= bl;
+        }
+
         const d3 = m.dof * 3;
         const latSigned = m.latM * rs.latSign;
-        clothPos[d3] = cx + zx * latSigned;
-        clothPos[d3 + 1] = cy + zy * latSigned;
-        clothPos[d3 + 2] = cz + zz * latSigned;
+        if (hasRootAxis && m.sM < 0.001) {
+          const alignSign = zx * rax + zy * ray + zz * raz < 0 ? -1 : 1;
+          const tRoot = Math.max(0, Math.min(1, 0.5 + (latSigned * alignSign) / Math.max(1e-4, rootSpanM)));
+          const rIdxF = tRoot * (rs.rootAnchorsB.length - 1);
+          const ri0 = Math.min(rs.rootAnchorsB.length - 2, Math.floor(rIdxF));
+          const rFrac = rIdxF - ri0;
+          this.evalBaryPos(rs.rootAnchorsB[ri0], tmpR0);
+          this.evalBaryPos(rs.rootAnchorsB[ri0 + 1], tmpR1);
+          clothPos[d3] = tmpR0[0] + (tmpR1[0] - tmpR0[0]) * rFrac;
+          clothPos[d3 + 1] = tmpR0[1] + (tmpR1[1] - tmpR0[1]) * rFrac;
+          clothPos[d3 + 2] = tmpR0[2] + (tmpR1[2] - tmpR0[2]) * rFrac;
+        } else {
+          clothPos[d3] = cx + zx * latSigned;
+          clothPos[d3 + 1] = cy + zy * latSigned;
+          clothPos[d3 + 2] = cz + zz * latSigned;
+        }
       }
     }
   }

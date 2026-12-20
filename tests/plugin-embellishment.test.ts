@@ -340,13 +340,13 @@ test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu for
   // Verify stepless cast-brass tri_glide strap sliders & 2D cut/tail-allowance exports
   const ir = compiled.ir!;
   assert.equal(ir.closures.chest_clasp?.kind, 'tri_glide');
-  assert.equal(ir.closures.chest_clasp?.hardwareWidthMm, 46);
-  assert.equal(ir.closures.chest_clasp?.adjustRangeMm, 64);
-  assert.equal(ir.closures.chest_clasp?.tailAllowanceMm, 20);
+  assert.equal(ir.closures.chest_clasp?.hardwareWidthMm, 40);
+  assert.equal(ir.closures.chest_clasp?.adjustRangeMm, 28);
+  assert.equal(ir.closures.chest_clasp?.tailAllowanceMm, 14);
   assert.equal(ir.closures.belly_clasp?.kind, 'tri_glide');
-  assert.equal(ir.closures.belly_clasp?.hardwareWidthMm, 46);
-  assert.equal(ir.closures.belly_clasp?.adjustRangeMm, 60);
-  assert.equal(ir.closures.belly_clasp?.tailAllowanceMm, 20);
+  assert.equal(ir.closures.belly_clasp?.hardwareWidthMm, 40);
+  assert.equal(ir.closures.belly_clasp?.adjustRangeMm, 36);
+  assert.equal(ir.closures.belly_clasp?.tailAllowanceMm, 14);
 
   const svgText = await rt.vfs.readText('/out/project.svg');
   assert.ok(svgText.includes('data-closure-kind="tri_glide"'), '2D SVG should emit tri_glide closure marks');
@@ -435,31 +435,31 @@ test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu for
   rt.physics!.setMode('interactive');
   rt.physics!.initializeFromScene({ mode: 'interactive' });
   rt.physics!.stepMany(55);
-  const tightSnap = rt.physics!.setClosureAdjustment('belly_clasp', -30)!;
+  const tightSnap = rt.physics!.setClosureAdjustment('belly_clasp', -18)!;
   const tightBelly = tightSnap.closureStates?.find((c) => c.name === 'belly_clasp');
-  assert.equal(tightBelly?.activeOffsetMm, -30);
-  assert.equal(tightBelly?.effectiveLengthMm, 205);
-  assert.equal(tightBelly?.cutLengthMm, 285);
-  assert.equal(tightBelly?.tailLengthMm, 80);
+  assert.equal(tightBelly?.activeOffsetMm, -18);
+  assert.equal(tightBelly?.effectiveLengthMm, 192);
+  assert.equal(tightBelly?.cutLengthMm, 242);
+  assert.equal(tightBelly?.tailLengthMm, 50);
   assert.equal((tightBelly?.effectiveLengthMm ?? 0) + (tightBelly?.tailLengthMm ?? 0), tightBelly?.cutLengthMm);
   const afterTight = rt.physics!.stepMany(70)!;
   const tightTension = afterTight.closureStates?.find((c) => c.name === 'belly_clasp')?.tensionN ?? 0;
   const tightOverClearMm = measureMinHostClearanceMm(afterTight);
   assert.ok(
     tightOverClearMm >= 2.2,
-    `expected Tight (205mm) Belly Strap strictly OUTSIDE coat_body hem (>=2.2mm), got ${tightOverClearMm.toFixed(2)}mm`,
+    `expected Tight (192mm) Belly Strap strictly OUTSIDE coat_body hem (>=2.2mm), got ${tightOverClearMm.toFixed(2)}mm`,
   );
   assert.equal(afterTight.collisionAudit?.totalPenetratingVertices, 0);
 
-  const looseSnap = rt.physics!.setClosureAdjustment('belly_clasp', +30)!;
+  const looseSnap = rt.physics!.setClosureAdjustment('belly_clasp', +18)!;
   const looseBelly = looseSnap.closureStates?.find((c) => c.name === 'belly_clasp');
-  assert.equal(looseBelly?.effectiveLengthMm, 265);
-  assert.equal(looseBelly?.tailLengthMm, 20);
+  assert.equal(looseBelly?.effectiveLengthMm, 228);
+  assert.equal(looseBelly?.tailLengthMm, 14);
   const afterLoose = rt.physics!.stepMany(70)!;
   const looseTension = afterLoose.closureStates?.find((c) => c.name === 'belly_clasp')?.tensionN ?? 0;
   assert.ok(
     tightTension > looseTension,
-    `Tight (-30mm, 205mm) belt tension (${tightTension.toFixed(2)}N) should exceed Loose (+30mm, 265mm) (${looseTension.toFixed(2)}N)`,
+    `Tight (-18mm, 192mm) belt tension (${tightTension.toFixed(2)}N) should exceed Loose (+18mm, 228mm) (${looseTension.toFixed(2)}N)`,
   );
 
   // Verify Release unbuckles the full cut-length EOL ribbon cleanly above the floor with zero collisions
@@ -468,8 +468,8 @@ test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu for
   const relStrap = afterRelease.routedStraps?.find((r) => r.closureName === 'belly_clasp');
   assert.equal(relStrap?.engaged, false);
   assert.ok(
-    Math.abs((relStrap?.workingLengthM ?? 0) * 1000 - 285) <= 2.0,
-    `expected released ribbon to unfold full 285mm cut length, got ${((relStrap?.workingLengthM ?? 0) * 1000).toFixed(1)}mm`,
+    Math.abs((relStrap?.workingLengthM ?? 0) * 1000 - 242) <= 2.0,
+    `expected released ribbon to unfold full 242mm cut length, got ${((relStrap?.workingLengthM ?? 0) * 1000).toFixed(1)}mm`,
   );
   const relTipY = relStrap!.centerPositions[(relStrap!.stationCount - 1) * 3 + 1];
   assert.ok(relTipY >= 0, `expected released strap tip above floor (y>=0), got ${(relTipY * 1000).toFixed(1)}mm`);

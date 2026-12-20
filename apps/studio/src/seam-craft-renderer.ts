@@ -1358,8 +1358,8 @@ export function compileCraftVisuals(
           tailSpineB = spine;
         }
 
-        // Bind Part-B sewn fabric belt-keeper loop frame at s = +44mm along `panelB`'s exterior!
-        const keeperDistMm = 44;
+        // Bind Part-B sewn fabric belt-keeper loop frame at s = +29mm along `panelB`'s exterior!
+        const keeperDistMm = 29;
         const kx = cl.localXB + bx * keeperDistMm;
         const ky = cl.localYB + by * keeperDistMm;
         const kPt = bindPoint2DToMesh(pmB, kx, ky);
@@ -3370,8 +3370,8 @@ function updateUnifiedRoutedStrapAndBinding(
       const sDistM = f * effTailM;
       const sMm = startSMm + sDistM * 1000;
       sampleTriGlideSpineB(spineB, sMm, positionsB, normsB, signB, surfP, surfN);
-      // Smoothly taper any local buckle sagitta lift back to exact 2.05mm before the Belt-Keeper Loop (+44mm)
-      const liftDecay = Math.max(0, 1 - sDistM / 0.026);
+      // Smoothly taper any local buckle sagitta lift back to exact 2.05mm before the Belt-Keeper Loop (+29mm)
+      const liftDecay = Math.max(0, 1 - sDistM / 0.020);
       const hoverM = baseTailHoverM + sagLiftM * liftDecay * 0.85;
       const conformalPt = surfP.clone().addScaledVector(surfN, hoverM);
       if (k <= 4) {
@@ -4366,7 +4366,7 @@ export function updateClosureVisualMeshes(
           _slotNorm,
           _slotTan,
           0.00012,
-          0.013, // crisp 13mm woven fabric belt-keeper band width
+          0.011, // crisp 11mm woven fabric belt-keeper band width
           0.0046, // inner tunnel ceiling at 3.31mm clearing the 2.65mm strap top!
           0,
           halfWidM * 0.92,

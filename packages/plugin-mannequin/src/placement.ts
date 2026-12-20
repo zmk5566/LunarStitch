@@ -688,20 +688,20 @@ export function buildScenePanelMeshes(
           const rx = Math.max(0.044, Math.abs(base[0]));
           const yBase = base[1];
           const z0 = base[2];
-          // Match the Shiba's front sternum curve cleanly while staying outside the neck-chest throat crease
-          const yNorm = Math.max(0, Math.min(1, (yBase - (withersYRef - 0.13)) / 0.09));
-          const zFrontPeak = zBrisketApex + coatOffM + 0.010 - yNorm * 0.005;
-          const rz = Math.max(0.048, zFrontPeak - z0);
+          // Match the Shiba's real throat-to-brisket slope snugly (242mm lower brisket -> 229mm throat hollow)
+          const yNorm = Math.max(0, Math.min(1, (yBase - (withersYRef - 0.13)) / 0.08));
+          const zFrontPeak = zBrisketApex + coatOffM - 0.004 - yNorm * 0.014;
+          const rz = Math.max(0.032, zFrontPeak - z0);
           const fwdM = (pyCoatMm - coatShoulderYAbs) * 0.001;
           const res = marchFrontWrapEllipse(dir, rx, z0, rz, fwdM);
-          // Smoothly lift left front chest lobe (+4.5mm) outside right lobe at center-front overlap!
+          // Smoothly lift left front chest lobe (+3.5mm) outside right lobe at center-front overlap!
           const overlapT = Math.max(0, Math.min(1, (res.angle - Math.PI * 0.25) / (Math.PI * 0.25)));
-          const layerLift = dir > 0 ? overlapT * 0.0045 : 0;
+          const layerLift = dir > 0 ? overlapT * 0.0035 : 0;
           const nxOut = dir * Math.cos(res.angle);
           const nzOut = Math.sin(res.angle);
           const nLen = Math.hypot(nxOut, nzOut) || 1;
-          // Keep front chest wrap sitting proudly across the mid/upper sternum (never drooping under brisket)
-          const chestDropY = -0.008 * Math.sin(Math.min(res.angle, Math.PI * 0.5));
+          // Seat front chest strap squarely across the upper white brisket (never floating up in front of the neck!)
+          const chestDropY = -0.014 * Math.sin(Math.min(res.angle, Math.PI * 0.5));
           return [
             res.x + (nxOut / nLen) * layerLift,
             yBase + chestDropY,
