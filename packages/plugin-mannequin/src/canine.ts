@@ -517,29 +517,30 @@ export function generateParametricCanineMannequin(options: {
   const s = backLen / 0.41; // normalized breed scale factor (1.0 for Shiba M)
 
   // 2a. Compact, alert, muscular Shiba neck column (authentic Shiba Inu proportion!)
+  // Visual radii stay strictly inside the neck collider capsule so garments NEVER clip the wooden neck.
   const neckRadiusBase = Math.max(0.038, neckCirc / (2 * Math.PI));
   const neckStart: Point3D = {
     x: 0,
-    y: withersH - chestAxes.ry * 0.44,
+    y: withersH - chestAxes.ry * 0.56,
     z: zWithers - 0.018 * s,
   };
   const neckEnd: Point3D = {
     x: 0,
-    y: withersH + 0.066 * s,
-    z: zWithers + 0.046 * s,
+    y: withersH + 0.048 * s,
+    z: zWithers + 0.036 * s,
   };
   const neckSamples = [];
   for (let i = 0; i <= 12; i += 1) {
     const t = i / 12;
-    const taper = 1.08 - 0.16 * t + 0.03 * Math.sin(t * Math.PI);
+    const taper = 0.92 - 0.14 * t + 0.02 * Math.sin(t * Math.PI);
     neckSamples.push({
       center: {
         x: 0,
         y: neckStart.y + (neckEnd.y - neckStart.y) * t,
         z: neckStart.z + (neckEnd.z - neckStart.z) * t,
       },
-      rx: neckRadiusBase * taper * 0.96,
-      ry: neckRadiusBase * taper * 1.04,
+      rx: neckRadiusBase * taper * 0.94,
+      ry: neckRadiusBase * taper * 0.96,
       upHint: { x: 0, y: 1, z: 0 },
     });
   }
@@ -549,17 +550,17 @@ export function generateParametricCanineMannequin(options: {
   //     tapered snout, and iconic upright triangular Shiba ears!
   const headCenter: Point3D = {
     x: 0,
-    y: neckEnd.y + 0.016 * s,
-    z: neckEnd.z + 0.022 * s,
+    y: neckEnd.y + 0.014 * s,
+    z: neckEnd.z + 0.02 * s,
   };
   // Smooth neck-to-occiput wooden transition ball
   wood.addSphere(
     0,
-    neckEnd.y - 0.004 * s,
+    neckEnd.y - 0.002 * s,
     neckEnd.z + 0.002 * s,
-    neckRadiusBase * 0.96,
-    neckRadiusBase * 0.92,
-    neckRadiusBase * 0.98,
+    neckRadiusBase * 0.86,
+    neckRadiusBase * 0.84,
+    neckRadiusBase * 0.88,
     12,
     18,
   );
@@ -708,38 +709,38 @@ export function generateParametricCanineMannequin(options: {
   // 2d. Four Sculpted Atelier Wooden Legs + Rounded Paws touching `y = 0` + Sculpted Wood Ball Joints
   const neckColStart: Point3D = {
     x: 0,
-    y: neckStart.y + (neckEnd.y - neckStart.y) * 0.22,
-    z: neckStart.z + (neckEnd.z - neckStart.z) * 0.22,
+    y: neckStart.y + (neckEnd.y - neckStart.y) * 0.24,
+    z: neckStart.z + (neckEnd.z - neckStart.z) * 0.24,
   };
   const legCapsules: MannequinArmCollider[] = [
-    // Neck column collider capsule starting cleanly where the wooden neck emerges from the withers
-    // (avoiding a rear hemisphere bulge protruding behind the withers under the collar seam!)
+    // Neck column collider capsule strictly enclosing visual neck wood (+4mm safety margin)
+    // while starting cleanly where the neck emerges from the withers (no rear bulge under collar seam!)
     {
       side: 'left',
       start: neckColStart,
       end: neckEnd,
-      startRadius: neckRadiusBase * 0.95,
-      endRadius: neckRadiusBase * 0.82,
+      startRadius: neckRadiusBase * 0.92,
+      endRadius: neckRadiusBase * 0.80,
     },
   ];
 
   const frontLegZ = zChest + 0.032 * s;
   const frontLegX = chestAxes.rx * 0.56;
-  const frontTopY = withersH - chestAxes.ry * 1.32;
+  const frontTopY = withersH - chestAxes.ry * 1.34;
   const hindLegZ = zRump - 0.015 * s;
-  const hindLegX = rumpAxes.rx * 0.62;
-  const hindTopY = withersH - rumpAxes.ry * 1.25;
+  const hindLegX = rumpAxes.rx * 0.60;
+  const hindTopY = withersH - rumpAxes.ry * 1.28;
 
   for (const side of [-1, 1] as const) {
     const sideLabel: 'left' | 'right' = side > 0 ? 'left' : 'right';
-    // Front leg (straight, poised Shiba stance)
-    const fTop: Point3D = { x: side * frontLegX, y: frontTopY + 0.032 * s, z: frontLegZ };
+    // Front leg (straight, poised Shiba stance — strictly enclosed by leg capsule)
+    const fTop: Point3D = { x: side * frontLegX, y: frontTopY + 0.016 * s, z: frontLegZ };
     const fMid: Point3D = { x: side * frontLegX * 0.96, y: frontTopY * 0.52, z: frontLegZ + 0.004 * s };
     const fBot: Point3D = { x: side * frontLegX * 0.94, y: 0.016 * s, z: frontLegZ + 0.012 * s };
     wood.addTube(
       [
-        { center: fTop, rx: 0.026 * s, ry: 0.03 * s, upHint: { x: 0, y: 0, z: 1 } },
-        { center: fMid, rx: 0.018 * s, ry: 0.02 * s, upHint: { x: 0, y: 0, z: 1 } },
+        { center: fTop, rx: 0.022 * s, ry: 0.024 * s, upHint: { x: 0, y: 0, z: 1 } },
+        { center: fMid, rx: 0.017 * s, ry: 0.019 * s, upHint: { x: 0, y: 0, z: 1 } },
         { center: fBot, rx: 0.014 * s, ry: 0.015 * s, upHint: { x: 0, y: 0, z: 1 } },
       ],
       16,
@@ -749,26 +750,26 @@ export function generateParametricCanineMannequin(options: {
     // Cute rounded Shiba paw sitting flush at y = 0
     wood.addSphere(fBot.x, 0.014 * s, fBot.z + 0.011 * s, 0.017 * s, 0.014 * s, 0.024 * s, 10, 14);
     // Smooth Kay Bojesen-style sculpted wooden shoulder ball joint meeting the linen torso
-    wood.addSphere(fTop.x, frontTopY + 0.004 * s, fTop.z, 0.025 * s, 0.026 * s, 0.029 * s, 10, 16);
+    wood.addSphere(fTop.x, frontTopY + 0.006 * s, fTop.z, 0.022 * s, 0.023 * s, 0.025 * s, 10, 16);
 
     legCapsules.push({
       side: sideLabel,
-      start: { x: fTop.x, y: frontTopY, z: fTop.z },
+      start: { x: fTop.x, y: frontTopY + 0.014 * s, z: fTop.z },
       end: fBot,
-      startRadius: 0.025 * s,
-      endRadius: 0.015 * s,
+      startRadius: 0.026 * s,
+      endRadius: 0.016 * s,
     });
 
     // Hind leg (authentic slight Shiba thigh -> hock -> vertical metatarsus stance)
-    const hTop: Point3D = { x: side * hindLegX, y: hindTopY + 0.036 * s, z: hindLegZ };
-    const hKnee: Point3D = { x: side * hindLegX * 0.98, y: hindTopY * 0.62, z: hindLegZ - 0.024 * s };
-    const hHock: Point3D = { x: side * hindLegX * 0.96, y: hindTopY * 0.32, z: hindLegZ - 0.032 * s };
+    const hTop: Point3D = { x: side * hindLegX, y: hindTopY + 0.02 * s, z: hindLegZ };
+    const hKnee: Point3D = { x: side * hindLegX * 0.98, y: hindTopY * 0.62, z: hindLegZ - 0.022 * s };
+    const hHock: Point3D = { x: side * hindLegX * 0.96, y: hindTopY * 0.32, z: hindLegZ - 0.03 * s };
     const hBot: Point3D = { x: side * hindLegX * 0.94, y: 0.016 * s, z: hindLegZ - 0.02 * s };
     wood.addTube(
       [
-        { center: hTop, rx: 0.029 * s, ry: 0.036 * s, upHint: { x: 0, y: 0, z: 1 } },
-        { center: hKnee, rx: 0.021 * s, ry: 0.024 * s, upHint: { x: 0, y: 0, z: 1 } },
-        { center: hHock, rx: 0.016 * s, ry: 0.017 * s, upHint: { x: 0, y: 0, z: 1 } },
+        { center: hTop, rx: 0.024 * s, ry: 0.028 * s, upHint: { x: 0, y: 0, z: 1 } },
+        { center: hKnee, rx: 0.019 * s, ry: 0.022 * s, upHint: { x: 0, y: 0, z: 1 } },
+        { center: hHock, rx: 0.015 * s, ry: 0.016 * s, upHint: { x: 0, y: 0, z: 1 } },
         { center: hBot, rx: 0.014 * s, ry: 0.015 * s, upHint: { x: 0, y: 0, z: 1 } },
       ],
       16,
@@ -777,18 +778,18 @@ export function generateParametricCanineMannequin(options: {
     );
     wood.addSphere(hBot.x, 0.014 * s, hBot.z + 0.011 * s, 0.017 * s, 0.014 * s, 0.024 * s, 10, 14);
     // Smooth sculpted wooden hip ball joint meeting the linen rump
-    wood.addSphere(hTop.x, hindTopY + 0.006 * s, hTop.z, 0.028 * s, 0.03 * s, 0.034 * s, 10, 16);
+    wood.addSphere(hTop.x, hindTopY + 0.008 * s, hTop.z, 0.024 * s, 0.026 * s, 0.028 * s, 10, 16);
 
     legCapsules.push({
       side: sideLabel,
-      start: { x: hTop.x, y: hindTopY, z: hTop.z },
+      start: { x: hTop.x, y: hindTopY + 0.018 * s, z: hTop.z },
       end: hBot,
-      startRadius: 0.028 * s,
-      endRadius: 0.016 * s,
+      startRadius: 0.029 * s,
+      endRadius: 0.017 * s,
     });
   }
 
-  // 3. Golden Tailoring Measurement Rings (Chest Girth, Waist Tuck, Collar Base, Dorsal Spine Line)
+  // 3. Golden Tailoring Measurement Rings (Chest Girth, Waist Tuck, Neck Base, Dorsal Spine Line)
   const buildRing = (zPos: number): Point3D[] => {
     const sl = interpolateCanineSlice(canineSlices, zPos);
     const pts: Point3D[] = [];
@@ -806,6 +807,40 @@ export function generateParametricCanineMannequin(options: {
     return pts;
   };
 
+  // Gentle golden neck gauge ring circling the wooden neck base (instead of slicing across front chest)
+  const neckRing: Point3D[] = [];
+  const nax = neckEnd.x - neckStart.x;
+  const nay = neckEnd.y - neckStart.y;
+  const naz = neckEnd.z - neckStart.z;
+  const nLen = Math.hypot(nax, nay, naz) || 1;
+  const nux = nax / nLen;
+  const nuy = nay / nLen;
+  const nuz = naz / nLen;
+  let nbx = 0;
+  let nby = -nuz;
+  let nbz = nuy;
+  const nbLen = Math.hypot(nbx, nby, nbz) || 1;
+  nbx /= nbLen;
+  nby /= nbLen;
+  nbz /= nbLen;
+  const ntRing = 0.56;
+  const nrcx = neckStart.x + nax * ntRing;
+  const nrcy = neckStart.y + nay * ntRing;
+  const nrcz = neckStart.z + naz * ntRing;
+  const nrTaper = 0.92 - 0.14 * ntRing + 0.02 * Math.sin(ntRing * Math.PI);
+  const nrRx = neckRadiusBase * nrTaper * 0.94 + 0.0014;
+  const nrRy = neckRadiusBase * nrTaper * 0.96 + 0.0014;
+  for (let i = 0; i <= 36; i += 1) {
+    const a = (i / 36) * Math.PI * 2;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    neckRing.push({
+      x: nrcx + sa * nrRx,
+      y: nrcy + ca * nby * nrRy,
+      z: nrcz + ca * nbz * nrRy,
+    });
+  }
+
   const spineTape: Point3D[] = [];
   for (let i = 0; i <= 24; i += 1) {
     const z = zTailBase + (i / 24) * (zWithers - zTailBase);
@@ -816,7 +851,7 @@ export function generateParametricCanineMannequin(options: {
   const measurementRings: Record<string, Point3D[]> = {
     chest: buildRing(zChest),
     waist: buildRing(zWaist),
-    neck: buildRing(zWithers),
+    neck: neckRing,
     spine: spineTape,
   };
 

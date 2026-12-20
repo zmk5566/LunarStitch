@@ -151,11 +151,11 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
     label: 'Atelier Shiba Dog Coat',
     domain: 'apparel',
     description:
-      'Gender-neutral quadruped studio showcase: a four-piece British-olive twill collared dog coat with oatmeal linen shawl collar, interactive chest & under-belly brass clasps, dorsal cast-brass leash D-ring, and a sculpted Shiba Inu medallion badge mounted on a parametric Shiba Inu studio form.',
+      'Gender-neutral quadruped studio showcase: a classic three-piece Barbour-style British-olive twill dog coat with a contrasting oatmeal turn-down collar, structured under-belly girth belt with antique-brass snap, dorsal cast-brass leash D-ring, and a sculpted Shiba Inu medallion badge mounted on a parametric Shiba Inu studio form.',
     highlights: [
       'Parametric Shiba Inu studio form (linen torso + Stockman wood head, ears, legs & curled tail)',
-      'Four sewable coat pieces: dorsal saddle, folded shawl collar, chest & belly girth straps',
-      'Interactive brass belly/chest clasps, cast-brass leash D-ring & pre-pinned Shiba Badge',
+      'Classic 3-piece Barbour pattern: dorsal saddle, folded contrast collar & structured belly girth belt',
+      'Interactive brass belly clasp, cast-brass leash D-ring & pre-pinned Shiba Badge',
     ],
     craftNote:
       'Switch between Small / Shiba M / Large in the 3D bar, click Open Clasp to unfasten the belly strap, or customize the Shiba Badge in Details.',
@@ -167,7 +167,7 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
         kind: 'builtin',
         presetId: 'shiba_badge',
         panel: 'coat_body',
-        localXMm: 108,
+        localXMm: 96,
         localYMm: 286,
         sizeMm: 36,
         rotationDeg: -90,

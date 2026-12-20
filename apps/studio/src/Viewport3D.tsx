@@ -487,21 +487,24 @@ export function Viewport3D({
         if (mannequin.species === 'canine') {
           const bMin = mannequin.colliderProxy.bounds.min;
           const bMax = mannequin.colliderProxy.bounds.max;
-          const midY = (bMin.y + bMax.y) * 0.52;
+          const height = Math.max(0.36, bMax.y - bMin.y);
+          const lengthZ = Math.max(0.45, bMax.z - bMin.z);
+          const midY = bMin.y + height * 0.50;
           const midZ = (bMin.z + bMax.z) * 0.5;
-          const span = Math.max(0.32, Math.hypot(bMax.x - bMin.x, bMax.y - bMin.y, bMax.z - bMin.z));
+          const span = Math.max(0.42, Math.hypot(bMax.x - bMin.x, height, lengthZ));
+          const frontBackClear = Math.max(height, lengthZ * 0.72) * 1.75;
           controls.target.set(0, midY, midZ);
           if (preset === 'front') {
-            camera.position.set(0, midY + 0.08, midZ + span * 1.15);
+            camera.position.set(0, midY + height * 0.14, bMax.z + frontBackClear);
           } else if (preset === 'side') {
-            camera.position.set(span * 1.18, midY + 0.04, midZ);
+            camera.position.set(span * 1.42, midY + height * 0.08, midZ);
           } else if (preset === 'back') {
-            camera.position.set(0, midY + 0.1, midZ - span * 1.15);
+            camera.position.set(0, midY + height * 0.16, bMin.z - frontBackClear);
           } else if (preset === 'top') {
-            camera.position.set(0, midY + span * 1.15, midZ + 0.04);
+            camera.position.set(0, midY + span * 1.38, midZ + 0.04);
           } else {
-            // Iconic left-front 3/4 view showing Shiba face, ears, curled tail, collar & flank badge!
-            camera.position.set(span * 0.88, midY + span * 0.34, midZ + span * 0.82);
+            // Gallery-framed left-front 3/4 view showing Shiba face, ears, curled tail, collar & flank badge
+            camera.position.set(span * 1.02, midY + span * 0.36, midZ + span * 0.98);
           }
         } else {
           const midY =
@@ -575,7 +578,10 @@ export function Viewport3D({
           camera.position.set(0.32, 0.82, 0.68);
         }
       }
+      const prevDamp = controls.enableDamping;
+      controls.enableDamping = false;
       controls.update();
+      controls.enableDamping = prevDamp;
     },
     [mannequin, arrangementMode],
   );
@@ -1695,7 +1701,7 @@ export function Viewport3D({
           : 'PBR: Scalar';
     setPbrSurfaceSummary((prev) => (prev === nextSummary ? prev : nextSummary));
 
-    const cameraKey = `${projectKey}:${arrangementMode}:${hasBagStrap ? strapPosture : 'none'}`;
+    const cameraKey = `${projectKey}:${mannequin?.species ?? 'none'}:${mannequin?.preset ?? 'none'}:${arrangementMode}:${hasBagStrap ? strapPosture : 'none'}`;
     if (lastCameraKeyRef.current !== cameraKey) {
       lastCameraKeyRef.current = cameraKey;
       applyCameraPreset('3/4');

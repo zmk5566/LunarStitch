@@ -566,136 +566,214 @@ export function buildScenePanelMeshes(
           return dir * maxAngle;
         };
 
+        // Advances `theta` in the `+` direction (left flank -> belly bottom PI -> right flank 2*PI - th)
+        // by exact isometric arc length `arcM` along `slice` at radial offset `offM`.
+        const thetaAdvanceCanineArc = (
+          slice: CanineColliderSlice,
+          startTheta: number,
+          arcM: number,
+          offM: number,
+        ): number => {
+          const target = Math.max(0, arcM);
+          if (target < 1e-6) return startTheta;
+          const steps = 64;
+          const maxDelta = Math.PI * 1.65;
+          let acc = 0;
+          let prev = sampleCanineOffset(slice, startTheta, offM);
+          for (let i = 1; i <= steps; i += 1) {
+            const th = startTheta + (i / steps) * maxDelta;
+            const cur = sampleCanineOffset(slice, th, offM);
+            const seg = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]);
+            if (acc + seg >= target) {
+              const frac = (target - acc) / Math.max(1e-8, seg);
+              const prevTh = startTheta + ((i - 1) / steps) * maxDelta;
+              return prevTh + (th - prevTh) * frac;
+            }
+            acc += seg;
+            prev = cur;
+          }
+          return startTheta + maxDelta;
+        };
+
         const coatPanel = Object.values(ir.panels).find((p) => p.shape === 'dog_coat_back');
         const coatBounds = coatPanel ? boundsOfPointSets([coatPanel.sewOutline ?? coatPanel.outline]) : null;
-        const coatHeightM = coatBounds ? (coatBounds.maxY - coatBounds.minY) * 0.001 : backSpanM;
-        const coatHalfWM = coatBounds ? (coatBounds.maxX - coatBounds.minX) * 0.0005 : 0.195;
+        const panelSewBounds = boundsOfPointSets([panel.sewOutline ?? panel.outline]);
+        const coatMinY = coatBounds ? coatBounds.minY : 0;
+        const coatMaxY = coatBounds ? coatBounds.maxY : backSpanM * 1000;
+        const coatCenterX = coatBounds ? (coatBounds.minX + coatBounds.maxX) * 0.5 : 0;
+        const coatHeightM = coatBounds ? (coatMaxY - coatMinY) * 0.001 : backSpanM;
+        const coatHalfWM = coatBounds ? (coatBounds.maxX - coatBounds.minX) * 0.0005 : 0.178;
+        const coatOffM = (coatPanel?.bodyPlacement?.offsetMm ?? 10) * 0.001;
         const coatMeta = (coatPanel?.metadata ?? {}) as Record<string, number | undefined>;
-        const coatStrapYFrac = coatMeta.strapCenterY && coatPanel ? coatMeta.strapCenterY / coatPanel.height : 0.56;
+        const coatStrapCenterY = coatMeta.strapCenterY ?? coatHeightM * 560;
         // Coat front sits right at the neck-withers junction so front neckline cradles cleanly around the neck root!
         const zBackFront = zWithers + 0.004;
         const zBackRear = zBackFront - coatHeightM;
-        const zBellyExact = zBackRear + coatHeightM * coatStrapYFrac;
+        const zBellyExact = zBackRear + coatStrapCenterY * 0.001;
+        const zSafeMax = zWithers - 0.006;
+        const zSafeMin = cSlices[0].z + 0.018;
+
+        const mapCoatBackPoint = (
+          pxCoatMm: number,
+          pyCoatMm: number,
+          extraOffM = 0,
+        ): [number, number, number] => {
+          const z = zBackRear + (pyCoatMm - coatMinY) * 0.001;
+          const clampedZ = Math.max(zSafeMin, Math.min(zSafeMax, z));
+          const sl = interpolateCanineSlice(cSlices, clampedZ);
+          const dxMm = pxCoatMm - coatCenterX;
+          const dir: 1 | -1 = dxMm <= 0 ? 1 : -1;
+          const effOff = coatOffM + extraOffM;
+          const theta = thetaForCanineArc(sl, Math.abs(dxMm) * 0.001, dir, effOff);
+          const [wx, wy] = sampleCanineOffset(sl, theta, effOff);
+          return [wx, wy, z];
+        };
 
         if (bp.zone === 'dog_collar') {
-          // Wrap turn-down atelier collar around the angled Shiba neck capsule (`neckCap`),
-          // anchored seamlessly at `coat_body.neck` height along the withers/neck root!
-          const nStart = neckCap?.start ?? { x: 0, y: mannequin.landmarks.withers.position.y - 0.04, z: zWithers };
-          const nEnd = neckCap?.end ?? { x: 0, y: nStart.y + 0.11, z: nStart.z + 0.08 };
-          const nax = nEnd.x - nStart.x;
-          const nay = nEnd.y - nStart.y;
-          const naz = nEnd.z - nStart.z;
-          const nLen = Math.hypot(nax, nay, naz) || 0.12;
-          const ax = nax / nLen;
-          const ay = nay / nLen;
-          const az = naz / nLen;
-          const eLeft: [number, number, number] = [1, 0, 0];
-          let bx = ay * eLeft[2] - az * eLeft[1];
-          let by = az * eLeft[0] - ax * eLeft[2];
-          let bz = ax * eLeft[1] - ay * eLeft[0];
-          if (by < 0) {
-            bx = -bx;
-            by = -by;
-            bz = -bz;
-          }
-          const bLen = Math.hypot(bx, by, bz) || 1;
-          bx /= bLen;
-          by /= bLen;
-          bz /= bLen;
+          // Tailored Savile-Row turn-down shawl collar anchored point-by-point onto `coat_body.neck` (0mm gap!),
+          // rising softly along a low collar stand outside the neck collider, then rolling smoothly backward
+          // to hug +6.5mm above `coat_body`'s upper shoulders with ZERO horizontal wing flare or wood clipping!
+          const collarMeta = (panel.metadata ?? {}) as Record<string, number | undefined>;
+          const collarHalfNeckMm = (collarMeta.neckSpan ?? (panelSewBounds.maxX - panelSewBounds.minX) * 0.92) * 0.5;
+          const collarCurveRiseMm = collarMeta.curveRise ?? 14;
+          const coatHalfNeckMm = (coatMeta.neckWidth ?? 160) * 0.5;
+          const coatNeckDropMm = coatMeta.neckDrop ?? 34;
+          const collarDepthM = (panelSewBounds.maxY - panelSewBounds.minY) * 0.001;
 
-          const rNeckBase = (neckCap?.startRadius ?? 0.056) + offsetM * 1.15;
-          const rNeckTop = (neckCap?.endRadius ?? 0.048) + offsetM * 1.15;
-          const collarDepthM = heightM;
+          const raw = buildMesh(22, 32, (_u, _v, pxMm, pyMm) => {
+            const dxCollarMm = pxMm - panelCenterX;
+            const sNorm = Math.max(-1.08, Math.min(1.08, dxCollarMm / Math.max(1, collarHalfNeckMm)));
+            const uBez = Math.max(0, Math.min(1, (sNorm + 1) * 0.5));
+            // Exact vertical bounds of the curved collar sew-outline so `neck_seam` has `vLocal === 0` everywhere!
+            const yBotLocal = panelSewBounds.minY + collarCurveRiseMm * Math.min(1, sNorm * sNorm);
+            const yTopLocal = panelSewBounds.maxY - collarCurveRiseMm * 0.35 * Math.min(1, sNorm * sNorm);
+            const vLocal = Math.max(0, Math.min(1, (pyMm - yBotLocal) / Math.max(1, yTopLocal - yBotLocal)));
 
-          const raw = buildMesh(22, 32, (_u, v, pxMm) => {
-            const dxM = (pxMm - panelCenterX) * 0.001;
-            const phi = Math.max(-Math.PI * 0.78, Math.min(Math.PI * 0.78, -dxM / Math.max(0.045, rNeckBase)));
-            const cp = Math.cos(phi);
-            const sp = Math.sin(phi);
+            // Exact matching anchor on `coat_body.neck` Bézier curve
+            const dxCoatMm = sNorm * coatHalfNeckMm;
+            const yNeckMm = coatMaxY - 3 * uBez * (1 - uBez) * coatNeckDropMm;
 
-            // Smoothly rise along the angled Shiba neck (38%), then roll cleanly outward & back like a trench collar!
-            const standFrac = 0.38;
-            let axialS: number;
-            let radialR: number;
-            if (v <= standFrac) {
-              const tStand = v / standFrac;
-              axialS = 0.006 + tStand * collarDepthM * standFrac;
-              radialR = rNeckBase + (rNeckTop - rNeckBase) * (tStand * 0.3) + 0.005 * tStand;
-            } else {
-              const tFold = (v - standFrac) / (1 - standFrac);
-              const foldAng = tFold * Math.PI * 0.65;
-              const standTopS = 0.006 + collarDepthM * standFrac;
-              const foldSpan = collarDepthM * (1 - standFrac);
-              axialS = standTopS + Math.sin(foldAng) * 0.012 - (1 - Math.cos(foldAng)) * foldSpan * 0.42;
-              radialR = rNeckBase + 0.008 + Math.sin(foldAng * 0.85) * (foldSpan * 0.62 + 0.012);
+            const standFrac = 0.28;
+            const standHeightM = Math.min(0.015, collarDepthM * standFrac * 0.9);
+            if (vLocal <= standFrac) {
+              const tS = vLocal / standFrac;
+              const base = mapCoatBackPoint(coatCenterX + dxCoatMm, yNeckMm, tS * 0.0055);
+              return [
+                base[0],
+                base[1] + tS * standHeightM * 0.88,
+                base[2] + tS * standHeightM * 0.32,
+              ];
             }
 
-            const cx = nStart.x + ax * axialS;
-            const cy = nStart.y + ay * axialS;
-            const cz = nStart.z + az * axialS;
-            const dirX = bx * cp + eLeft[0] * sp;
-            const dirY = by * cp + eLeft[1] * sp;
-            const dirZ = bz * cp + eLeft[2] * sp;
-            return [cx + dirX * radialR, cy + dirY * radialR, cz + dirZ * radialR];
+            const tL = (vLocal - standFrac) / (1 - standFrac);
+            // Smooth roll-over crest into turned-down shawl leaf hugging the curved upper shoulders
+            const leafArcM = tL * collarDepthM * (1 - standFrac);
+            const backShiftMm = leafArcM * 0.92 * 1000;
+            const dxLeafMm = dxCoatMm * (1 + 0.06 * tL);
+            const yLeafMm = yNeckMm - backShiftMm;
+            const leafOffM = 0.0065 + 0.003 * Math.sin(tL * Math.PI);
+            const crestBlend = Math.max(0, 1 - tL * 2.1);
+            const crestLiftM = crestBlend * crestBlend * standHeightM * 0.88;
+            const leafPt = mapCoatBackPoint(coatCenterX + dxLeafMm, yLeafMm, leafOffM);
+            return [leafPt[0], leafPt[1] + crestLiftM, leafPt[2] + crestLiftM * 0.25];
           });
           return enforceMannequinClearance(mannequin, raw, minClearanceM);
         }
 
         if (bp.zone === 'dog_belly_strap') {
-          // Under-belly girth strap aligned directly to `coat_body.strap_left` at `zBellyExact`!
-          const bellyOff = offsetM + 0.004;
-          const slBellyRef = interpolateCanineSlice(cSlices, zBellyExact);
-          const coatFlankTh = thetaForCanineArc(slBellyRef, coatHalfWM, 1, offsetM);
-          const raw = buildMesh(14, 34, (u, v, _pxMm, pyMm) => {
-            const z = zBellyExact + (pyMm - (b.minY + b.maxY) * 0.5) * 0.001;
-            const sl = interpolateCanineSlice(cSlices, z);
-            // Sweep cleanly from coat's left flank edge (+coatFlankTh) under belly (PI) up onto right flank!
-            const startTh = Math.max(Math.PI * 0.55, coatFlankTh - 0.04);
-            const endTh = Math.PI * 2 - Math.max(Math.PI * 0.48, coatFlankTh - 0.18);
-            const sweepTh = startTh + u * (endTh - startTh);
-            const [wx, wy, wz] = sampleCanineOffset(sl, sweepTh, bellyOff);
-            void v;
-            return [wx, wy, wz];
+          // Isometric under-belly girth strap anchored at 0.0mm on `coat_body.strap_left`,
+          // marching exact 2D arc length around the lower ribcage and stepping +4mm cleanly OUTSIDE
+          // `coat_body`'s right flank to meet `belly_clasp` with ZERO slack and ZERO droop!
+          const sewMidY = (panelSewBounds.minY + panelSewBounds.maxY) * 0.5;
+          const raw = buildMesh(14, 34, (_u, _v, pxMm, pyMm) => {
+            const z = zBellyExact + (pyMm - sewMidY) * 0.001;
+            const clampedZ = Math.max(zSafeMin, Math.min(zSafeMax, z));
+            const sl = interpolateCanineSlice(cSlices, clampedZ);
+            const coatFlankTh = thetaForCanineArc(sl, coatHalfWM, 1, coatOffM);
+            const arcM = Math.max(0, (pxMm - panelSewBounds.minX) * 0.001);
+            const sweepTh = thetaAdvanceCanineArc(sl, coatFlankTh, arcM, coatOffM);
+            // Smoothly step outside `coat_body` on the right-flank clasp overlap zone
+            const rightFlankEdgeTh = Math.PI * 2 - coatFlankTh;
+            const overlapBlend = Math.max(0, Math.min(1, (sweepTh - (rightFlankEdgeTh - 0.14)) / 0.18));
+            const bellyOff = coatOffM + overlapBlend * 0.004;
+            const [wx, wy] = sampleCanineOffset(sl, sweepTh, bellyOff);
+            return [wx, wy, z];
           });
           return enforceMannequinClearance(mannequin, raw, minClearanceM);
         }
 
         if (bp.zone === 'dog_chest_strap') {
-          // Front brisket strap hugging smoothly across the Shiba's rounded front chest!
-          const zChestTab = zBackFront - 0.052;
-          const slTab = interpolateCanineSlice(cSlices, zChestTab);
-          const frontHalfM = (coatMeta.frontShoulderWidth ?? coatHalfWM * 1800) * 0.0005;
-          const tabTh = thetaForCanineArc(slTab, frontHalfM, 1, offsetM);
-          const [tabX, tabY] = sampleCanineOffset(slTab, tabTh, offsetM);
-          const zBrisket = cSlices[cSlices.length - 1].z;
-          const rX = Math.max(slTab.rx + offsetM + 0.002, Math.abs(tabX));
-          const rZ = Math.max(0.036, zBrisket - zChestTab + offsetM * 0.6);
-          const raw = buildMesh(12, 22, (u, v, _pxMm, pyMm) => {
-            // u: 0 (left chest tab +X) -> 1 (right chest tab -X) curving smoothly across front brisket (+Z)
-            const ang = (0.5 - u) * Math.PI * 0.86;
-            const wx = Math.sin(ang) * rX;
-            const wz = zChestTab + Math.cos(ang) * rZ;
-            const wy = tabY + (pyMm - (b.minY + b.maxY) * 0.5) * 0.001;
-            void v;
-            return [wx, wy, wz];
+          // Zero-twist horizontal brisket chest strap sewn cleanly at 0.0mm to `coat_body.chest_left` (vertical in 3D!),
+          // arcing isometrically across the Shiba's front sternum and laying flat +4.5mm OUTSIDE
+          // `coat_body`'s right front shoulder onto `chest_clasp`!
+          const chestTabY = coatMeta.chestTabY ?? (coatHeightM * 1000 - 16);
+          const chestTabW = coatMeta.chestTabHeight ?? 38;
+          const frontHalfMm = (coatMeta.frontShoulderWidth ?? coatHalfWM * 1800) * 0.5;
+          const zBrisketPeak = cSlices[cSlices.length - 1].z + coatOffM + 0.006;
+          // Exact sew-outline `left` edge vertical span matches `chestTabW` 1:1!
+          const leftEdgePts = panel.namedEdges?.left;
+          const yEdgeMin =
+            leftEdgePts && leftEdgePts.length >= 2
+              ? Math.min(leftEdgePts[0].y, leftEdgePts[leftEdgePts.length - 1].y)
+              : panelSewBounds.minY;
+          const yEdgeMax =
+            leftEdgePts && leftEdgePts.length >= 2
+              ? Math.max(leftEdgePts[0].y, leftEdgePts[leftEdgePts.length - 1].y)
+              : panelSewBounds.maxY;
+
+          // Helper: sample exact point along horizontal half-ellipse brisket bridge at height `y`
+          const sampleBrisketArc = (
+            rx: number,
+            zFront: number,
+            rz: number,
+            sM: number,
+          ): { x: number; z: number; overflowM: number } => {
+            const segs = 36;
+            let acc = 0;
+            let prevX = rx;
+            let prevZ = zFront;
+            for (let i = 1; i <= segs; i += 1) {
+              const a = (i / segs) * Math.PI;
+              const cx = rx * Math.cos(a);
+              const cz = zFront + rz * Math.sin(a);
+              const seg = Math.hypot(cx - prevX, cz - prevZ);
+              if (acc + seg >= sM) {
+                const f = (sM - acc) / Math.max(1e-8, seg);
+                return { x: prevX + (cx - prevX) * f, z: prevZ + (cz - prevZ) * f, overflowM: 0 };
+              }
+              acc += seg;
+              prevX = cx;
+              prevZ = cz;
+            }
+            return { x: -rx, z: zFront, overflowM: Math.max(0, sM - acc) };
+          };
+
+          const raw = buildMesh(12, 26, (_u, _v, pxMm, pyMm) => {
+            // vFrac: 0 (bottom of left edge -> pFrontTopL) .. 1 (top of left edge -> pChestTopL), 1:1 with `chest_left`!
+            const vFrac = (pyMm - yEdgeMin) / Math.max(1, yEdgeMax - yEdgeMin);
+            const dxCoatL = -frontHalfMm + vFrac * chestTabW;
+            const pLeft = mapCoatBackPoint(coatCenterX + dxCoatL, coatMinY + chestTabY, 0);
+            const rx = Math.max(0.044, pLeft[0]);
+            const zFront = pLeft[2];
+            const rz = Math.max(0.036, zBrisketPeak - zFront);
+            const sM = Math.max(0, (pxMm - panelSewBounds.minX) * 0.001);
+            const res = sampleBrisketArc(rx, zFront, rz, sM);
+            if (res.overflowM <= 1e-6) {
+              return [res.x, pLeft[1], res.z];
+            }
+            // Smoothly wrap overlap tab flat onto outer surface of `coat_body`'s right front shoulder!
+            const ovPt = mapCoatBackPoint(
+              coatCenterX - dxCoatL,
+              coatMinY + chestTabY - res.overflowM * 1000,
+              0.0045,
+            );
+            return ovPt;
           });
           return enforceMannequinClearance(mannequin, raw, minClearanceM);
         }
 
         // Default canine zone (`dog_back`): draped saddle coat mapped isometrically by true cross-section arc length!
-        const zSafeMax = zWithers - 0.008;
-        const zSafeMin = cSlices[0].z + 0.018;
-        const raw = buildMesh(48, 36, (_u, v, pxMm, pyMm) => {
-          const z = zBackRear + (pyMm - b.minY) * 0.001;
-          const clampedZ = Math.max(zSafeMin, Math.min(zSafeMax, z));
-          const sl = interpolateCanineSlice(cSlices, clampedZ);
-          const dxMm = pxMm - panelCenterX;
-          const dir: 1 | -1 = dxMm <= 0 ? 1 : -1;
-          const theta = thetaForCanineArc(sl, Math.abs(dxMm) * 0.001, dir, offsetM);
-          const [wx, wy] = sampleCanineOffset(sl, theta, offsetM);
-          void v;
-          return [wx, wy, z];
-        });
+        const raw = buildMesh(48, 36, (_u, _v, pxMm, pyMm) => mapCoatBackPoint(pxMm, pyMm, 0));
         return enforceMannequinClearance(mannequin, raw, minClearanceM);
       }
 
