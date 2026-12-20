@@ -388,7 +388,7 @@ export function exportLayeredSvg(
           }
         }
       } else {
-        const boxHalfL = Math.max(4.5, halfL * 0.42);
+        const boxHalfL = Math.max(5.5, halfL * 0.48);
         const boxHalfW = halfW * 0.84;
         hardwareElements.push(
           {
@@ -412,6 +412,35 @@ export function exportLayeredSvg(
             id: `cl-tg-x2-${cl.name}-${side}`,
             kind: 'line',
             points: [atFrame(-boxHalfL, boxHalfW), atFrame(boxHalfL, -boxHalfW)],
+            attributes: attrs,
+          },
+        );
+        // Sewn fabric belt-keeper loop bar-tacks (Part B) along the tail-receive side of panel B
+        const keeperOff = -44;
+        const kHalfL = 6.0;
+        const kHalfW = halfW * 0.96;
+        hardwareElements.push(
+          {
+            id: `cl-tg-keeper-loop-${cl.name}-${side}`,
+            kind: 'polygon',
+            points: [
+              atFrame(keeperOff - kHalfL, -kHalfW),
+              atFrame(keeperOff + kHalfL, -kHalfW),
+              atFrame(keeperOff + kHalfL, kHalfW),
+              atFrame(keeperOff - kHalfL, kHalfW),
+            ],
+            attributes: attrs,
+          },
+          {
+            id: `cl-tg-keeper-bartack0-${cl.name}-${side}`,
+            kind: 'line',
+            points: [atFrame(keeperOff - kHalfL, -kHalfW), atFrame(keeperOff + kHalfL, -kHalfW)],
+            attributes: attrs,
+          },
+          {
+            id: `cl-tg-keeper-bartack1-${cl.name}-${side}`,
+            kind: 'line',
+            points: [atFrame(keeperOff - kHalfL, kHalfW), atFrame(keeperOff + kHalfL, kHalfW)],
             attributes: attrs,
           },
         );
@@ -886,7 +915,7 @@ export function exportLayeredDxf(
           output += polyline([atFrame(hr, -tickW), atFrame(hr, tickW)], 'HARDWARE', false);
         }
       } else {
-        const boxHalfL = Math.max(4.5, halfL * 0.42);
+        const boxHalfL = Math.max(5.5, halfL * 0.48);
         const boxHalfW = halfW * 0.84;
         output += polyline(
           [
@@ -900,6 +929,19 @@ export function exportLayeredDxf(
         );
         output += polyline([atFrame(-boxHalfL, -boxHalfW), atFrame(boxHalfL, boxHalfW)], 'HARDWARE', false);
         output += polyline([atFrame(-boxHalfL, boxHalfW), atFrame(boxHalfL, -boxHalfW)], 'HARDWARE', false);
+        const keeperOff = -44;
+        const kHalfL = 6.0;
+        const kHalfW = halfW * 0.96;
+        output += polyline(
+          [
+            atFrame(keeperOff - kHalfL, -kHalfW),
+            atFrame(keeperOff + kHalfL, -kHalfW),
+            atFrame(keeperOff + kHalfL, kHalfW),
+            atFrame(keeperOff - kHalfL, kHalfW),
+          ],
+          'HARDWARE',
+          true,
+        );
       }
     } else if (cl.kind === 'button' || cl.kind === 'tack_button') {
       if (side === 'a') {

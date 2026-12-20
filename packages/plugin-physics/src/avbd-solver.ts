@@ -1929,7 +1929,8 @@ export class UnifiedAvbdThinShellSolver {
           const dy = ry - cl.baseLocalYB;
           const along = dx * ax + dy * ay;
           const across = Math.abs(dx * tx + dy * ty);
-          if (along > 2.5 && across <= halfBand) {
+          // Keep vertices beneath the 4-edge Box-X Anchor Tab (`<= 12.5mm`) physically live; only park excess lobe-B tip!
+          if (along > 12.5 && across <= halfBand) {
             this.parkedTailVertex[this.dofOfVertex[origV]] = 1;
           }
         }

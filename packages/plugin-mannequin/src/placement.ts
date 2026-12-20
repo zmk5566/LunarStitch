@@ -644,8 +644,8 @@ export function buildScenePanelMeshes(
           rz: number,
           sM: number,
         ): { x: number; z: number; angle: number } => {
-          const segs = 48;
-          const maxAng = Math.PI * 0.92;
+          const segs = 56;
+          const maxAng = Math.PI;
           let acc = 0;
           let prevX = dir * rx;
           let prevZ = z0;
@@ -667,7 +667,9 @@ export function buildScenePanelMeshes(
             prevX = cx;
             prevZ = cz;
           }
-          return { x: prevX, z: prevZ, angle: maxAng };
+          // Continue smoothly backward along the opposite shoulder flank if arc length exceeds half-ellipse!
+          const extra = Math.max(0, sM - acc);
+          return { x: prevX, z: prevZ - extra, angle: maxAng };
         };
 
         const mapCoatBackPoint = (
@@ -772,8 +774,8 @@ export function buildScenePanelMeshes(
             const sweepTh = thetaAdvanceCanineArc(sl, coatFlankTh, arcM, coatOffM);
             // Smoothly step outside `coat_body` on the right-flank clasp overlap zone
             const rightFlankEdgeTh = Math.PI * 2 - coatFlankTh;
-            const overlapBlend = Math.max(0, Math.min(1, (sweepTh - (rightFlankEdgeTh - 0.14)) / 0.18));
-            const bellyOff = coatOffM + overlapBlend * 0.004;
+            const overlapBlend = Math.max(0, Math.min(1, (sweepTh - (rightFlankEdgeTh - 0.22)) / 0.22));
+            const bellyOff = coatOffM + overlapBlend * 0.0045;
             const [wx, wy] = sampleCanineOffset(sl, sweepTh, bellyOff);
             return [wx, wy, z];
           });

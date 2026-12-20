@@ -386,7 +386,7 @@ export function exportTiledPdf(
                 ops.push(strokePolyline([atFrame(-hr, 0), atFrame(hr, 0)], toPtX, toPtY, false));
               }
             } else {
-              const boxHalfL = Math.max(4.5, halfL * 0.42);
+              const boxHalfL = Math.max(5.5, halfL * 0.48);
               const boxHalfW = halfW * 0.84;
               ops.push(
                 strokePolyline(
@@ -395,6 +395,22 @@ export function exportTiledPdf(
                     atFrame(boxHalfL, -boxHalfW),
                     atFrame(boxHalfL, boxHalfW),
                     atFrame(-boxHalfL, boxHalfW),
+                  ],
+                  toPtX,
+                  toPtY,
+                  true,
+                ),
+              );
+              const keeperOff = -44;
+              const kHalfL = 6.0;
+              const kHalfW = halfW * 0.96;
+              ops.push(
+                strokePolyline(
+                  [
+                    atFrame(keeperOff - kHalfL, -kHalfW),
+                    atFrame(keeperOff + kHalfL, -kHalfW),
+                    atFrame(keeperOff + kHalfL, kHalfW),
+                    atFrame(keeperOff - kHalfL, kHalfW),
                   ],
                   toPtX,
                   toPtY,

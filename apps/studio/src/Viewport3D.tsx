@@ -52,10 +52,11 @@ import {
   createPrickingPunchGeometry,
   createSeamBridgeGeometry,
   createShirtButtonGeometry,
+  createStitchedAnchorPadGeometry,
+  createStitchedBeltLoopGeometry,
   createStrapTipClampGeometry,
   createTackButtonGeometry,
   createTriGlideFrameGeometry,
-  createTriGlideKeeperGeometry,
   createTriGlideWebbingGeometry,
   createTuckLockBoxGeometry,
   createTuckLockTongueGeometry,
@@ -1656,39 +1657,64 @@ export function Viewport3D({
               clearcoat: 0.65,
               clearcoatRoughness: 0.14,
             });
+            const cloneFabricMat = (panelName: string): THREE.Material => {
+              const srcMesh = panelObjectMapRef.current.get(panelName);
+              const mat = srcMesh?.material
+                ? (Array.isArray(srcMesh.material)
+                    ? srcMesh.material[0].clone()
+                    : srcMesh.material.clone())
+                : new THREE.MeshStandardMaterial({
+                    color: 0x4b6052,
+                    roughness: 0.85,
+                    metalness: 0.02,
+                  });
+              if ('side' in mat) (mat as THREE.Material).side = THREE.DoubleSide;
+              // Cloned panel material may carry seam-AO `vertexColors: true`; procedural strap meshes have no color attribute!
+              if ('vertexColors' in mat) (mat as THREE.MeshStandardMaterial).vertexColors = false;
+              return mat;
+            };
+
+            // Part A: 4-edge Box-X stitched fabric Anchor Tab sewn onto `panelB`'s exterior
+            const anchorTabMesh = new THREE.Mesh(
+              createStitchedAnchorPadGeometry(),
+              cloneFabricMat(cl.panelB),
+            );
+            anchorTabMesh.renderOrder = 11;
+            anchorTabMesh.userData.closureName = cl.name;
+
+            // Cast-brass `日` Tri-Glide frame mounted cleanly atop `panelB`'s Box-X Anchor Tab
             const frameMesh = new THREE.Mesh(createTriGlideFrameGeometry(), brassMat);
             frameMesh.renderOrder = 13;
             frameMesh.userData.closureName = cl.name;
-            const keeperMesh = new THREE.Mesh(createTriGlideKeeperGeometry(), brassMat.clone());
-            keeperMesh.renderOrder = 12;
-            keeperMesh.userData.closureName = cl.name;
+
+            // Part B: Sewn olive-twill fabric Belt-Keeper Loop bar-tacked onto `panelB` (+44mm)
+            const beltLoopMesh = new THREE.Mesh(
+              createStitchedBeltLoopGeometry(),
+              cloneFabricMat(cl.panelB),
+            );
+            beltLoopMesh.renderOrder = 13;
+            beltLoopMesh.userData.closureName = cl.name;
+
+            // Sculpted antique-brass Metal Strap Tip Clamp (金属绳头/包头)
             const tipClampMesh = new THREE.Mesh(createStrapTipClampGeometry(), brassMat.clone());
             tipClampMesh.renderOrder = 13;
             tipClampMesh.userData.closureName = cl.name;
 
-            // Analytic S-threaded webbing + curved tail sharing panelA's exact PBR fabric material!
-            const srcPanelMesh = panelObjectMapRef.current.get(cl.panelA);
-            const webMat = srcPanelMesh?.material
-              ? (Array.isArray(srcPanelMesh.material)
-                  ? srcPanelMesh.material[0].clone()
-                  : srcPanelMesh.material.clone())
-              : new THREE.MeshStandardMaterial({
-                  color: 0x4b6052,
-                  roughness: 0.85,
-                  metalness: 0.02,
-                });
-            if ('side' in webMat) (webMat as THREE.Material).side = THREE.DoubleSide;
-            // Cloned panel material may carry seam-AO `vertexColors: true`; analytic webbing has no color attribute!
-            if ('vertexColors' in webMat) (webMat as THREE.MeshStandardMaterial).vertexColors = false;
-            const webbingMesh = new THREE.Mesh(createTriGlideWebbingGeometry(), webMat);
+            // Surface-conformal S-threaded webbing + curved tail sharing `panelA`'s exact PBR fabric material!
+            const webbingMesh = new THREE.Mesh(
+              createTriGlideWebbingGeometry(),
+              cloneFabricMat(cl.panelA),
+            );
+            webbingMesh.frustumCulled = false;
             webbingMesh.renderOrder = 12;
             webbingMesh.userData.closureName = cl.name;
 
-            group.add(frameMesh, keeperMesh, webbingMesh, tipClampMesh);
+            group.add(anchorTabMesh, frameMesh, beltLoopMesh, webbingMesh, tipClampMesh);
             closureMeshListRef.current.push({
               spec: cl,
               partA: frameMesh,
-              partB: keeperMesh,
+              partB: beltLoopMesh,
+              anchorTabMesh,
               webbingMesh,
               tipClampMesh,
               hitMesh,
@@ -2188,9 +2214,12 @@ export function Viewport3D({
     for (const entry of closureMeshListRef.current) {
       const isSelected = selectedClosureName === entry.spec.name;
       const isHovered = hoveredClosureName === entry.spec.name;
-      const meshes = [entry.partA, entry.partB, entry.tipClampMesh].filter(
-        (m): m is THREE.Mesh => Boolean(m),
-      );
+      // On `tri_glide`, `partB` is a sewn fabric belt-keeper loop (synced with `panelB`), so highlight only brass hardware!
+      const meshes = (
+        entry.spec.kind === 'tri_glide'
+          ? [entry.partA, entry.tipClampMesh]
+          : [entry.partA, entry.partB, entry.tipClampMesh]
+      ).filter((m): m is THREE.Mesh => Boolean(m));
       for (const m of meshes) {
         const mat = m.material as THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial | undefined;
         if (mat && 'emissive' in mat && mat.emissive) {
@@ -2341,15 +2370,22 @@ export function Viewport3D({
         mat.emissiveIntensity = 0;
       }
     }
-    // Keep analytic `tri_glide` strap webbing shading 100% matched with its parent panel's selection/hover state!
+    // Keep fabric `tri_glide` strap webbing, Box-X Anchor Tab & sewn Belt-Keeper Loop synced with parent panel highlights!
     for (const entry of closureMeshListRef.current) {
-      if (!entry.webbingMesh) continue;
-      const srcMesh = panelObjectMapRef.current.get(entry.spec.panelA);
-      const srcMat = srcMesh?.material as THREE.MeshStandardMaterial | undefined;
-      const webMat = entry.webbingMesh.material as THREE.MeshStandardMaterial | undefined;
-      if (srcMat?.emissive && webMat?.emissive) {
-        webMat.emissive.copy(srcMat.emissive);
-        webMat.emissiveIntensity = srcMat.emissiveIntensity;
+      const syncEmissive = (dst: THREE.Mesh | undefined, srcPanelName: string) => {
+        if (!dst) return;
+        const srcMesh = panelObjectMapRef.current.get(srcPanelName);
+        const srcMat = srcMesh?.material as THREE.MeshStandardMaterial | undefined;
+        const dstMat = dst.material as THREE.MeshStandardMaterial | undefined;
+        if (srcMat?.emissive && dstMat?.emissive) {
+          dstMat.emissive.copy(srcMat.emissive);
+          dstMat.emissiveIntensity = srcMat.emissiveIntensity;
+        }
+      };
+      syncEmissive(entry.webbingMesh, entry.spec.panelA);
+      if (entry.spec.kind === 'tri_glide') {
+        syncEmissive(entry.anchorTabMesh, entry.spec.panelB);
+        syncEmissive(entry.partB, entry.spec.panelB);
       }
     }
   }, [hoveredSurface, hoveredPanel, selectedPanel, displayMode, panelMeshes]);

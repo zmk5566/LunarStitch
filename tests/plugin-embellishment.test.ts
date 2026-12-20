@@ -340,8 +340,8 @@ test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu for
   const ir = compiled.ir!;
   assert.equal(ir.closures.chest_clasp?.kind, 'tri_glide');
   assert.equal(ir.closures.chest_clasp?.hardwareWidthMm, 46);
-  assert.equal(ir.closures.chest_clasp?.adjustRangeMm, 64);
-  assert.equal(ir.closures.chest_clasp?.tailAllowanceMm, 16);
+  assert.equal(ir.closures.chest_clasp?.adjustRangeMm, 88);
+  assert.equal(ir.closures.chest_clasp?.tailAllowanceMm, 18);
   assert.equal(ir.closures.belly_clasp?.kind, 'tri_glide');
   assert.equal(ir.closures.belly_clasp?.hardwareWidthMm, 46);
   assert.equal(ir.closures.belly_clasp?.adjustRangeMm, 120);
@@ -354,6 +354,7 @@ test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu for
   assert.ok(svgText.includes('cl-tg-slot1-belly_clasp-a'), '2D SVG should draw tri-glide slot 1');
   assert.ok(svgText.includes('cl-tg-track-belly_clasp-a'), '2D SVG should draw adjustment travel track');
   assert.ok(svgText.includes('cl-tg-fold-belly_clasp-a'), '2D SVG should mark 2D fold-return tail allowance');
+  assert.ok(svgText.includes('cl-tg-keeper-loop-belly_clasp-b'), '2D SVG should mark sewn belt-keeper loop on panel B');
   const dxfText = await rt.vfs.readText('/out/project.dxf');
   assert.ok(dxfText.includes('\nHARDWARE\n'), '2D DXF should emit HARDWARE layer for tri_glide');
 
