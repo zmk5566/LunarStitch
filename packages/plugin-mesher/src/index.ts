@@ -107,8 +107,14 @@ export function meshPanelCdt2D(
         const v10 = v00 + 1;
         const v01 = (j + 1) * stride + i;
         const v11 = v01 + 1;
-        // Split strictly along anti-diagonal `v01 -> v10` parallel to fold crease `(0, L) -> (L, 0)`!
-        indices.push(v00, v10, v01, v10, v11, v01);
+        if (i + j === kDivs - 1) {
+          // Fold-strip cells split along anti-diagonal `v01 -> v10` strictly ON the diagonal fold line `x + y = L`!
+          indices.push(v00, v10, v01, v10, v11, v01);
+        } else {
+          // Interior cells split along vertical-drape diagonal `v00 -> v11` (exact mirror symmetry under `(i,j)<->(K-j,K-i)`)
+          // giving continuous vertical membrane ribs that NEVER accordion-fold horizontally in Live mode!
+          indices.push(v00, v10, v11, v00, v11, v01);
+        }
       }
     }
     const hinges = extractDihedralHinges(panelCoordsMm, indices);

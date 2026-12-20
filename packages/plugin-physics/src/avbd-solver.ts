@@ -2137,6 +2137,17 @@ export class UnifiedAvbdThinShellSolver {
         }
       }
     }
+    // Never park any vertex belonging to an active closure anchor triangle:
+    // half-parking an anchor triangle breaks action-reaction symmetry and creates secular drift on closed rings!
+    for (const cl of this.closures) {
+      if (!cl.engaged || cl.routedManaged) continue;
+      this.parkedTailVertex[cl.a0] = 0;
+      this.parkedTailVertex[cl.a1] = 0;
+      this.parkedTailVertex[cl.a2] = 0;
+      this.parkedTailVertex[cl.b0] = 0;
+      this.parkedTailVertex[cl.b1] = 0;
+      this.parkedTailVertex[cl.b2] = 0;
+    }
   }
 
   private rebuildClosureIncidence(): void {
@@ -6487,7 +6498,9 @@ export class UnifiedAvbdThinShellSolver {
         ) {
           bh.kIso = 0;
         } else if (masterSet.has(bh.v0) || masterSet.has(bh.v1)) {
-          bh.kIso *= 1.85;
+          // True double-ply folded cloth carries ~4.5x flexural rigidity (t^3 bending scaling),
+          // preventing thin cotton kerchiefs from creasing/buckling onto themselves during continuous Live play!
+          bh.kIso *= 4.5;
         }
       }
       const selfSeamNames = new Set(selfSeams.map((s) => s.seamName));

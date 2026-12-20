@@ -919,12 +919,12 @@ export function buildScenePanelMeshes(
           const nEnd = neckCap?.end ?? { x: 0, y: 0.443, z: zWithers + 0.036 };
           const nStartR = neckCap?.startRadius ?? 0.051;
           const nEndR = neckCap?.endRadius ?? 0.044;
-          const tCollar = 0.28; // snug collar resting right at lower-mid wooden neck above withers
+          const tCollar = 0.20; // natural collar-base saddle right above withers (zero gravity slide in Live!)
           const cxN = nStart.x + (nEnd.x - nStart.x) * tCollar;
           const cyN = nStart.y + (nEnd.y - nStart.y) * tCollar;
           const czN = nStart.z + (nEnd.z - nStart.z) * tCollar;
           const rCol = nStartR + (nEndR - nStartR) * tCollar;
-          const rCord = rCol + 0.0036; // snug 327mm circumference clearing neck collider capsule with 0 penetration!
+          const rCord = rCol + 0.0026; // exact snug equilibrium circumference matching neck collider with 0 drift!
 
           let ux = nEnd.x - nStart.x;
           let uy = nEnd.y - nStart.y;
@@ -963,10 +963,10 @@ export function buildScenePanelMeshes(
             // `angle = 0` is dead front of throat (+eFwd); `-` wraps Shiba's right (-X) to nape; `+` wraps left (+X) to nape
             const dxFromFrontMm = localXMm - attachMidMm;
             const angle = (dxFromFrontMm * 0.001) / rCord;
-            // Smoothly step adjustable overlap end outside buckle anchor (`x = 0..45mm`) past full 360° wrap
-            const overlapStartMm = attachMidMm + fullCircMm * 0.42;
-            const overlapBlend = Math.max(0, Math.min(1, (localXMm - overlapStartMm) / 28));
-            const r = rCord + extraRadialM + overlapBlend * 0.0038;
+            // Keep both left and right neck arcs 100% symmetric; only step the tiny free tail past the clasp outward!
+            const overlapStartMm = attachMidMm + fullCircMm * 0.485;
+            const overlapBlend = Math.max(0, Math.min(1, (localXMm - overlapStartMm) / 18));
+            const r = rCord + extraRadialM + overlapBlend * 0.0026;
             const axialM = (localYMm - cordW * 0.5) * 0.001;
             const ca = Math.cos(angle);
             const sa = Math.sin(angle);

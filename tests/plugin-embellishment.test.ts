@@ -590,10 +590,32 @@ test('Atelier Shiba Bandana folds a true 2D square into a 2-ply triangle on a si
     `expected outer bandana ply >=1.5mm forward of inner ply, got ${plySepMm.toFixed(2)}mm`,
   );
 
-  // Verify single neck_clasp tight vs loose tension and clean release
+  // Verify continuous Live (interactive) mode stays rock-solid over 240 frames (0 accordion fold, 0 lateral collar twist)
   rt.physics!.setMode('interactive');
   rt.physics!.initializeFromScene({ mode: 'interactive' });
-  rt.physics!.stepMany(45);
+  const liveSnap = rt.physics!.stepMany(240)!;
+  const liveBib = liveSnap.panelMeshes.find((m) => m.panelName === 'bandana_square')!;
+  const vFold = nearestVert(76, 76);
+  const vRow1 = nearestVert(95, 95);
+  const vTip = nearestVert(0, 0);
+  const liveDropMm = (liveBib.positions[vFold * 3 + 1] - liveBib.positions[vTip * 3 + 1]) * 1000;
+  const liveRow1DistMm = Math.hypot(
+    (liveBib.positions[vFold * 3] - liveBib.positions[vRow1 * 3]) * 1000,
+    (liveBib.positions[vFold * 3 + 1] - liveBib.positions[vRow1 * 3 + 1]) * 1000,
+    (liveBib.positions[vFold * 3 + 2] - liveBib.positions[vRow1 * 3 + 2]) * 1000,
+  );
+  const liveTipXMm = liveBib.positions[vTip * 3] * 1000;
+  assert.ok(
+    liveDropMm >= 85 && liveRow1DistMm >= 20,
+    `Live mode bandana should stay smoothly draped without accordion folding (drop=${liveDropMm.toFixed(1)}mm, row1=${liveRow1DistMm.toFixed(1)}mm)`,
+  );
+  assert.ok(
+    Math.abs(liveTipXMm) <= 12,
+    `Live mode bandana should remain centered without collar twist (|tipX|=${Math.abs(liveTipXMm).toFixed(1)}mm)`,
+  );
+  assert.equal(liveSnap.collisionAudit?.totalPenetratingVertices, 0);
+
+  // Verify single neck_clasp tight vs loose tension and clean release
   rt.physics!.setClosureAdjustment('neck_clasp', -12);
   const tightT = rt.physics!.stepMany(55)!.closureStates?.find((c) => c.name === 'neck_clasp')?.tensionN ?? 0;
   rt.physics!.setClosureAdjustment('neck_clasp', +12);
