@@ -18,7 +18,9 @@ import {
 } from '@lunarstitch/plugin-dsh';
 import {
   BUILTIN_ORNAMENT_CATALOG,
+  cloneEmbellishmentState,
   createEmptyEmbellishmentState,
+  embellishmentStatesEqual,
   getBuiltinCatalogEntry,
   type BuiltinOrnamentId,
   type EmbellishmentPlacement,
@@ -167,6 +169,18 @@ const PLUGIN_CATALOG: Array<{
     desc: 'Surface-anchored 3D ornaments, built-in LunarStitch badge & sculpted flowers, user .STL upload/export, 2D EMBELLISH registration marks, and AVBD weight coupling.',
   },
 ];
+
+function defaultEmbellishmentStateForExample(projId: string): EmbellishmentState {
+  const ex = STUDIO_EXAMPLES.find((e) => e.id === projId);
+  if (!ex?.defaultOrnaments || ex.defaultOrnaments.length === 0) {
+    return createEmptyEmbellishmentState();
+  }
+  return cloneEmbellishmentState({
+    schemaVersion: 'lunarstitch.embellishments/1',
+    placements: ex.defaultOrnaments,
+    customAssets: {},
+  });
+}
 
 export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const [hostMode, setHostMode] = useState<StudioHostMode>(() =>
@@ -402,6 +416,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           // Ignore malformed persisted draft JSON
         }
       }
+      const defaultEmb0 = defaultEmbellishmentStateForExample(STUDIO_EXAMPLES[0].id);
       const savedOrnamentsPath = `/workspace/projects/${STUDIO_EXAMPLES[0].id}.ornaments.json`;
       if (await runtime.vfs.exists(savedOrnamentsPath)) {
         try {
@@ -414,11 +429,15 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           ) {
             runtime.embellishment?.setState(parsedEmb);
             setOrnamentRev((r) => r + 1);
-            if (parsedEmb.placements.length > 0) restoredAny = true;
+            if (!embellishmentStatesEqual(parsedEmb, defaultEmb0)) restoredAny = true;
           }
         } catch {
-          // Ignore malformed persisted ornament JSON
+          runtime.embellishment?.setState(defaultEmb0);
+          setOrnamentRev((r) => r + 1);
         }
+      } else if (defaultEmb0.placements.length > 0) {
+        runtime.embellishment?.setState(defaultEmb0);
+        setOrnamentRev((r) => r + 1);
       }
       if (restoredAny) setHasSavedOverride(true);
       await refreshAll('/src/project.lunar');
@@ -467,11 +486,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     async (projId: string, embState: EmbellishmentState) => {
       if (!opfsMountRef.current) return;
       const ornPath = `/workspace/projects/${projId}.ornaments.json`;
+      const defaultEmb = defaultEmbellishmentStateForExample(projId);
       try {
-        if (
-          embState.placements.length > 0 ||
-          Object.keys(embState.customAssets).length > 0
-        ) {
+        if (!embellishmentStatesEqual(embState, defaultEmb)) {
           await runtime.vfs.writeText(ornPath, JSON.stringify(embState, null, 2));
           setHasSavedOverride(true);
         } else if (await runtime.vfs.exists(ornPath)) {
@@ -1009,7 +1026,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     draftBaselineRef.current = null;
     runtime.patternEditor?.clearAllOverrides();
     setDraftRev((r) => r + 1);
-    runtime.embellishment?.setState(createEmptyEmbellishmentState());
+    const defaultEmb = defaultEmbellishmentStateForExample(nextId);
+    runtime.embellishment?.setState(defaultEmb);
     setOrnamentRev((r) => r + 1);
     setSelectedOrnamentId(null);
     setPinOrnamentTarget(null);
@@ -1067,7 +1085,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         ) {
           runtime.embellishment?.setState(parsedEmb);
           setOrnamentRev((r) => r + 1);
-          if (parsedEmb.placements.length > 0) hasSaved = true;
+          if (!embellishmentStatesEqual(parsedEmb, defaultEmb)) hasSaved = true;
         }
       } catch {
         // Ignore malformed persisted ornament JSON
@@ -1108,7 +1126,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     draftBaselineRef.current = null;
     runtime.patternEditor?.clearAllOverrides();
     setDraftRev((r) => r + 1);
-    runtime.embellishment?.setState(createEmptyEmbellishmentState());
+    runtime.embellishment?.setState(defaultEmbellishmentStateForExample(exampleId));
     setOrnamentRev((r) => r + 1);
     setSelectedOrnamentId(null);
     setPinOrnamentTarget(null);

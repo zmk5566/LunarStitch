@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import type { EmbellishmentPlacement } from '@lunarstitch/plugin-embellishment';
 import bodiceSource from '../../../examples/apparel/tailored-bodice-block.lunar?raw';
 import shortSleeveSource from '../../../examples/apparel/tailored-short-sleeve-top.lunar?raw';
 import mensWorkShirtSource from '../../../examples/apparel/mens-short-sleeve-work-shirt.lunar?raw';
@@ -18,6 +19,7 @@ export interface StudioExample {
   highlights: string[];
   craftNote: string;
   source: string;
+  defaultOrnaments?: EmbellishmentPlacement[];
 }
 
 export const STUDIO_EXAMPLES: StudioExample[] = [
@@ -40,14 +42,54 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
     label: 'Tailored Short-Sleeve Top',
     domain: 'apparel',
     description:
-      'Clean four-piece woven top featuring bell-curve set-in sleeves with ~10% sleeve-cap ease gathered smoothly into curved bodice armholes.',
+      'Four-piece slate chambray top with eased bell-curve set-in sleeves, pre-styled with a weighted antique-brass LunarStitch Emblem Badge on the chest and a sculpted ivory rosette near the neckline.',
     highlights: [
       'Eased set-in short sleeves fitted over sculpted half-arms',
-      'Underarm self-seams & turned-hem cuff finish',
-      'Independent sleeve & bodice panels ready for contrast styling',
+      'Pre-pinned Antique Brass LunarStitch Badge (16g) & Ivory Sculpted Rosette',
+      'Matching 2D EMBELLISH pin/sew registration marks & printable .STL export',
     ],
-    craftNote: 'Drag sleeve length or cuff width right on the 2D sleeve sloper to adjust proportions.',
+    craftNote:
+      'Open Details to adjust ornament size, rosette petals, finish, or click Pin on 3D / Upload .STL to add your own.',
     source: shortSleeveSource,
+    defaultOrnaments: [
+      {
+        id: 'orn_default_badge',
+        name: 'LunarStitch Emblem Badge',
+        kind: 'builtin',
+        presetId: 'lunarstitch_badge',
+        panel: 'front_bodice',
+        localXMm: 318,
+        localYMm: 330,
+        sizeMm: 36,
+        rotationDeg: 0,
+        liftMm: 0.5,
+        finish: 'antique_brass',
+        colorHex: '#d1a95c',
+        massGrams: 16,
+        mountKind: 'pin',
+      },
+      {
+        id: 'orn_default_rosette',
+        name: 'Sculpted Rosette Flower',
+        kind: 'builtin',
+        presetId: 'sculpted_rosette',
+        presetParams: {
+          petals: 8,
+          layers: 3,
+          bloom: 0.78,
+        },
+        panel: 'front_bodice',
+        localXMm: 164,
+        localYMm: 350,
+        sizeMm: 48,
+        rotationDeg: -10,
+        liftMm: 0.5,
+        finish: 'fabric_matte',
+        colorHex: '#f0e4d6',
+        massGrams: 6,
+        mountKind: 'sew',
+      },
+    ],
   },
   {
     id: 'mens-work-shirt',
