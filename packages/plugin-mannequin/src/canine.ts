@@ -683,20 +683,29 @@ export function generateParametricCanineMannequin(options: {
     );
   }
 
-  // 2c. Iconic Curled Shiba Tail (`maki-o`): lush wooden sickle-ring curling gracefully forward over the rump!
+  // 2c. Iconic Curled Shiba Tail (`maki-o`): rooted solidly inside the rounded upper croup/rump
+  // and sweeping seamlessly back-and-up into a plush wooden sickle-curl over the lower back!
   const tailSamples = [];
   const tailSteps = 22;
-  const tailRootY = withersH - rumpAxes.ry * 0.16;
-  const tailRootZ = zTailBase - 0.014 * s;
-  const curlR = 0.056 * s;
+  const rumpTopY = withersH - rumpAxes.ry * 0.14;
+  const tailRootY = rumpTopY;
+  const tailRootZ = zTailBase + 0.004 * s;
+  const curlR = 0.052 * s;
+  // First anchor sample sits 2.2cm deep inside the upper rump so the tail NEVER floats from any angle
+  tailSamples.push({
+    center: { x: 0, y: rumpTopY - 0.022 * s, z: zTailBase + 0.012 * s },
+    rx: 0.022 * s,
+    ry: 0.024 * s,
+    upHint: { x: 1, y: 0, z: 0 },
+  });
   for (let i = 0; i <= tailSteps; i += 1) {
     const t = i / tailSteps;
-    // Sweep from -0.25*PI (emerging back-up from rump) around top over back to +1.35*PI (curled tip over lower back!)
-    const ang = -0.35 * Math.PI + t * 1.55 * Math.PI;
-    const cy = tailRootY + curlR * 0.92 + Math.sin(ang) * curlR;
-    const cz = tailRootZ - curlR * 0.38 - Math.cos(ang) * curlR;
-    const cx = 0.009 * s * Math.sin(t * Math.PI); // charming subtle Shiba tail curl offset
-    const fluffy = 0.025 * s * (0.78 + 0.34 * Math.sin(t * Math.PI)) * (1 - 0.42 * t * t);
+    // Sweep smoothly from -0.48*PI (emerging straight out of upper croup) around back & crest to +1.16*PI over lower back!
+    const ang = -0.48 * Math.PI + t * 1.64 * Math.PI;
+    const cy = tailRootY + curlR * 0.86 + Math.sin(ang) * curlR;
+    const cz = tailRootZ - Math.cos(ang) * curlR;
+    const cx = 0.008 * s * Math.sin(t * Math.PI); // charming subtle Shiba tail curl offset
+    const fluffy = 0.024 * s * (0.82 + 0.30 * Math.sin(t * Math.PI)) * (1 - 0.42 * t * t);
     tailSamples.push({
       center: { x: cx, y: cy, z: cz },
       rx: fluffy * 0.92,
@@ -705,6 +714,8 @@ export function generateParametricCanineMannequin(options: {
     });
   }
   wood.addTube(tailSamples, 16, true, true);
+  // Subtle sculpted wooden tail-root fillet blending cleanly into the upper croup
+  wood.addSphere(0, rumpTopY - 0.010 * s, zTailBase - 0.003 * s, 0.021 * s, 0.021 * s, 0.024 * s, 10, 14);
 
   // 2d. Four Sculpted Atelier Wooden Legs + Rounded Paws touching `y = 0` + Sculpted Wood Ball Joints
   const neckColStart: Point3D = {
