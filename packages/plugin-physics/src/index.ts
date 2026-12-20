@@ -513,6 +513,28 @@ export class PhysicsService extends Service {
     return this.lastSnapshot;
   }
 
+  setClosureAdjustment(
+    closureName: string,
+    offsetMm: number,
+    stackThicknessMm?: number,
+  ): PhysicsFrameSnapshot | null {
+    const prevSnap = this.lastSnapshot;
+    if (!this.solver) {
+      this.activeSolverMode = 'interactive';
+      this.simMode = 'interactive';
+      this.initializeFromScene({ mode: 'interactive' });
+      const hydratedSolver = this.solver as UnifiedAvbdThinShellSolver | null;
+      if (hydratedSolver && prevSnap) {
+        hydratedSolver.hydrateFromPanelMeshes(prevSnap.panelMeshes, Math.max(1.0, prevSnap.simTimeSeconds));
+      }
+    }
+    const solver = this.solver;
+    if (!solver) return null;
+    solver.setClosureAdjustment(closureName, offsetMm, stackThicknessMm);
+    this.lastSnapshot = this.buildSnapshot(solver.getTelemetry(), false);
+    return this.lastSnapshot;
+  }
+
   getClosureStates(): ClosureLiveState[] {
     return this.solver?.getClosureStates() ?? [];
   }

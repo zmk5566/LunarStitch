@@ -151,14 +151,14 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
     label: 'Atelier Shiba Dog Coat',
     domain: 'apparel',
     description:
-      'Gender-neutral quadruped studio showcase: a classic three-piece Barbour-style British-olive twill dog coat with integrated front-chest wrap lobes fastening at center front, a contrasting oatmeal turn-down collar, matching olive deep-chest girth belt, dorsal cast-brass leash D-ring, and a sculpted Shiba Inu medallion badge mounted on a parametric Shiba Inu studio form.',
+      'Gender-neutral quadruped studio showcase: a trim three-piece Barbour-style British-olive twill dog coat with integrated front-chest wrap lobes, contrasting oatmeal turn-down collar, matching olive deep-chest girth belt, live-adjustable antique-brass metal tack buttons (3-slot keyhole tracks), dorsal cast-brass leash D-ring, and a sculpted Shiba Inu medallion badge mounted on a parametric Shiba Inu studio form.',
     highlights: [
       'Parametric Shiba Inu studio form (linen torso + Stockman wood head, ears, legs & curled tail)',
-      'Classic 3-piece Barbour pattern: dorsal saddle with integrated front chest wrap, contrast collar & girth belt',
-      'Interactive front-chest & belly brass clasps, dorsal leash D-ring & pre-pinned Shiba Badge',
+      'Trim 3-piece Barbour pattern with live-adjustable 3-slot antique-brass metal tack buttons',
+      'Live Fit Length & Shank sliders in Details, dorsal leash D-ring & pre-pinned Shiba Badge',
     ],
     craftNote:
-      'Switch between Small / Shiba M / Large in the 3D bar, click Open Clasp to unfasten the front chest & belly wraps, or customize the Shiba Badge in Details.',
+      'Open Details to snap the front chest & belly metal tack buttons between Tight / Standard / Loose (or drag Fit Length live in 3D).',
     source: shibaDogCoatSource,
     defaultOrnaments: [
       {
@@ -167,9 +167,9 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
         kind: 'builtin',
         presetId: 'shiba_badge',
         panel: 'coat_body',
-        localXMm: 108,
-        localYMm: 285,
-        sizeMm: 36,
+        localXMm: 98,
+        localYMm: 266,
+        sizeMm: 30,
         rotationDeg: -90,
         liftMm: 0.5,
         finish: 'antique_brass',

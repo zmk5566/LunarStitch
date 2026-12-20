@@ -506,7 +506,11 @@ export function buildSolverIrAndSeamAudit(params: {
       const pA = ir.panels[cl.panelA];
       const pB = ir.panels[cl.panelB];
       if (!pmA || !pmB || !pA || !pB) continue;
-      const locA = locatePointInPanelMesh2D(pmA, cl.localXA, cl.localYA);
+      const axisAng = cl.adjustAxisAngleRad ?? cl.angleRad;
+      const initOff = cl.activeOffsetMm ?? 0;
+      const effLocalXA = cl.localXA + Math.cos(axisAng) * initOff;
+      const effLocalYA = cl.localYA + Math.sin(axisAng) * initOff;
+      const locA = locatePointInPanelMesh2D(pmA, effLocalXA, effLocalYA);
       const locB = locatePointInPanelMesh2D(pmB, cl.localXB, cl.localYB);
       if (!locA || !locB) continue;
       const matA = ir.materials[pA.material];
@@ -542,6 +546,16 @@ export function buildSolverIrAndSeamAudit(params: {
         holdingForceN: cl.holdingForceN,
         captureRadiusM: Number((cl.captureRadiusMm * 0.001).toFixed(4)),
         initiallyClosed: cl.initiallyClosed,
+        localXA: cl.localXA,
+        localYA: cl.localYA,
+        ...(cl.adjustRangeMm && cl.adjustRangeMm > 0
+          ? {
+              adjustRangeMm: cl.adjustRangeMm,
+              slots: cl.slots ?? 3,
+              adjustAxisAngleRad: axisAng,
+              activeOffsetMm: initOff,
+            }
+          : {}),
       });
     }
   }

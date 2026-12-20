@@ -1,10 +1,10 @@
 lunarstitch 0.2;
 
-// Gender-Neutral Atelier Showcase: Classic 3-Piece Barbour-Style Collared Dog Coat
-// tailored to true Shiba Inu M proportions (54cm chest, 41cm back, 35cm neck).
-// Features a generous British-olive twill saddle covering the full back & ribcage
-// with sculpted leg clearance, a substantial contrast oatmeal turn-down collar,
-// a forward-set matching olive chest/belly girth belt tucked behind the front elbows,
+// Gender-Neutral Atelier Showcase: Trim 3-Piece Barbour-Style Collared Dog Coat
+// tailored to Shiba Inu M proportions (54cm chest, 41cm back, 35cm neck).
+// Features a sleek British-olive twill saddle with integrated front-chest wrap lobes,
+// a crisp contrast oatmeal turn-down collar, a matching olive deep-chest girth belt,
+// live-adjustable antique-brass metal tack buttons (工字扣) with 3-slot keyhole tracks,
 // dorsal cast-brass leash D-ring, and pre-mounted 3D Shiba Inu relief badge.
 project "Atelier Shiba Dog Coat" {
   units mm;
@@ -14,13 +14,13 @@ project "Atelier Shiba Dog Coat" {
   param neck_circ = 350mm;
   param back_len = 410mm;
 
-  param coat_width = 404mm;
-  param coat_length = 406mm;
-  param front_wrap_len = 128mm;
-  param front_wrap_width = 56mm;
-  param collar_depth = 60mm;
-  param belly_strap_len = 188mm;
-  param belly_strap_w = 58mm;
+  param coat_width = 368mm;
+  param coat_length = 382mm;
+  param front_wrap_len = 129mm;
+  param front_wrap_width = 46mm;
+  param collar_depth = 48mm;
+  param belly_strap_len = 268mm;
+  param belly_strap_w = 48mm;
   param sa = 10mm;
   param panel_gap = 56mm;
 
@@ -70,50 +70,49 @@ project "Atelier Shiba Dog Coat" {
     role = garment-trim;
   }
 
-  // Piece 1: Full-scale Barbour dorsal saddle covering 41cm back & 70% of deep ribcage,
-  // tapered gracefully over front elbows & hind thighs for unobstructed stride.
+  // Piece 1: Sleek Barbour dorsal saddle with integrated front-chest wrap lobes and sculpted leg clearance
   panel coat_body {
     shape = dog_coat_back;
     part = coat_shell;
     material = coat_twill;
     width = coat_width;
     height = coat_length;
-    neck_width = 204mm;
-    neck_drop = 36mm;
-    rump_width = 304mm;
-    front_width = 336mm;
+    neck_width = 192mm;
+    neck_drop = 32mm;
+    rump_width = 272mm;
+    front_width = 306mm;
     front_wrap_len = front_wrap_len;
     front_wrap_width = front_wrap_width;
-    strap_width = 50mm;
-    strap_y = 277mm;
+    strap_width = 42mm;
+    strap_y = 262mm;
     seam_allowance = sa;
     edge_finish = turned_hem;
     origin_x = 0mm;
     origin_y = 0mm;
     mannequin = shiba_form;
     body_zone = dog_back;
-    body_offset = 9mm;
+    body_offset = 7.5mm;
   }
 
-  // Piece 2: Generous contrasting oatmeal turn-down collar wrapping smoothly around the Shiba's neck
+  // Piece 2: Trim contrasting oatmeal turn-down collar wrapping smoothly around the Shiba's neck
   panel collar {
     shape = dog_collar;
     part = collar_unit;
     material = collar_trim;
-    width = 214mm;
+    width = 202mm;
     height = collar_depth;
-    curve_rise = 15mm;
-    outer_flare = 7mm;
+    curve_rise = 13mm;
+    outer_flare = 6mm;
     seam_allowance = sa;
     edge_finish = turned_hem;
     origin_x = coat_width + panel_gap;
     origin_y = coat_length - collar_depth;
     mannequin = shiba_form;
     body_zone = dog_collar;
-    body_offset = 9mm;
+    body_offset = 7.5mm;
   }
 
-  // Piece 3: Matching British-olive deep-chest girth belt placed cleanly behind the front elbows
+  // Piece 3: Matching British-olive deep-chest girth belt with 3-slot adjustable tack-button track
   panel belly_strap {
     shape = rounded_rect;
     part = belly_belt;
@@ -124,16 +123,16 @@ project "Atelier Shiba Dog Coat" {
     seam_allowance = sa;
     edge_finish = turned_hem;
     origin_x = coat_width + panel_gap;
-    origin_y = 180mm;
+    origin_y = 172mm;
     mannequin = shiba_form;
     body_zone = dog_belly_strap;
-    body_offset = 9mm;
+    body_offset = 7.5mm;
   }
 
   // Grainlines & center-back matching notches for 1:1 studio cutting
-  grainline coat_spine_grain { panel = coat_body;   length = 240mm; angle = 90deg; }
-  grainline collar_grain     { panel = collar;      length = 44mm;  angle = 90deg; }
-  grainline belly_grain      { panel = belly_strap; length = 128mm; angle = 0deg; }
+  grainline coat_spine_grain { panel = coat_body;   length = 220mm; angle = 90deg; }
+  grainline collar_grain     { panel = collar;      length = 34mm;  angle = 90deg; }
+  grainline belly_grain      { panel = belly_strap; length = 148mm; angle = 0deg; }
 
   notch neck_center_notch   { panel = coat_body; edge = neck;      fraction = 0.50; kind = single; }
   notch collar_center_notch { panel = collar;    edge = neck_seam; fraction = 0.50; kind = single; }
@@ -143,8 +142,8 @@ project "Atelier Shiba Dog Coat" {
     kind = d_ring;
     panel = coat_body;
     x = coat_width / 2;
-    y = coat_length - 110mm;
-    diameter = 22mm;
+    y = coat_length - 102mm;
+    diameter = 19mm;
     angle = 90deg;
     finish = antique_brass;
   }
@@ -153,18 +152,18 @@ project "Atelier Shiba Dog Coat" {
   hardware leash_rivet_l {
     kind = rivet;
     panel = coat_body;
-    x = coat_width / 2 - 14mm;
-    y = coat_length - 122mm;
-    diameter = 7mm;
+    x = coat_width / 2 - 12mm;
+    y = coat_length - 114mm;
+    diameter = 6mm;
     finish = antique_brass;
   }
 
   hardware leash_rivet_r {
     kind = rivet;
     panel = coat_body;
-    x = coat_width / 2 + 14mm;
-    y = coat_length - 122mm;
-    diameter = 7mm;
+    x = coat_width / 2 + 12mm;
+    y = coat_length - 114mm;
+    diameter = 6mm;
     finish = antique_brass;
   }
 
@@ -190,31 +189,41 @@ project "Atelier Shiba Dog Coat" {
     pitch = 3.2mm;
   }
 
-  // Interactive antique-brass snap fastening the integrated Barbour front chest wrap at center-front sternum!
+  // Live-adjustable antique-brass metal tack button (工字扣) fastening the front chest wrap with 3 keyhole slots
   closure chest_clasp {
-    kind = magnetic_snap;
+    kind = tack_button;
     panel_a = coat_body;
-    x_a = coat_width / 2 - 102mm - front_wrap_width / 2;
-    y_a = coat_length + front_wrap_len - 20mm;
+    x_a = coat_width / 2 - 96mm - front_wrap_width / 2;
+    y_a = coat_length + front_wrap_len - 24mm;
     panel_b = coat_body;
-    x_b = coat_width / 2 + 102mm + front_wrap_width / 2;
-    y_b = coat_length + front_wrap_len - 20mm;
-    diameter = 14mm;
-    holding_force = 18N;
+    x_b = coat_width / 2 + 96mm + front_wrap_width / 2;
+    y_b = coat_length + front_wrap_len - 24mm;
+    diameter = 12.5mm;
+    stack_thickness = 3.0mm;
+    adjust_range = 24mm;
+    slots = 3;
+    adjust_angle = 90deg;
+    angle = 0deg;
+    holding_force = 26N;
     finish = antique_brass;
   }
 
-  // Interactive antique-brass snap fastening the deep-chest girth belt flat onto the right flank
+  // Live-adjustable antique-brass metal tack button (工字扣) fastening the girth belt onto the right flank
   closure belly_clasp {
-    kind = magnetic_snap;
+    kind = tack_button;
     panel_a = belly_strap;
-    x_a = belly_strap_len - 14mm;
+    x_a = belly_strap_len - 28mm;
     y_a = belly_strap_w / 2;
     panel_b = coat_body;
     x_b = coat_width - 24mm;
-    y_b = 277mm;
-    diameter = 14mm;
-    holding_force = 18N;
+    y_b = 262mm;
+    diameter = 12.5mm;
+    stack_thickness = 3.0mm;
+    adjust_range = 28mm;
+    slots = 3;
+    adjust_angle = 0deg;
+    angle = 90deg;
+    holding_force = 26N;
     finish = antique_brass;
   }
 }

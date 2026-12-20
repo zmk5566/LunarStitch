@@ -38,6 +38,13 @@ export type AvbdWorkerRequest =
   | { type: 'moveGrab'; target: [number, number, number] }
   | { type: 'endGrab' }
   | { type: 'setAllClosuresEngaged'; id: number; engaged: boolean }
+  | {
+      type: 'setClosureAdjustment';
+      id: number;
+      closureName: string;
+      offsetMm: number;
+      stackThicknessMm?: number;
+    }
   | { type: 'reset'; id: number };
 
 export interface AvbdWorkerFramePayload {
@@ -244,6 +251,11 @@ if (typeof workerScope !== 'undefined' && typeof (globalThis as { postMessage?: 
       }
       if (msg.type === 'setAllClosuresEngaged') {
         solver.setAllClosuresEngaged(msg.engaged);
+        postTransfer({ type: 'frame', id: msg.id, frame: packFrame(solver) });
+        return;
+      }
+      if (msg.type === 'setClosureAdjustment') {
+        solver.setClosureAdjustment(msg.closureName, msg.offsetMm, msg.stackThicknessMm);
         postTransfer({ type: 'frame', id: msg.id, frame: packFrame(solver) });
         return;
       }

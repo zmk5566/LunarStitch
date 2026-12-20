@@ -614,7 +614,7 @@ export function buildScenePanelMeshes(
         // and the full coat length covers smoothly all the way to the tail root.
         const zBackFront = zWithers + 0.010;
         const zBackRear = zBackFront - coatHeightM;
-        const zBellyExact = zBackRear + coatStrapCenterY * 0.001;
+        const zBellyExact = zBackRear + (coatStrapCenterY - coatMinY) * 0.001;
         const zSafeMax = zWithers - 0.006;
         const zSafeMin = cSlices[0].z + 0.018;
         const zBrisketApex = cSlices[cSlices.length - 1].z;

@@ -112,9 +112,15 @@ export interface SeamBridgeSpec {
   isLeather: boolean;
 }
 
+export interface BoundClosureTrackSample {
+  offsetMm: number;
+  point: BoundSurfacePoint;
+  tangent: BoundSurfacePoint;
+}
+
 export interface BoundClosureVisual {
   name: string;
-  kind: 'magnetic_snap' | 'tuck_lock' | 'turn_lock' | 'button';
+  kind: 'magnetic_snap' | 'tuck_lock' | 'turn_lock' | 'button' | 'tack_button';
   panelA: string;
   pointA: BoundSurfacePoint;
   tangentA: BoundSurfacePoint;
@@ -130,6 +136,18 @@ export interface BoundClosureVisual {
   signB: number;
   colorHex: number;
   initiallyClosed: boolean;
+  /** Total adjustment span (mm) for multi-slot / live-adjustable closures. */
+  adjustRangeMm?: number;
+  /** Number of discrete keyhole buttonhole slots along the adjustment axis. */
+  slots?: number;
+  /** Initial offset along the adjustment axis (mm). */
+  activeOffsetMm?: number;
+  /** Initial hardware stack / shank thickness (mm). */
+  stackThicknessMm?: number;
+  /** Pre-bound dense samples along `panelA`'s adjustment track for smooth 0-alloc 60fps live sliding. */
+  trackSamplesA?: BoundClosureTrackSample[];
+  /** Pre-bound discrete keyhole slot centers on `panelA` so all spare slots display dark slits. */
+  slotPointsA?: BoundClosureTrackSample[];
 }
 
 export interface CompiledCraftVisuals {
@@ -1035,7 +1053,7 @@ export function compileCraftVisuals(
       }
     }
 
-    // 1c. First-class paired bag closures (`turn_lock` / `magnetic_snap`) bound to BOTH panels
+    // 1c. First-class paired closures (`turn_lock` / `tuck_lock` / `magnetic_snap` / `button` / `tack_button`) bound to BOTH panels
     for (const cl of Object.values(ir.closures ?? {})) {
       const pmA = meshByPanel.get(cl.panelA);
       const pmB = meshByPanel.get(cl.panelB);
@@ -1043,20 +1061,75 @@ export function compileCraftVisuals(
       const panelB = ir.panels[cl.panelB];
       if (!pmA || !pmB || !panelA || !panelB) continue;
 
-      const ptA = bindPoint2DToMesh(pmA, cl.localXA, cl.localYA);
-      const ptB = bindPoint2DToMesh(pmB, cl.localXB, cl.localYB);
-      if (!ptA || !ptB) continue;
+      const adjustRangeMm = Math.max(0, cl.adjustRangeMm ?? 0);
+      const halfAdjustMm = adjustRangeMm * 0.5;
+      const slotCount =
+        adjustRangeMm > 1e-3 ? Math.max(1, Math.min(7, cl.slots ?? 3)) : 1;
+      const axisAngle = cl.adjustAxisAngleRad ?? cl.angleRad;
+      const axX = Math.cos(axisAngle);
+      const axY = Math.sin(axisAngle);
+      const initOffsetMm = Math.max(
+        -halfAdjustMm,
+        Math.min(halfAdjustMm, cl.activeOffsetMm ?? 0),
+      );
 
       const ca = Math.cos(cl.angleRad);
       const sa = Math.sin(cl.angleRad);
-      const tanA =
-        bindPoint2DToMesh(pmA, cl.localXA + ca * 4.0, cl.localYA + sa * 4.0) ??
-        bindPoint2DToMesh(pmA, cl.localXA - ca * 4.0, cl.localYA - sa * 4.0) ??
-        ptA;
+      const bindSlotSample = (offsetMm: number): BoundClosureTrackSample | null => {
+        const lx = cl.localXA + axX * offsetMm;
+        const ly = cl.localYA + axY * offsetMm;
+        const pt = bindPoint2DToMesh(pmA, lx, ly);
+        if (!pt) return null;
+        const tan =
+          bindPoint2DToMesh(pmA, lx + ca * 3.5, ly + sa * 3.5) ??
+          bindPoint2DToMesh(pmA, lx + ca * 1.5, ly + sa * 1.5) ??
+          bindPoint2DToMesh(pmA, lx - ca * 3.5, ly - sa * 3.5) ??
+          pt;
+        return { offsetMm, point: pt, tangent: tan };
+      };
+
+      const initSampleA = bindSlotSample(initOffsetMm);
+      const ptB = bindPoint2DToMesh(pmB, cl.localXB, cl.localYB);
+      if (!initSampleA || !ptB) continue;
+      const ptA = initSampleA.point;
+      const tanA = initSampleA.tangent;
+
       const tanB =
         bindPoint2DToMesh(pmB, cl.localXB + ca * 4.0, cl.localYB + sa * 4.0) ??
         bindPoint2DToMesh(pmB, cl.localXB - ca * 4.0, cl.localYB - sa * 4.0) ??
         ptB;
+
+      // Pre-bind discrete keyhole slots and dense track samples for live 60fps length sliding
+      const slotOffsets: number[] = [];
+      if (adjustRangeMm > 1e-3 && slotCount > 1) {
+        for (let s = 0; s < slotCount; s += 1) {
+          slotOffsets.push(-halfAdjustMm + (s / (slotCount - 1)) * adjustRangeMm);
+        }
+      } else {
+        slotOffsets.push(initOffsetMm);
+      }
+
+      const slotPointsA: BoundClosureTrackSample[] = [];
+      let trackSamplesA: BoundClosureTrackSample[] | undefined;
+      if (adjustRangeMm > 1e-3) {
+        for (const off of slotOffsets) {
+          const sample = bindSlotSample(off);
+          if (sample) slotPointsA.push(sample);
+        }
+        const offsetSet = new Set<number>(slotOffsets.map((o) => Math.round(o * 100) / 100));
+        const denseSteps = Math.max(8, Math.ceil(adjustRangeMm / 2.0));
+        for (let k = 0; k <= denseSteps; k += 1) {
+          const off = -halfAdjustMm + (k / denseSteps) * adjustRangeMm;
+          offsetSet.add(Math.round(off * 100) / 100);
+        }
+        offsetSet.add(Math.round(initOffsetMm * 100) / 100);
+        const sortedOffsets = [...offsetSet].sort((a, b) => a - b);
+        trackSamplesA = [];
+        for (const off of sortedOffsets) {
+          const sample = bindSlotSample(off);
+          if (sample) trackSamplesA.push(sample);
+        }
+      }
 
       // Determine Stage-A outward normal orientation so B's outward face points toward A,
       // and A's outward face points away from B (exterior of flap!)
@@ -1109,11 +1182,14 @@ export function compileCraftVisuals(
         signB,
         colorHex: colorNum,
         initiallyClosed: cl.initiallyClosed,
+        ...(adjustRangeMm > 1e-3 ? { adjustRangeMm, slots: slotCount, trackSamplesA, slotPointsA } : {}),
+        activeOffsetMm: initOffsetMm,
+        stackThicknessMm: cl.stackThicknessMm,
       });
 
-      // For garment button closures (`kind === 'button'`), also compile the authentic
-      // stitched vertical keyhole buttonhole perimeter onto the outer overlapping placket (`panelA`)!
-      if (cl.kind === 'button') {
+      // For garment button & metal tack_button closures, compile authentic stitched keyhole
+      // buttonhole perimeters for EVERY slot along the adjustment track on `panelA`!
+      if (cl.kind === 'button' || cl.kind === 'tack_button') {
         const bhLen = Math.max(cl.diameterMm + 3.5, cl.holeDiameterMm);
         const halfL = bhLen * 0.5;
         const lipOffset = Math.max(1.4, cl.diameterMm * 0.14);
@@ -1123,53 +1199,58 @@ export function compileCraftVisuals(
         const py = ux;
         const segs = Math.max(6, Math.round(bhLen / 2.2));
         const nOff = 0.00048;
-        const threadHex = 0xd9a441;
-        for (const side of [-1, 1]) {
-          for (let k = 0; k < segs; k += 1) {
-            const s0 = -halfL + (k / segs) * bhLen;
-            const s1 = -halfL + ((k + 1) / segs) * bhLen;
-            const a = bindPoint2DToMesh(
-              pmA,
-              cl.localXA + ux * s0 + px * (lipOffset * side),
-              cl.localYA + uy * s0 + py * (lipOffset * side),
-            );
-            const b = bindPoint2DToMesh(
-              pmA,
-              cl.localXA + ux * s1 + px * (lipOffset * side),
-              cl.localYA + uy * s1 + py * (lipOffset * side),
-            );
+        const threadHex = cl.kind === 'tack_button' ? 0xd4a44a : 0xd9a441;
+        const bothSides = cl.kind === 'tack_button';
+        for (const slotOff of slotOffsets) {
+          const cx = cl.localXA + axX * slotOff;
+          const cy = cl.localYA + axY * slotOff;
+          for (const side of [-1, 1]) {
+            for (let k = 0; k < segs; k += 1) {
+              const s0 = -halfL + (k / segs) * bhLen;
+              const s1 = -halfL + ((k + 1) / segs) * bhLen;
+              const a = bindPoint2DToMesh(
+                pmA,
+                cx + ux * s0 + px * (lipOffset * side),
+                cy + uy * s0 + py * (lipOffset * side),
+              );
+              const b = bindPoint2DToMesh(
+                pmA,
+                cx + ux * s1 + px * (lipOffset * side),
+                cy + uy * s1 + py * (lipOffset * side),
+              );
+              if (a && b) {
+                stitches.push({
+                  panelName: panelA.name,
+                  start: a,
+                  end: b,
+                  radiusM: cl.kind === 'tack_button' ? 0.00058 : 0.00054,
+                  normalOffsetM: nOff,
+                  bothFaces: bothSides,
+                  slantRad: 0,
+                  colorHex: threadHex,
+                  kind: 'bartack',
+                });
+              }
+            }
+          }
+          for (const endSign of [-1, 1]) {
+            const ex = cx + ux * (halfL * endSign);
+            const ey = cy + uy * (halfL * endSign);
+            const a = bindPoint2DToMesh(pmA, ex - px * lipOffset, ey - py * lipOffset);
+            const b = bindPoint2DToMesh(pmA, ex + px * lipOffset, ey + py * lipOffset);
             if (a && b) {
               stitches.push({
                 panelName: panelA.name,
                 start: a,
                 end: b,
-                radiusM: 0.00054,
-                normalOffsetM: nOff,
-                bothFaces: false,
+                radiusM: cl.kind === 'tack_button' ? 0.00064 : 0.0006,
+                normalOffsetM: nOff + 0.00008,
+                bothFaces: bothSides,
                 slantRad: 0,
                 colorHex: threadHex,
                 kind: 'bartack',
               });
             }
-          }
-        }
-        for (const endSign of [-1, 1]) {
-          const ex = cl.localXA + ux * (halfL * endSign);
-          const ey = cl.localYA + uy * (halfL * endSign);
-          const a = bindPoint2DToMesh(pmA, ex - px * lipOffset, ey - py * lipOffset);
-          const b = bindPoint2DToMesh(pmA, ex + px * lipOffset, ey + py * lipOffset);
-          if (a && b) {
-            stitches.push({
-              panelName: panelA.name,
-              start: a,
-              end: b,
-              radiusM: 0.0006,
-              normalOffsetM: nOff + 0.00008,
-              bothFaces: false,
-              slantRad: 0,
-              colorHex: threadHex,
-              kind: 'bartack',
-            });
           }
         }
       }
@@ -2206,17 +2287,27 @@ export interface ClosureMeshEntry {
   partA: THREE.Mesh;
   partB: THREE.Mesh;
   latchMesh?: THREE.Mesh;
+  /** Additional dark keyhole slit meshes for multi-slot adjustable closures (`slots > 1`). */
+  extraSlitMeshes?: THREE.Mesh[];
+}
+
+export interface LiveClosureVisualState {
+  engaged: boolean;
+  activeOffsetMm?: number;
+  stackThicknessMm?: number;
 }
 
 /**
- * Updates all 3D closure hardware meshes (`turn_lock` bezel + rotating latch bar; `magnetic_snap`
- * stud + socket) in-place at 60fps from live deformed panel positions, normals, and engaged state!
+ * Updates all 3D closure hardware meshes (`turn_lock` bezel + rotating latch bar; `tuck_lock`;
+ * `magnetic_snap` stud + socket; `button` & live-adjustable `tack_button` with multi-slot keyholes)
+ * in-place at 60fps from live deformed panel positions, normals, and engaged/offset state!
  */
 export function updateClosureVisualMeshes(
   entries: ClosureMeshEntry[],
   panelMeshesByName: Map<string, PanelMesh3D>,
   normalsByPanel: Map<string, Float32Array>,
   engagedByName: Map<string, boolean>,
+  liveStateByName?: Map<string, LiveClosureVisualState>,
 ): void {
   const _nA = new THREE.Vector3();
   const _nB = new THREE.Vector3();
@@ -2224,12 +2315,53 @@ export function updateClosureVisualMeshes(
   const _tB = new THREE.Vector3();
   const _posA = new THREE.Vector3();
   const _posB = new THREE.Vector3();
+  const _posA2 = new THREE.Vector3();
+  const _nA2 = new THREE.Vector3();
+  const _tA2 = new THREE.Vector3();
+  const _slotPos = new THREE.Vector3();
+  const _slotNorm = new THREE.Vector3();
+  const _slotTan = new THREE.Vector3();
   const _xAxis = new THREE.Vector3();
   const _zAxis = new THREE.Vector3();
   const _rot = new THREE.Matrix4();
   const _q = new THREE.Quaternion();
   const _qSpin = new THREE.Quaternion();
   const _yAxis = new THREE.Vector3(0, 1, 0);
+
+  const evalTrackSampleAt = (
+    samples: BoundClosureTrackSample[],
+    offsetMm: number,
+    positions: number[] | Float32Array,
+    norms: Float32Array,
+    outPos: THREE.Vector3,
+    outNorm: THREE.Vector3,
+    outTan: THREE.Vector3,
+  ): void => {
+    const n = samples.length;
+    if (n === 1 || offsetMm <= samples[0].offsetMm) {
+      evalBoundPoint(samples[0].point, positions, norms, outPos, outNorm);
+      evalBoundPoint(samples[0].tangent, positions, norms, outTan, _p1);
+      return;
+    }
+    if (offsetMm >= samples[n - 1].offsetMm) {
+      evalBoundPoint(samples[n - 1].point, positions, norms, outPos, outNorm);
+      evalBoundPoint(samples[n - 1].tangent, positions, norms, outTan, _p1);
+      return;
+    }
+    let hi = 1;
+    while (hi < n - 1 && samples[hi].offsetMm < offsetMm) hi += 1;
+    const s0 = samples[hi - 1];
+    const s1 = samples[hi];
+    const span = Math.max(1e-6, s1.offsetMm - s0.offsetMm);
+    const t = Math.max(0, Math.min(1, (offsetMm - s0.offsetMm) / span));
+    evalBoundPoint(s0.point, positions, norms, outPos, outNorm);
+    evalBoundPoint(s0.tangent, positions, norms, outTan, _p1);
+    evalBoundPoint(s1.point, positions, norms, _posA2, _nA2);
+    evalBoundPoint(s1.tangent, positions, norms, _tA2, _p1);
+    outPos.lerp(_posA2, t);
+    outNorm.lerp(_nA2, t).normalize();
+    outTan.lerp(_tA2, t);
+  };
 
   const orientOnSurface = (
     mesh: THREE.Mesh,
@@ -2270,42 +2402,102 @@ export function updateClosureVisualMeshes(
   };
 
   for (const entry of entries) {
-    const { spec, partA, partB, latchMesh } = entry;
+    const { spec, partA, partB, latchMesh, extraSlitMeshes } = entry;
     const pmA = panelMeshesByName.get(spec.panelA);
     const pmB = panelMeshesByName.get(spec.panelB);
     const normsA = normalsByPanel.get(spec.panelA);
     const normsB = normalsByPanel.get(spec.panelB);
     if (!pmA || !pmB || !normsA || !normsB) continue;
 
-    evalBoundPoint(spec.pointA, pmA.positions, normsA, _posA, _nA);
-    evalBoundPoint(spec.tangentA, pmA.positions, normsA, _tA, _p1);
+    const liveState = liveStateByName?.get(spec.name);
+    const activeOffsetMm = liveState?.activeOffsetMm ?? spec.activeOffsetMm ?? 0;
+    const stackThicknessMm = liveState?.stackThicknessMm ?? spec.stackThicknessMm ?? 3.0;
+
+    if (spec.trackSamplesA && spec.trackSamplesA.length > 0) {
+      evalTrackSampleAt(spec.trackSamplesA, activeOffsetMm, pmA.positions, normsA, _posA, _nA, _tA);
+    } else {
+      evalBoundPoint(spec.pointA, pmA.positions, normsA, _posA, _nA);
+      evalBoundPoint(spec.tangentA, pmA.positions, normsA, _tA, _p1);
+    }
     evalBoundPoint(spec.pointB, pmB.positions, normsB, _posB, _nB);
     evalBoundPoint(spec.tangentB, pmB.positions, normsB, _tB, _p1);
     _nA.multiplyScalar(spec.signA);
     _nB.multiplyScalar(spec.signB);
 
-    const engaged = engagedByName.get(spec.name) ?? spec.initiallyClosed;
+    const engaged = liveState?.engaged ?? engagedByName.get(spec.name) ?? spec.initiallyClosed;
     const r = spec.radiusM;
 
-    if (spec.kind === 'button') {
-      // Authentic "扣上" (button-through-buttonhole) craft:
-      // - `partA` (dark keyhole buttonhole slit): always sits flush on outer face of `panelA` (`front_left`)
-      // - `partB` (sculpted 4-hole shirt button):
-      //     * Engaged (扣上!): passes THROUGH the buttonhole to sit proudly on the OUTER face of `panelA`
-      //       framed by the stitched vertical buttonhole above & below!
-      //     * Open (解开!): retracts cleanly onto its home face on the inner `panelB` (`front_right`),
-      //       exposing both the empty vertical buttonhole on `front_left` and the buttons on `front_right`!
-      orientOnSurface(partA, _posA, _nA, _tA, spec.normalOffsetAM + 0.00012, r, r, 0);
-      if (engaged) {
-        orientOnSurface(partB, _posA, _nA, _tA, spec.normalOffsetAM + 0.0009, r, r, 0);
-        if (latchMesh) {
-          latchMesh.visible = true;
-          orientOnSurface(latchMesh, _posA, _nA, _tA, spec.normalOffsetAM + 0.00005, r, r, 0);
+    if (spec.kind === 'button' || spec.kind === 'tack_button') {
+      // Position dark keyhole buttonhole slit(s) firmly on every slot of `panelA`:
+      const slotsA = spec.slotPointsA;
+      if (slotsA && slotsA.length > 0) {
+        evalBoundPoint(slotsA[0].point, pmA.positions, normsA, _slotPos, _slotNorm);
+        evalBoundPoint(slotsA[0].tangent, pmA.positions, normsA, _slotTan, _p1);
+        _slotNorm.multiplyScalar(spec.signA);
+        orientOnSurface(partA, _slotPos, _slotNorm, _slotTan, spec.normalOffsetAM + 0.00014, r, r, 0);
+        if (extraSlitMeshes) {
+          for (let s = 1; s < slotsA.length && s - 1 < extraSlitMeshes.length; s += 1) {
+            evalBoundPoint(slotsA[s].point, pmA.positions, normsA, _slotPos, _slotNorm);
+            evalBoundPoint(slotsA[s].tangent, pmA.positions, normsA, _slotTan, _p1);
+            _slotNorm.multiplyScalar(spec.signA);
+            orientOnSurface(
+              extraSlitMeshes[s - 1],
+              _slotPos,
+              _slotNorm,
+              _slotTan,
+              spec.normalOffsetAM + 0.00014,
+              r,
+              r,
+              0,
+            );
+          }
         }
       } else {
-        orientOnSurface(partB, _posB, _nB, _tB, spec.normalOffsetBM + 0.0004, r, r, 0);
-        if (latchMesh) {
-          latchMesh.visible = false;
+        orientOnSurface(partA, _posA, _nA, _tA, spec.normalOffsetAM + 0.00012, r, r, 0);
+      }
+
+      if (spec.kind === 'tack_button') {
+        // Authentic exposed Metal Tack Button (工字扣):
+        // Sculpted antique-brass coin-bevelled cap + built-in shank passing proudly through the active
+        // keyhole buttonhole on `panelA` when fastened (sliding cleanly along the multi-slot track!).
+        const shankScale = Math.max(0.65, Math.min(2.0, stackThicknessMm / 3.0));
+        const capH = r * 0.72;
+        if (engaged) {
+          const liftM = spec.normalOffsetAM + Math.max(0.0006, (stackThicknessMm - 2.2) * 0.00035);
+          orientOnSurface(partB, _posA, _nA, _tA, liftM, r, capH, 0);
+          if (latchMesh) {
+            latchMesh.visible = true;
+            orientOnSurface(
+              latchMesh,
+              _posA,
+              _nA,
+              _tA,
+              spec.normalOffsetAM + 0.00005,
+              r * 0.92,
+              r * shankScale,
+              0,
+            );
+          }
+        } else {
+          // Retracts cleanly onto its riveted home stud on `panelB`, exposing all empty keyhole slots on `panelA`!
+          orientOnSurface(partB, _posB, _nB, _tB, spec.normalOffsetBM + 0.00035, r, capH, 0);
+          if (latchMesh) {
+            latchMesh.visible = false;
+          }
+        }
+      } else {
+        // Authentic "扣上" (4-hole shirt button-through-buttonhole) craft
+        if (engaged) {
+          orientOnSurface(partB, _posA, _nA, _tA, spec.normalOffsetAM + 0.0009, r, r, 0);
+          if (latchMesh) {
+            latchMesh.visible = true;
+            orientOnSurface(latchMesh, _posA, _nA, _tA, spec.normalOffsetAM + 0.00005, r, r, 0);
+          }
+        } else {
+          orientOnSurface(partB, _posB, _nB, _tB, spec.normalOffsetBM + 0.0004, r, r, 0);
+          if (latchMesh) {
+            latchMesh.visible = false;
+          }
         }
       }
     } else if (spec.kind === 'tuck_lock') {

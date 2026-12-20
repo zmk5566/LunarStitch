@@ -1541,14 +1541,18 @@ export function Viewport3D({
         zipperSliderMeshRef.current = zipperSliderInst;
       }
 
-      // Layer 4b: First-class paired bag closures (`turn_lock` bezel + rotating thumb-turn latch;
-      //           `magnetic_snap` socket + stud), bound live to both panel surfaces!
+      // Layer 4b: First-class paired closures (`turn_lock`, `tuck_lock`, `magnetic_snap`,
+      //           `button`, and live-adjustable `tack_button` with multi-slot keyhole buttonholes)!
       if (craft.closures.length > 0) {
         const engagedMap = new Map<string, boolean>(
           (physicsSnapshot?.closureStates ?? []).map((s) => [s.name, s.engaged]),
         );
+        const liveStateMap = new Map(
+          (physicsSnapshot?.closureStates ?? []).map((s) => [s.name, s]),
+        );
         for (const cl of craft.closures) {
-          if (cl.kind === 'button') {
+          if (cl.kind === 'button' || cl.kind === 'tack_button') {
+            const isTack = cl.kind === 'tack_button';
             const slitMat = new THREE.MeshStandardMaterial({
               color: 0x1b2018,
               roughness: 0.94,
@@ -1556,19 +1560,31 @@ export function Viewport3D({
             });
             const btnMat = new THREE.MeshPhysicalMaterial({
               color: cl.colorHex,
-              metalness: 0.56,
-              roughness: 0.3,
-              clearcoat: 0.48,
-              clearcoatRoughness: 0.18,
+              metalness: isTack ? 0.78 : 0.56,
+              roughness: isTack ? 0.24 : 0.3,
+              clearcoat: isTack ? 0.62 : 0.48,
+              clearcoatRoughness: isTack ? 0.14 : 0.18,
             });
             const shankMat = new THREE.MeshStandardMaterial({
-              color: 0x3b3124,
-              roughness: 0.85,
-              metalness: 0.05,
+              color: isTack ? cl.colorHex : 0x3b3124,
+              roughness: isTack ? 0.32 : 0.85,
+              metalness: isTack ? 0.72 : 0.05,
             });
-            const slitMesh = new THREE.Mesh(createButtonholeSlitGeometry(), slitMat);
+            const slitGeo = createButtonholeSlitGeometry();
+            const slitMesh = new THREE.Mesh(slitGeo, slitMat);
             slitMesh.renderOrder = 11;
-            const buttonMesh = new THREE.Mesh(createShirtButtonGeometry(), btnMat);
+            const extraSlitMeshes: THREE.Mesh[] = [];
+            const slotCount = cl.slotPointsA?.length ?? 1;
+            for (let s = 1; s < slotCount; s += 1) {
+              const extra = new THREE.Mesh(slitGeo, slitMat);
+              extra.renderOrder = 11;
+              group.add(extra);
+              extraSlitMeshes.push(extra);
+            }
+            const buttonMesh = new THREE.Mesh(
+              isTack ? createTackButtonGeometry() : createShirtButtonGeometry(),
+              btnMat,
+            );
             buttonMesh.renderOrder = 13;
             const shankMesh = new THREE.Mesh(createButtonShankGeometry(), shankMat);
             shankMesh.renderOrder = 12;
@@ -1578,6 +1594,7 @@ export function Viewport3D({
               partA: slitMesh,
               partB: buttonMesh,
               latchMesh: shankMesh,
+              ...(extraSlitMeshes.length > 0 ? { extraSlitMeshes } : {}),
             });
             continue;
           }
@@ -1632,6 +1649,7 @@ export function Viewport3D({
           panelMeshDataMapRef.current,
           baseNormalsByPanel,
           engagedMap,
+          liveStateMap,
         );
       }
 
@@ -1882,11 +1900,15 @@ export function Viewport3D({
         const engagedMap = new Map<string, boolean>(
           (physicsSnapshot?.closureStates ?? []).map((s) => [s.name, s.engaged]),
         );
+        const liveStateMap = new Map(
+          (physicsSnapshot?.closureStates ?? []).map((s) => [s.name, s]),
+        );
         updateClosureVisualMeshes(
           closureMeshListRef.current,
           panelMeshDataMapRef.current,
           baseNormalsByPanel,
           engagedMap,
+          liveStateMap,
         );
       }
     }
@@ -2317,25 +2339,36 @@ export function Viewport3D({
           )}
           {hasClosures && (mannequin || bagArrangement === '3d') && (() => {
             const closureVals = Object.values(ir?.closures ?? {});
+            const anyTackButton = closureVals.some((c) => c.kind === 'tack_button');
             const anyButton = closureVals.some((c) => c.kind === 'button');
             const anyMagnetic = closureVals.some((c) => c.kind === 'magnetic_snap');
-            const label = anyButton ? 'Buttons' : anyMagnetic ? 'Snap' : 'Tuck-Lock';
+            const label = anyTackButton
+              ? 'Tack Button'
+              : anyButton
+                ? 'Buttons'
+                : anyMagnetic
+                  ? 'Snap'
+                  : 'Tuck-Lock';
             return (
               <button
                 className={closuresEngagedCount > 0 ? 'primary' : ''}
                 onClick={onToggleClosures}
                 title={
-                  anyButton
+                  anyTackButton
                     ? closuresEngagedCount > 0
-                      ? 'Shirt buttons fastened — click to unbutton (or pull placket open in Live mode)'
-                      : 'Shirt buttons unbuttoned — click to button up'
-                    : anyMagnetic
+                      ? 'Metal tack buttons fastened — click to unfasten (or adjust fit length in Details)'
+                      : 'Metal tack buttons unfastened — click to fasten'
+                    : anyButton
                       ? closuresEngagedCount > 0
-                        ? 'Magnetic snaps closed — click to open'
-                        : 'Magnetic snaps open — click to close'
-                      : closuresEngagedCount > 0
-                        ? 'Mechanical tuck-locks latched — click to unlock'
-                        : 'Mechanical tuck-locks unlocked — click to latch'
+                        ? 'Shirt buttons fastened — click to unbutton (or pull placket open in Live mode)'
+                        : 'Shirt buttons unbuttoned — click to button up'
+                      : anyMagnetic
+                        ? closuresEngagedCount > 0
+                          ? 'Magnetic snaps closed — click to open'
+                          : 'Magnetic snaps open — click to close'
+                        : closuresEngagedCount > 0
+                          ? 'Mechanical tuck-locks latched — click to unlock'
+                          : 'Mechanical tuck-locks unlocked — click to latch'
                 }
               >
                 {label}: {closuresEngagedCount > 0 ? 'Closed' : 'Open'}

@@ -274,7 +274,7 @@ export interface CompiledHardware {
   };
 }
 
-export type ClosureKind = 'magnetic_snap' | 'tuck_lock' | 'turn_lock' | 'button';
+export type ClosureKind = 'magnetic_snap' | 'tuck_lock' | 'turn_lock' | 'button' | 'tack_button';
 
 export interface CompiledClosure {
   name: string;
@@ -309,6 +309,14 @@ export interface CompiledClosure {
   colorHex: string;
   /** Whether the closure starts engaged/closed. */
   initiallyClosed: boolean;
+  /** Optional live-adjustable strap/buttonhole travel range in mm (e.g. 24mm => ±12mm). */
+  adjustRangeMm?: number;
+  /** Optional number of discrete buttonhole slots marked across `adjustRangeMm` (e.g. 3 for Tight/Std/Loose). */
+  slots?: number;
+  /** Direction angle (radians in 2D panel coords) along which positive offset lengthens/loosens the closure on panelA. */
+  adjustAxisAngleRad?: number;
+  /** Initial adjustment offset in mm along `adjustAxisAngleRad` (-range/2 = tighter, +range/2 = looser). */
+  activeOffsetMm?: number;
 }
 
 export interface CompiledOverlay {
@@ -794,6 +802,17 @@ export interface SolverClosurePair {
   holdingForceN: number;
   captureRadiusM: number;
   initiallyClosed: boolean;
+  /** Base 2D panel-local coordinates (mm) on panelA for live re-anchoring along `adjustAxisAngleRad`. */
+  localXA?: number;
+  localYA?: number;
+  /** Optional total adjustment range in mm (±range/2 along `adjustAxisAngleRad`). */
+  adjustRangeMm?: number;
+  /** Optional discrete buttonhole slot count across `adjustRangeMm`. */
+  slots?: number;
+  /** Optional 2D adjustment axis angle in radians on panelA. */
+  adjustAxisAngleRad?: number;
+  /** Initial active offset in mm along `adjustAxisAngleRad`. */
+  activeOffsetMm?: number;
 }
 
 export interface SolverPinnedGroup {

@@ -354,7 +354,51 @@ export function exportTiledPdf(
         for (const item of scope.closures) {
           const { closure, side, point } = item;
           const rMm = Math.max(4, closure.diameterMm * 0.5);
-          if (closure.kind === 'tuck_lock') {
+          if (closure.kind === 'button' || closure.kind === 'tack_button') {
+            if (side === 'a') {
+              const halfL = Math.max(5.5, closure.holeDiameterMm * 0.5);
+              const ca = Math.cos(closure.angleRad);
+              const sa = Math.sin(closure.angleRad);
+              const slotCount =
+                closure.adjustRangeMm && closure.adjustRangeMm > 0 ? Math.max(1, closure.slots ?? 3) : 1;
+              const rangeMm = closure.adjustRangeMm ?? 0;
+              const axisAng = closure.adjustAxisAngleRad ?? closure.angleRad;
+              const ax = Math.cos(axisAng);
+              const ay = Math.sin(axisAng);
+              for (let si = 0; si < slotCount; si += 1) {
+                const off =
+                  slotCount > 1
+                    ? -rangeMm * 0.5 + (si / (slotCount - 1)) * rangeMm
+                    : (closure.activeOffsetMm ?? 0);
+                const cx = point.x + ax * off;
+                const cy = point.y + ay * off;
+                ops.push(
+                  strokePolyline(
+                    [
+                      { x: cx - ca * halfL, y: cy - sa * halfL },
+                      { x: cx + ca * halfL, y: cy + sa * halfL },
+                    ],
+                    toPtX,
+                    toPtY,
+                    false,
+                  ),
+                );
+                ops.push(
+                  pdfCirclePath(
+                    toPtX(cx + ca * halfL * 0.72),
+                    toPtY(cy + sa * halfL * 0.72),
+                    Math.max(1.1, rMm * 0.22) * MM_TO_PT,
+                  ),
+                );
+              }
+            } else {
+              ops.push(pdfCirclePath(toPtX(point.x), toPtY(point.y), rMm * MM_TO_PT));
+              if (closure.kind === 'tack_button') {
+                ops.push(pdfCirclePath(toPtX(point.x), toPtY(point.y), rMm * 0.76 * MM_TO_PT));
+                ops.push(pdfCirclePath(toPtX(point.x), toPtY(point.y), Math.max(1.2, rMm * 0.24) * MM_TO_PT));
+              }
+            }
+          } else if (closure.kind === 'tuck_lock') {
             const halfW = rMm * 0.9;
             const topH = side === 'a' ? rMm * 0.72 : rMm * 0.55;
             const botH = rMm * 1.02;

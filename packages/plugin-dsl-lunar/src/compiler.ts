@@ -503,7 +503,7 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     const props = block.properties;
     const kind = oneOf(
       String(props.kind ?? 'magnetic_snap'),
-      ['magnetic_snap', 'tuck_lock', 'turn_lock', 'button'] as const,
+      ['magnetic_snap', 'tuck_lock', 'turn_lock', 'button', 'tack_button'] as const,
       `closure ${block.name}.kind`,
     ) as ClosureKind;
 
@@ -536,7 +536,8 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
       );
     }
 
-    const isMechanical = kind === 'tuck_lock' || kind === 'turn_lock' || kind === 'button';
+    const isButtonLike = kind === 'button' || kind === 'tack_button';
+    const isMechanical = kind === 'tuck_lock' || kind === 'turn_lock' || isButtonLike;
     const diameterMm =
       props.diameter !== undefined
         ? positiveLengthMm(props.diameter, `closure ${block.name}.diameter`)
@@ -544,9 +545,11 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
           ? 22
           : kind === 'turn_lock'
             ? 20
-            : kind === 'button'
-              ? 13.5
-              : 14;
+            : kind === 'tack_button'
+              ? 13
+              : kind === 'button'
+                ? 13.5
+                : 14;
     const holeDiameterMm =
       props.hole_diameter !== undefined
         ? nonNegativeLengthMm(props.hole_diameter, `closure ${block.name}.hole_diameter`)
@@ -554,13 +557,13 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
           ? 3.0
           : kind === 'turn_lock'
             ? 8
-            : kind === 'button'
+            : isButtonLike
               ? Number((diameterMm + 4.5).toFixed(1))
               : 3.5;
     const prongSpacingMm =
       props.prong_spacing !== undefined
         ? positiveLengthMm(props.prong_spacing, `closure ${block.name}.prong_spacing`)
-        : kind === 'button'
+        : isButtonLike
           ? 3.2
           : isMechanical
             ? Math.max(10, diameterMm * 0.64)
@@ -568,11 +571,13 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     const holdingForceN =
       props.holding_force !== undefined
         ? positiveForceN(props.holding_force, `closure ${block.name}.holding_force`)
-        : kind === 'button'
-          ? 32
-          : isMechanical
-            ? 45
-            : 12;
+        : kind === 'tack_button'
+          ? 28
+          : kind === 'button'
+            ? 32
+            : isMechanical
+              ? 45
+              : 12;
     const captureRadiusMm =
       props.capture_radius !== undefined
         ? positiveLengthMm(props.capture_radius, `closure ${block.name}.capture_radius`)
@@ -582,17 +587,41 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     const stackThicknessMm =
       props.stack_thickness !== undefined
         ? nonNegativeLengthMm(props.stack_thickness, `closure ${block.name}.stack_thickness`)
-        : kind === 'button'
-          ? 1.8
-          : isMechanical
-            ? 3.4
-            : 2.6;
+        : kind === 'tack_button'
+          ? 3.0
+          : kind === 'button'
+            ? 1.8
+            : isMechanical
+              ? 3.4
+              : 2.6;
     const angleRad =
       props.angle !== undefined
         ? expectDimension(props.angle, 'angle', `closure ${block.name}.angle`)
         : kind === 'button'
           ? Math.PI * 0.5
           : 0;
+    const adjustRangeMm =
+      props.adjust_range !== undefined
+        ? nonNegativeLengthMm(props.adjust_range, `closure ${block.name}.adjust_range`)
+        : 0;
+    const slotsRaw =
+      props.slots !== undefined
+        ? Math.round(nonNegativeScalar(props.slots, `closure ${block.name}.slots`))
+        : adjustRangeMm > 0
+          ? 3
+          : 1;
+    const slots = Math.max(1, Math.min(7, slotsRaw));
+    const adjustAxisAngleRad =
+      props.adjust_angle !== undefined
+        ? expectDimension(props.adjust_angle, 'angle', `closure ${block.name}.adjust_angle`)
+        : angleRad;
+    const activeOffsetRaw =
+      props.active_offset !== undefined
+        ? lengthMm(props.active_offset, `closure ${block.name}.active_offset`)
+        : 0;
+    const halfAdjust = adjustRangeMm * 0.5;
+    const activeOffsetMm =
+      adjustRangeMm > 0 ? Math.max(-halfAdjust, Math.min(halfAdjust, activeOffsetRaw)) : 0;
     const finishRaw = String(props.finish ?? 'antique_brass');
     const colorHex = /^#[0-9a-fA-F]{6}$/.test(finishRaw)
       ? finishRaw.toUpperCase()
@@ -618,11 +647,19 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
       prongSpacingMm: Number(prongSpacingMm.toFixed(2)),
       holdingForceN,
       captureRadiusMm,
-      stackThicknessMm,
-      angleRad,
+      stackThicknessMm: Number(stackThicknessMm.toFixed(2)),
+      angleRad: Number(angleRad.toFixed(4)),
       finish: finishRaw,
       colorHex,
       initiallyClosed,
+      ...(adjustRangeMm > 0
+        ? {
+            adjustRangeMm: Number(adjustRangeMm.toFixed(2)),
+            slots,
+            adjustAxisAngleRad: Number(adjustAxisAngleRad.toFixed(4)),
+            activeOffsetMm: Number(activeOffsetMm.toFixed(2)),
+          }
+        : {}),
     };
   }
 

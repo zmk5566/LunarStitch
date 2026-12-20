@@ -305,37 +305,91 @@ export function exportLayeredSvg(
     const halfProng = cl.prongSpacingMm * 0.5;
     const slitHalf = 1.6;
 
-    if (cl.kind === 'button') {
-      // First-class garment button closure:
-      // - Side A (outer placket, e.g. front_left): authentic tailored vertical keyhole buttonhole symbol
-      // - Side B (inner placket, e.g. front_right): 4-hole button placement circle + cross-stitch X mark
+    if (cl.kind === 'button' || cl.kind === 'tack_button') {
+      // First-class garment button / metal tack-button closure:
+      // - Side A (outer overlap): tailored keyhole buttonhole(s) — draws all `slots` along `adjustAxisAngleRad`!
+      // - Side B (inner panel): 4-hole button mark (`button`) or concentric tack-button cap + rivet punch (`tack_button`)
       if (side === 'a') {
-        const halfL = Math.max(6, cl.holeDiameterMm * 0.5);
-        const lipR = Math.max(1.5, cl.diameterMm * 0.13);
+        const halfL = Math.max(5.5, cl.holeDiameterMm * 0.5);
+        const lipR = Math.max(1.4, cl.diameterMm * 0.13);
+        const slotCount = cl.adjustRangeMm && cl.adjustRangeMm > 0 ? Math.max(1, cl.slots ?? 3) : 1;
+        const rangeMm = cl.adjustRangeMm ?? 0;
+        const axisAng = cl.adjustAxisAngleRad ?? cl.angleRad;
+        const ax = Math.cos(axisAng);
+        const ay = Math.sin(axisAng);
+        for (let si = 0; si < slotCount; si += 1) {
+          const off =
+            slotCount > 1 ? -rangeMm * 0.5 + (si / (slotCount - 1)) * rangeMm : (cl.activeOffsetMm ?? 0);
+          const ox = ax * off;
+          const oy = ay * off;
+          const sxform = (lx: number, ly: number): Point2D => {
+            const p = xform(lx, ly);
+            return { x: p.x + ox, y: p.y + oy };
+          };
+          hardwareElements.push(
+            {
+              id: `cl-bh-slit-${cl.name}-${side}-${si}`,
+              kind: 'line',
+              points: [sxform(-halfL, 0), sxform(halfL, 0)],
+              attributes: attrs,
+            },
+            {
+              id: `cl-bh-bar0-${cl.name}-${side}-${si}`,
+              kind: 'line',
+              points: [sxform(-halfL, -lipR * 1.15), sxform(-halfL, lipR * 1.15)],
+              attributes: attrs,
+            },
+            {
+              id: `cl-bh-bar1-${cl.name}-${side}-${si}`,
+              kind: 'line',
+              points: [sxform(halfL, -lipR * 1.15), sxform(halfL, lipR * 1.15)],
+              attributes: attrs,
+            },
+            {
+              id: `cl-bh-eye-${cl.name}-${side}-${si}`,
+              kind: 'circle',
+              center: sxform(halfL * 0.72, 0),
+              radius: lipR * 0.78,
+              attributes: attrs,
+            },
+          );
+        }
+      } else if (cl.kind === 'tack_button') {
+        const outerR = cl.diameterMm * 0.5;
+        const bezelR = outerR * 0.76;
+        const punchR = Math.max(1.2, Math.min(2.0, outerR * 0.25));
         hardwareElements.push(
           {
-            id: `cl-bh-slit-${cl.name}-${side}`,
-            kind: 'line',
-            points: [xform(-halfL, 0), xform(halfL, 0)],
-            attributes: attrs,
-          },
-          {
-            id: `cl-bh-bar0-${cl.name}-${side}`,
-            kind: 'line',
-            points: [xform(-halfL, -lipR * 1.15), xform(-halfL, lipR * 1.15)],
-            attributes: attrs,
-          },
-          {
-            id: `cl-bh-bar1-${cl.name}-${side}`,
-            kind: 'line',
-            points: [xform(halfL, -lipR * 1.15), xform(halfL, lipR * 1.15)],
-            attributes: attrs,
-          },
-          {
-            id: `cl-bh-eye-${cl.name}-${side}`,
+            id: `cl-tb-outer-${cl.name}-${side}`,
             kind: 'circle',
-            center: xform(halfL * 0.72, 0),
-            radius: lipR * 0.78,
+            center: point,
+            radius: outerR,
+            attributes: attrs,
+          },
+          {
+            id: `cl-tb-bezel-${cl.name}-${side}`,
+            kind: 'circle',
+            center: point,
+            radius: bezelR,
+            attributes: attrs,
+          },
+          {
+            id: `cl-tb-punch-${cl.name}-${side}`,
+            kind: 'circle',
+            center: point,
+            radius: punchR,
+            attributes: attrs,
+          },
+          {
+            id: `cl-tb-xh-${cl.name}-${side}`,
+            kind: 'line',
+            points: [xform(-punchR * 1.8, 0), xform(punchR * 1.8, 0)],
+            attributes: attrs,
+          },
+          {
+            id: `cl-tb-xv-${cl.name}-${side}`,
+            kind: 'line',
+            points: [xform(0, -punchR * 1.8), xform(0, punchR * 1.8)],
             attributes: attrs,
           },
         );
@@ -686,14 +740,35 @@ export function exportLayeredDxf(
     });
     const halfProng = cl.prongSpacingMm * 0.5;
     const slitHalf = 1.6;
-    if (cl.kind === 'button') {
+    if (cl.kind === 'button' || cl.kind === 'tack_button') {
       if (side === 'a') {
-        const halfL = Math.max(6, cl.holeDiameterMm * 0.5);
-        const lipR = Math.max(1.5, cl.diameterMm * 0.13);
-        output += polyline([xform(-halfL, 0), xform(halfL, 0)], 'HARDWARE', false);
-        output += polyline([xform(-halfL, -lipR * 1.15), xform(-halfL, lipR * 1.15)], 'HARDWARE', false);
-        output += polyline([xform(halfL, -lipR * 1.15), xform(halfL, lipR * 1.15)], 'HARDWARE', false);
-        output += circle(xform(halfL * 0.72, 0), lipR * 0.78, 'HARDWARE');
+        const halfL = Math.max(5.5, cl.holeDiameterMm * 0.5);
+        const lipR = Math.max(1.4, cl.diameterMm * 0.13);
+        const slotCount = cl.adjustRangeMm && cl.adjustRangeMm > 0 ? Math.max(1, cl.slots ?? 3) : 1;
+        const rangeMm = cl.adjustRangeMm ?? 0;
+        const axisAng = cl.adjustAxisAngleRad ?? cl.angleRad;
+        const ax = Math.cos(axisAng);
+        const ay = Math.sin(axisAng);
+        for (let si = 0; si < slotCount; si += 1) {
+          const off =
+            slotCount > 1 ? -rangeMm * 0.5 + (si / (slotCount - 1)) * rangeMm : (cl.activeOffsetMm ?? 0);
+          const ox = ax * off;
+          const oy = ay * off;
+          const sxform = (lx: number, ly: number): Point2D => {
+            const p = xform(lx, ly);
+            return { x: p.x + ox, y: p.y + oy };
+          };
+          output += polyline([sxform(-halfL, 0), sxform(halfL, 0)], 'HARDWARE', false);
+          output += polyline([sxform(-halfL, -lipR * 1.15), sxform(-halfL, lipR * 1.15)], 'HARDWARE', false);
+          output += polyline([sxform(halfL, -lipR * 1.15), sxform(halfL, lipR * 1.15)], 'HARDWARE', false);
+          output += circle(sxform(halfL * 0.72, 0), lipR * 0.78, 'HARDWARE');
+        }
+      } else if (cl.kind === 'tack_button') {
+        const outerR = cl.diameterMm * 0.5;
+        const punchR = Math.max(1.2, Math.min(2.0, outerR * 0.25));
+        output += circle(point, outerR, 'HARDWARE');
+        output += circle(point, outerR * 0.76, 'HARDWARE');
+        output += circle(point, punchR, 'HARDWARE');
       } else {
         const outerR = cl.diameterMm * 0.5;
         const xR = Math.max(1.8, outerR * 0.32);

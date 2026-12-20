@@ -1175,7 +1175,9 @@ export function CoDesignerChat({
   };
 
   const starterChips = useMemo(() => {
-    const hasButtonClosures = Object.values(ir?.closures ?? {}).some((c) => c.kind === 'button');
+    const hasButtonClosures = Object.values(ir?.closures ?? {}).some(
+      (c) => c.kind === 'button' || c.kind === 'tack_button',
+    );
     if (mannequin) {
       const chips = [
         { label: 'Check fit & ease', prompt: 'Check fit & ease on this garment' },

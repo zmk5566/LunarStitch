@@ -256,6 +256,26 @@ export class AvbdWorkerClient {
     return this.packInline();
   }
 
+  async setClosureAdjustment(
+    closureName: string,
+    offsetMm: number,
+    stackThicknessMm?: number,
+  ): Promise<AvbdWorkerFramePayload> {
+    if (this.worker) {
+      const id = this.nextId++;
+      return this.callWorker<AvbdWorkerFramePayload>({
+        type: 'setClosureAdjustment',
+        id,
+        closureName,
+        offsetMm,
+        ...(stackThicknessMm !== undefined ? { stackThicknessMm } : {}),
+      });
+    }
+    if (!this.inlineSolver) throw new Error('AvbdWorkerClient not initialized');
+    this.inlineSolver.setClosureAdjustment(closureName, offsetMm, stackThicknessMm);
+    return this.packInline();
+  }
+
   async reset(): Promise<AvbdWorkerFramePayload> {
     if (this.worker) {
       const id = this.nextId++;

@@ -764,6 +764,17 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               initBundle.supportForms,
               { mode: 'pro', pointMasses: initBundle.pointMasses },
             );
+            // Preserve any live designer closure length/shank adjustments into the Pro solve!
+            const liveAdjusts = svc.getLastSnapshot()?.closureStates ?? [];
+            for (const st of liveAdjusts) {
+              if ((st.adjustRangeMm ?? 0) > 1e-3 || st.stackThicknessMm !== undefined) {
+                await client.setClosureAdjustment(
+                  st.name,
+                  st.activeOffsetMm ?? 0,
+                  st.stackThicknessMm,
+                );
+              }
+            }
             if (cancelled) return;
             const res = await client.solvePro(
               {
@@ -1880,6 +1891,93 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     if (!simRunning) setSimRunning(true);
   }, [runtime, simRunning, solverMode]);
 
+  const handleAdjustClosure = useCallback(
+    (closureName: string, offsetMm: number, stackThicknessMm?: number) => {
+      const svc = runtime.physics;
+      if (!svc) return;
+      let snap = svc.getLastSnapshot();
+      if (!snap) {
+        setSolverMode('interactive');
+        svc.setMode('interactive');
+        snap = svc.initializeFromScene({ mode: 'interactive' });
+        if (snap) setPhysicsSnapshot(snap);
+      } else if (solverMode === 'pro') {
+        setSolverMode('interactive');
+      }
+      const nextSnap = svc.setClosureAdjustment(closureName, offsetMm, stackThicknessMm);
+      if (nextSnap) setPhysicsSnapshot(nextSnap);
+      if (!simRunning) setSimRunning(true);
+    },
+    [runtime, simRunning, solverMode],
+  );
+
+  const handleSaveClosureAdjustmentsToPattern = useCallback(async () => {
+    const curIr = compileResult?.ok ? compileResult.ir : null;
+    const states = physicsSnapshot?.closureStates ?? [];
+    if (!curIr || states.length === 0) return;
+    await runtime.ready;
+    const prevSource = await runtime.vfs.readText('/src/project.lunar');
+    const before = captureSnapshot({ source: prevSource });
+    let nextSource = prevSource;
+    let changed = false;
+    for (const st of states) {
+      const cl = curIr.closures?.[st.name];
+      if (!cl) continue;
+      const liveOff = st.activeOffsetMm ?? cl.activeOffsetMm ?? 0;
+      const liveStack = st.stackThicknessMm ?? cl.stackThicknessMm;
+      if (Math.abs(liveOff - (cl.activeOffsetMm ?? 0)) > 0.25) {
+        const rounded = Math.round(liveOff * 2) / 2;
+        nextSource = patchLunarBlockProperty(
+          nextSource,
+          'closure',
+          st.name,
+          'active_offset',
+          `${rounded}mm`,
+        );
+        changed = true;
+      }
+      if (Math.abs(liveStack - cl.stackThicknessMm) > 0.1) {
+        const roundedStack = Math.round(liveStack * 10) / 10;
+        nextSource = patchLunarBlockProperty(
+          nextSource,
+          'closure',
+          st.name,
+          'stack_thickness',
+          `${roundedStack}mm`,
+        );
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    await runtime.vfs.writeText('/src/project.lunar', nextSource);
+    setActiveSourceText(nextSource);
+    await persistActiveProjectToOpfs(exampleId, nextSource);
+    const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
+    setCompileResult(compiled);
+    setVfsFiles(await runtime.vfs.walk('/'));
+    if (await runtime.vfs.exists('/out/project.svg')) {
+      setSvgText(await runtime.vfs.readText('/out/project.svg'));
+    }
+    if (await runtime.vfs.exists(selectedVfsPath)) {
+      setViewerContent(await runtime.vfs.readText(selectedVfsPath));
+    }
+    recordHistory(
+      before,
+      captureSnapshot({ source: nextSource }),
+      'Save Closure Fit to Pattern',
+      'user',
+    );
+  }, [
+    compileResult,
+    physicsSnapshot,
+    runtime,
+    captureSnapshot,
+    persistActiveProjectToOpfs,
+    exampleId,
+    selectedVfsPath,
+    recordHistory,
+  ]);
+
   const handleSwitchAllClosureKind = useCallback(
     async (nextKind: ClosureKind) => {
       const curIr = compileResult?.ok ? compileResult.ir : null;
@@ -1891,8 +1989,16 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       const prevSource = await runtime.vfs.readText('/src/project.lunar');
       const before = captureSnapshot({ source: prevSource });
       let nextSource = prevSource;
-      const nextDia = nextKind === 'tuck_lock' ? '22mm' : nextKind === 'turn_lock' ? '20mm' : '14mm';
-      const nextForce = nextKind === 'magnetic_snap' ? '12N' : '45N';
+      const nextDia =
+        nextKind === 'tuck_lock'
+          ? '22mm'
+          : nextKind === 'turn_lock'
+            ? '20mm'
+            : nextKind === 'tack_button'
+              ? '12.5mm'
+              : '14mm';
+      const nextForce =
+        nextKind === 'magnetic_snap' ? '12N' : nextKind === 'tack_button' ? '26N' : '45N';
       const hasFlapFacingParam =
         Boolean(curIr.panels.flap_facing) &&
         /\bparam\s+flap_facing_closure_y\b/.test(nextSource);
@@ -4117,6 +4223,20 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     {(compiledClosures.length > 0 ||
                       (!mannequin && (hasBagStrap || allSupportForms.length > 0))) && (() => {
                       const isButtonPlacket = compiledClosures.some((c) => c.kind === 'button');
+                      const isTackButton = compiledClosures.some((c) => c.kind === 'tack_button');
+                      const adjustableClosures = compiledClosures.filter(
+                        (c) => (c.adjustRangeMm ?? 0) > 1e-3,
+                      );
+                      const hasUnsavedClosureAdjust = adjustableClosures.some((cl) => {
+                        const live = liveClosureStates?.find((s) => s.name === cl.name);
+                        if (!live) return false;
+                        const liveOff = live.activeOffsetMm ?? cl.activeOffsetMm ?? 0;
+                        const liveStack = live.stackThicknessMm ?? cl.stackThicknessMm;
+                        return (
+                          Math.abs(liveOff - (cl.activeOffsetMm ?? 0)) > 0.35 ||
+                          Math.abs(liveStack - cl.stackThicknessMm) > 0.15
+                        );
+                      });
                       return (
                         <section className="calm-section">
                           <div className="calm-section-head">
@@ -4127,9 +4247,13 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                   ? closuresEngagedCount > 0
                                     ? 'Buttoned'
                                     : 'Open'
-                                  : closuresEngagedCount > 0
-                                    ? 'Closed'
-                                    : 'Open'}
+                                  : isTackButton
+                                    ? closuresEngagedCount > 0
+                                      ? 'Fastened'
+                                      : 'Open'
+                                    : closuresEngagedCount > 0
+                                      ? 'Closed'
+                                      : 'Open'}
                               </span>
                             )}
                           </div>
@@ -4144,6 +4268,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                     void handleSwitchAllClosureKind(e.target.value as ClosureKind)
                                   }
                                 >
+                                  <option value="tack_button">Metal Tack Button</option>
                                   <option value="magnetic_snap">Hidden Magnetic</option>
                                   <option value="tuck_lock">Brass Tuck-Lock</option>
                                 </select>
@@ -4160,10 +4285,148 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                                   ? closuresEngagedCount > 0
                                     ? 'Unbutton Front Placket'
                                     : 'Button Up Front Placket'
-                                  : closuresEngagedCount > 0
-                                    ? 'Open Clasp'
-                                    : 'Close Clasp'}
+                                  : isTackButton
+                                    ? closuresEngagedCount > 0
+                                      ? 'Unfasten Tack Buttons'
+                                      : 'Fasten Tack Buttons'
+                                    : closuresEngagedCount > 0
+                                      ? 'Open Clasp'
+                                      : 'Close Clasp'}
                               </button>
+                            )}
+                            {adjustableClosures.length > 0 && (
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  gap: 10,
+                                  paddingTop: 6,
+                                  borderTop: '1px solid var(--border-subtle)',
+                                }}
+                              >
+                                {adjustableClosures.map((cl) => {
+                                  const live = liveClosureStates?.find((s) => s.name === cl.name);
+                                  const range = cl.adjustRangeMm ?? 0;
+                                  const halfRange = range * 0.5;
+                                  const slotCount = Math.max(2, Math.min(7, cl.slots ?? 3));
+                                  const curOff = live?.activeOffsetMm ?? cl.activeOffsetMm ?? 0;
+                                  const curStack = live?.stackThicknessMm ?? cl.stackThicknessMm;
+                                  const slotOffsets = Array.from(
+                                    { length: slotCount },
+                                    (_, i) =>
+                                      Math.round(
+                                        (-halfRange + (i / (slotCount - 1)) * range) * 10,
+                                      ) / 10,
+                                  );
+                                  const slotLabel = (idx: number): string => {
+                                    if (slotCount === 3) {
+                                      return idx === 0 ? 'Tight' : idx === 1 ? 'Standard' : 'Loose';
+                                    }
+                                    return `Hole ${idx + 1}`;
+                                  };
+                                  return (
+                                    <div
+                                      key={cl.name}
+                                      style={{ display: 'flex', flexDirection: 'column', gap: 5 }}
+                                    >
+                                      <div
+                                        style={{
+                                          display: 'flex',
+                                          justifyContent: 'space-between',
+                                          alignItems: 'center',
+                                          fontSize: 11.5,
+                                        }}
+                                      >
+                                        <span style={{ fontWeight: 600 }}>
+                                          {humanizeIdentifier(cl.name)}
+                                        </span>
+                                        <span
+                                          style={{
+                                            fontFamily: 'var(--mono)',
+                                            fontSize: 11,
+                                            color: 'var(--text-muted)',
+                                          }}
+                                        >
+                                          {curOff > 0 ? `+${curOff.toFixed(1)}` : curOff.toFixed(1)}
+                                          mm
+                                          {live && live.engaged
+                                            ? ` · ${live.tensionN.toFixed(1)}N`
+                                            : ''}
+                                        </span>
+                                      </div>
+                                      <div className="segmented-control">
+                                        {slotOffsets.map((off, idx) => (
+                                          <button
+                                            key={`${cl.name}-slot-${idx}`}
+                                            type="button"
+                                            className={Math.abs(curOff - off) < 1.2 ? 'active' : ''}
+                                            onClick={() => handleAdjustClosure(cl.name, off)}
+                                            title={`Fasten ${humanizeIdentifier(cl.name)} at ${slotLabel(idx)} (${off > 0 ? '+' : ''}${off}mm)`}
+                                          >
+                                            {slotLabel(idx)}
+                                          </button>
+                                        ))}
+                                      </div>
+                                      <div className="control-stack">
+                                        <input
+                                          type="range"
+                                          aria-label={`${humanizeIdentifier(cl.name)} fit length`}
+                                          min={-halfRange}
+                                          max={halfRange}
+                                          step={0.5}
+                                          value={curOff}
+                                          onChange={(e) =>
+                                            handleAdjustClosure(cl.name, Number(e.target.value))
+                                          }
+                                          style={{ width: '100%', minWidth: 0 }}
+                                        />
+                                      </div>
+                                      {cl.kind === 'tack_button' && (
+                                        <div
+                                          className="control-stack"
+                                          style={{
+                                            display: 'flex',
+                                            flexDirection: 'row',
+                                            alignItems: 'center',
+                                            gap: 8,
+                                            fontSize: 11,
+                                            color: 'var(--text-muted)',
+                                          }}
+                                        >
+                                          <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+                                            Shank {curStack.toFixed(1)}mm
+                                          </span>
+                                          <input
+                                            type="range"
+                                            aria-label={`${humanizeIdentifier(cl.name)} shank height`}
+                                            min={2.0}
+                                            max={6.0}
+                                            step={0.2}
+                                            value={curStack}
+                                            onChange={(e) =>
+                                              handleAdjustClosure(
+                                                cl.name,
+                                                curOff,
+                                                Number(e.target.value),
+                                              )
+                                            }
+                                            style={{ flex: 1, minWidth: 0, width: '100%' }}
+                                          />
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                                {hasUnsavedClosureAdjust && (
+                                  <button
+                                    type="button"
+                                    style={{ width: '100%', fontSize: 11.5 }}
+                                    onClick={() => void handleSaveClosureAdjustmentsToPattern()}
+                                  >
+                                    Save Adjusted Length to 2D Pattern
+                                  </button>
+                                )}
+                              </div>
                             )}
                             {!mannequin && hasBagStrap && (
                               <div className="control-row">
@@ -4525,21 +4788,33 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
 
                 {compiledClosures.length > 0 && (() => {
                   const isButtonPlacket = compiledClosures.some((c) => c.kind === 'button');
+                  const isTackButton = compiledClosures.some((c) => c.kind === 'tack_button');
+                  const adjustableClosures = compiledClosures.filter(
+                    (c) => (c.adjustRangeMm ?? 0) > 1e-3,
+                  );
                   return (
                     <div className="plugin-card" style={{ marginTop: 8 }}>
                       <div className="plugin-card-head">
                         <strong style={{ fontFamily: 'var(--mono)', fontSize: 11.5 }}>
-                          {isButtonPlacket ? 'Button Placket' : 'Bag Closures'} ({closuresEngagedCount}/
-                          {closuresTotalCount})
+                          {isButtonPlacket
+                            ? 'Button Placket'
+                            : isTackButton
+                              ? 'Metal Tack Buttons'
+                              : 'Closures'}{' '}
+                          ({closuresEngagedCount}/{closuresTotalCount})
                         </strong>
                         <span className="status-pill ok">
                           {isButtonPlacket
                             ? closuresEngagedCount > 0
                               ? 'Buttoned'
                               : 'Unbuttoned'
-                            : closuresEngagedCount > 0
-                              ? 'Latched'
-                              : 'Open'}
+                            : isTackButton
+                              ? closuresEngagedCount > 0
+                                ? 'Fastened'
+                                : 'Open'
+                              : closuresEngagedCount > 0
+                                ? 'Latched'
+                                : 'Open'}
                         </span>
                       </div>
                       {!isButtonPlacket ? (
@@ -4552,6 +4827,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                               void handleSwitchAllClosureKind(e.target.value as ClosureKind)
                             }
                           >
+                            <option value="tack_button">Metal Tack Button (工字扣 · 12.5mm)</option>
                             <option value="magnetic_snap">Magnetic Disc (Hidden Flat · 14mm)</option>
                             <option value="tuck_lock">Tuck-Lock (Mechanical Brass · 22mm)</option>
                           </select>
@@ -4565,6 +4841,60 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                           </span>
                         </div>
                       )}
+                      {adjustableClosures.length > 0 && (
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 8,
+                            marginTop: 8,
+                            paddingTop: 6,
+                            borderTop: '1px solid var(--border-subtle)',
+                          }}
+                        >
+                          {adjustableClosures.map((cl) => {
+                            const live = liveClosureStates?.find((s) => s.name === cl.name);
+                            const range = cl.adjustRangeMm ?? 0;
+                            const halfRange = range * 0.5;
+                            const curOff = live?.activeOffsetMm ?? cl.activeOffsetMm ?? 0;
+                            const curStack = live?.stackThicknessMm ?? cl.stackThicknessMm;
+                            return (
+                              <div
+                                key={`tech-${cl.name}`}
+                                style={{ display: 'flex', flexDirection: 'column', gap: 4 }}
+                              >
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    fontFamily: 'var(--mono)',
+                                    fontSize: 10.5,
+                                  }}
+                                >
+                                  <span>{cl.name}</span>
+                                  <span>
+                                    off {curOff > 0 ? `+${curOff.toFixed(1)}` : curOff.toFixed(1)}mm
+                                    · shank {curStack.toFixed(1)}mm
+                                  </span>
+                                </div>
+                                <div className="control-stack">
+                                  <input
+                                    type="range"
+                                    min={-halfRange}
+                                    max={halfRange}
+                                    step={0.5}
+                                    value={curOff}
+                                    onChange={(e) =>
+                                      handleAdjustClosure(cl.name, Number(e.target.value))
+                                    }
+                                    style={{ width: '100%', minWidth: 0 }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                       <div className="kv-grid" style={{ marginTop: 6 }}>
                         {compiledClosures.map((cl) => {
                           const live = liveClosureStates?.find((s) => s.name === cl.name);
@@ -4573,9 +4903,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                             <div key={cl.name} style={{ display: 'contents' }}>
                               <span>{cl.name}</span>
                               <span>
-                                {cl.kind === 'button'
+                                {cl.kind === 'button' || cl.kind === 'tack_button'
                                   ? engaged
-                                    ? `Buttoned${live ? ` · ${live.gapMm.toFixed(1)}mm · ${live.tensionN.toFixed(1)}N` : ''}`
+                                    ? `${cl.kind === 'tack_button' ? 'Tack' : 'Buttoned'}${live ? ` · ${live.gapMm.toFixed(1)}mm · ${live.tensionN.toFixed(1)}N` : ''}`
                                     : `Open${live ? ` · ${live.gapMm.toFixed(1)}mm` : ''}`
                                   : `${engaged ? 'Closed' : 'Open'}${live ? ` · ${live.gapMm.toFixed(1)}mm` : ''} · ${
                                       cl.kind === 'magnetic_snap'

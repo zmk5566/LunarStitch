@@ -181,6 +181,10 @@ export interface ClosureLiveState {
   gapMm: number;
   tensionN: number;
   holdingForceN: number;
+  activeOffsetMm?: number;
+  adjustRangeMm?: number;
+  slots?: number;
+  stackThicknessMm?: number;
 }
 
 interface DynamicRigidBody {
@@ -230,7 +234,16 @@ interface ClosureConstraint {
   wb1: number;
   wb2: number;
   restGapM: number;
+  initialRestGapM: number;
+  baseClothHalfSumM: number;
   initialDistM: number;
+  baseLocalXA?: number;
+  baseLocalYA?: number;
+  adjustRangeMm: number;
+  slots: number;
+  adjustAxisAngleRad: number;
+  initialOffsetMm: number;
+  activeOffsetMm: number;
   normalSignB: number;
   kClasp: number;
   betaClasp: number;
@@ -1560,7 +1573,10 @@ export class UnifiedAvbdThinShellSolver {
         const kClasp =
           cl.kind === 'button'
             ? Math.max(1800, Math.min(3600, cl.holdingForceN * 90))
-            : Math.max(4500, Math.min(9500, cl.holdingForceN * 480));
+            : cl.kind === 'tack_button'
+              ? Math.max(2600, Math.min(5400, cl.holdingForceN * 140))
+              : Math.max(4500, Math.min(9500, cl.holdingForceN * 480));
+        const baseClothHalfSumM = ((pA.mechanics.thicknessM ?? 0.001) + (pB.mechanics.thicknessM ?? 0.001)) * 0.5;
         this.closures.push({
           name: cl.closureName,
           kind: cl.kind,
@@ -1579,7 +1595,16 @@ export class UnifiedAvbdThinShellSolver {
           wb1,
           wb2,
           restGapM: cl.restGapM,
+          initialRestGapM: cl.restGapM,
+          baseClothHalfSumM,
           initialDistM: Math.max(cl.restGapM, initDistM),
+          baseLocalXA: cl.localXA,
+          baseLocalYA: cl.localYA,
+          adjustRangeMm: cl.adjustRangeMm ?? 0,
+          slots: cl.slots ?? 1,
+          adjustAxisAngleRad: cl.adjustAxisAngleRad ?? 0,
+          initialOffsetMm: cl.activeOffsetMm ?? 0,
+          activeOffsetMm: cl.activeOffsetMm ?? 0,
           normalSignB,
           kClasp,
           betaClasp: 0.005 * this.dampingScale,
@@ -1742,7 +1767,12 @@ export class UnifiedAvbdThinShellSolver {
       this.vFoldSide[pB] = 1;
     }
 
-    // 6. Vertex -> Paired Bag Closures
+    // 6. Vertex -> Paired Closures (extracted so live slot/length re-anchoring rebuilds incidence in O(V+C))
+    this.rebuildClosureIncidence();
+  }
+
+  private rebuildClosureIncidence(): void {
+    const nV = this.vertexCount;
     const cDeg = new Int32Array(nV);
     for (let c = 0; c < this.closures.length; c += 1) {
       const cl = this.closures[c];
@@ -1968,6 +1998,10 @@ export class UnifiedAvbdThinShellSolver {
       cl.cooldownSec = 0;
       cl.lastTensionN = 0;
       cl.cPrev = 0;
+      cl.restGapM = cl.initialRestGapM;
+      if (Math.abs(cl.activeOffsetMm - cl.initialOffsetMm) > 1e-4) {
+        this.setClosureAdjustment(cl.name, cl.initialOffsetMm);
+      }
     }
     for (const dp of this.dartPairs) {
       dp.mu = dp.baseMu;
@@ -2128,7 +2162,111 @@ export class UnifiedAvbdThinShellSolver {
       gapMm: Number(cl.lastGapMm.toFixed(2)),
       tensionN: Number(cl.lastTensionN.toFixed(2)),
       holdingForceN: cl.holdingForceN,
+      ...(cl.adjustRangeMm > 0
+        ? {
+            activeOffsetMm: Number(cl.activeOffsetMm.toFixed(2)),
+            adjustRangeMm: cl.adjustRangeMm,
+            slots: cl.slots,
+          }
+        : {}),
+      stackThicknessMm: Number(Math.max(0, (cl.restGapM - cl.baseClothHalfSumM) * 1000).toFixed(2)),
     }));
+  }
+
+  /**
+   * Live-adjusts a closure's active fastening position along its 2D adjustment track (`offsetMm`,
+   * where negative = tighter/shorter strap and positive = looser/longer strap) and/or its shank
+   * standoff (`stackThicknessMm`) WITHOUT resetting cloth positions or interrupting Live drape!
+   */
+  setClosureAdjustment(closureName: string, offsetMm: number, stackThicknessMm?: number): boolean {
+    const cl = this.closures.find((c) => c.name === closureName);
+    if (!cl) return false;
+    let changed = false;
+
+    if (
+      cl.baseLocalXA !== undefined &&
+      cl.baseLocalYA !== undefined &&
+      Number.isFinite(offsetMm)
+    ) {
+      const maxHalf = cl.adjustRangeMm > 0 ? cl.adjustRangeMm * 0.5 : 18;
+      const clampedOff = Math.max(-maxHalf, Math.min(maxHalf, offsetMm));
+      const pSpec = this.solverIr.panels.find((p) => p.panelName === cl.panelA);
+      if (pSpec) {
+        const targetX = cl.baseLocalXA + Math.cos(cl.adjustAxisAngleRad) * clampedOff;
+        const targetY = cl.baseLocalYA + Math.sin(cl.adjustAxisAngleRad) * clampedOff;
+        const rest = this.solverIr.restCoordsMm;
+        const tris = this.solverIr.triangles;
+        let bestTri = -1;
+        let bestBary: [number, number, number] = [1 / 3, 1 / 3, 1 / 3];
+        let bestDistSq = Number.POSITIVE_INFINITY;
+
+        for (let t = 0; t < pSpec.triangleCount; t += 1) {
+          const base = (pSpec.triangleOffset + t) * 3;
+          const i0 = tris[base];
+          const i1 = tris[base + 1];
+          const i2 = tris[base + 2];
+          const ax = rest[i0 * 2];
+          const ay = rest[i0 * 2 + 1];
+          const bx = rest[i1 * 2];
+          const by = rest[i1 * 2 + 1];
+          const cx = rest[i2 * 2];
+          const cy = rest[i2 * 2 + 1];
+          const det = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+          if (Math.abs(det) < 1e-8) continue;
+          const w0 = ((by - cy) * (targetX - cx) + (cx - bx) * (targetY - cy)) / det;
+          const w1 = ((cy - ay) * (targetX - cx) + (ax - cx) * (targetY - cy)) / det;
+          const w2 = 1 - w0 - w1;
+          if (w0 >= -1e-3 && w1 >= -1e-3 && w2 >= -1e-3) {
+            const c0 = Math.max(0, w0);
+            const c1 = Math.max(0, w1);
+            const c2 = Math.max(0, w2);
+            const sum = c0 + c1 + c2 || 1;
+            bestTri = t;
+            bestBary = [c0 / sum, c1 / sum, c2 / sum];
+            bestDistSq = 0;
+            break;
+          }
+          const mx = (ax + bx + cx) / 3;
+          const my = (ay + by + cy) / 3;
+          const d2 = (targetX - mx) * (targetX - mx) + (targetY - my) * (targetY - my);
+          if (d2 < bestDistSq) {
+            bestDistSq = d2;
+            bestTri = t;
+            const c0 = Math.max(0, w0);
+            const c1 = Math.max(0, w1);
+            const c2 = Math.max(0, w2);
+            const sum = c0 + c1 + c2;
+            bestBary = sum > 1e-6 ? [c0 / sum, c1 / sum, c2 / sum] : [1 / 3, 1 / 3, 1 / 3];
+          }
+        }
+
+        if (bestTri >= 0) {
+          const base = (pSpec.triangleOffset + bestTri) * 3;
+          cl.a0 = this.dofOfVertex[tris[base]];
+          cl.a1 = this.dofOfVertex[tris[base + 1]];
+          cl.a2 = this.dofOfVertex[tris[base + 2]];
+          cl.wa0 = bestBary[0];
+          cl.wa1 = bestBary[1];
+          cl.wa2 = bestBary[2];
+          cl.activeOffsetMm = clampedOff;
+          cl.cPrev = 0;
+          this.rebuildClosureIncidence();
+          changed = true;
+        }
+      }
+    }
+
+    if (stackThicknessMm !== undefined && Number.isFinite(stackThicknessMm)) {
+      const clampedStack = Math.max(0.8, Math.min(10, stackThicknessMm));
+      cl.restGapM = cl.baseClothHalfSumM + clampedStack * 0.001;
+      cl.cPrev = 0;
+      changed = true;
+    }
+
+    if (changed) {
+      this.stableFrameStreak = 0;
+    }
+    return changed;
   }
 
   setAllClosuresEngaged(engaged: boolean): void {
@@ -2149,12 +2287,13 @@ export class UnifiedAvbdThinShellSolver {
         // Subtle outward release impulse so opening the clasp/buttons visibly parts it free
         if (wasEngaged) {
           const [nx, ny, nz] = this.evalClosureSideBNormal(cl);
-          const kick = cl.kind === 'button' ? 0.14 : 0.08;
-          // For shirt buttons, apply a gentle lateral placket-parting impulse away from center X=0
+          const isBtn = cl.kind === 'button' || cl.kind === 'tack_button';
+          const kick = isBtn ? 0.14 : 0.08;
+          // For shirt/coat buttons, apply a gentle lateral parting impulse away from center X=0
           const axAvg = (pos[cl.a0 * 3] + pos[cl.a1 * 3] + pos[cl.a2 * 3]) / 3;
           const bxAvg = (pos[cl.b0 * 3] + pos[cl.b1 * 3] + pos[cl.b2 * 3]) / 3;
-          const sideKickA = cl.kind === 'button' ? (axAvg >= bxAvg ? 0.16 : -0.16) : 0;
-          const sideKickB = cl.kind === 'button' ? -sideKickA * 0.7 : 0;
+          const sideKickA = isBtn ? (axAvg >= bxAvg ? 0.14 : -0.14) : 0;
+          const sideKickB = isBtn ? -sideKickA * 0.7 : 0;
           for (const v of [cl.a0, cl.a1, cl.a2]) {
             if (!this.pinnedVertices.has(v)) {
               this.vel[v * 3] += nx * kick + sideKickA;
