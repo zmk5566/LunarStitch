@@ -5,6 +5,7 @@ import {
   type CompiledMannequin,
   type MannequinColliderSlice,
 } from './parametric.ts';
+import { evaluateMannequinSdf } from './sdf.ts';
 
 export interface PanelCollisionReport {
   panelName: string;
@@ -61,6 +62,9 @@ function interpolateColliderSlice(slices: MannequinColliderSlice[], y: number): 
  * the mannequin solid volume. Negative = inside (penetrating) the mannequin.
  */
 export function signedClearanceToMannequinM(mannequin: CompiledMannequin, pt: Point3D): number {
+  if (mannequin.species === 'canine') {
+    return evaluateMannequinSdf(mannequin, pt.x, pt.y, pt.z).distanceM;
+  }
   const { slices, arms } = mannequin.colliderProxy;
   const minY = slices[0].y;
   const maxY = slices[slices.length - 1].y;
@@ -152,6 +156,27 @@ export function enforceMannequinClearance(
   panelMesh: PanelMesh3D,
   minClearanceM = 0.004,
 ): PanelMesh3D {
+  if (mannequin.species === 'canine') {
+    const outPositions = [...panelMesh.positions];
+    const vCount = outPositions.length / 3;
+    for (let i = 0; i < vCount; i += 1) {
+      let x = outPositions[i * 3];
+      let y = outPositions[i * 3 + 1];
+      let z = outPositions[i * 3 + 2];
+      for (let iter = 0; iter < 5; iter += 1) {
+        const s = evaluateMannequinSdf(mannequin, x, y, z);
+        if (s.distanceM >= minClearanceM - 1e-4) break;
+        const push = minClearanceM - s.distanceM + 0.0004;
+        x += s.normal[0] * push;
+        y += s.normal[1] * push;
+        z += s.normal[2] * push;
+      }
+      outPositions[i * 3] = x;
+      outPositions[i * 3 + 1] = y;
+      outPositions[i * 3 + 2] = z;
+    }
+    return { ...panelMesh, positions: outPositions };
+  }
   const { slices, bounds } = mannequin.colliderProxy;
   const pos = panelMesh.positions;
   const vCount = pos.length / 3;

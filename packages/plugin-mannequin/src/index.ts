@@ -1032,6 +1032,7 @@ function extractMeasurementOverrides(
 ): Partial<MannequinMeasurementsMm> {
   const mapping: Array<[string, keyof MannequinMeasurementsMm]> = [
     ['height', 'height'],
+    ['withers_height', 'height'],
     ['bust', 'bust'],
     ['chest', 'bust'],
     ['underbust', 'underbust'],
@@ -1041,6 +1042,7 @@ function extractMeasurementOverrides(
     ['shoulder_width', 'shoulderWidth'],
     ['neck', 'neck'],
     ['torso_length', 'torsoLength'],
+    ['back_length', 'torsoLength'],
     ['waist_to_hip', 'waistToHip'],
     ['arm_length', 'armLength'],
   ];
@@ -1061,6 +1063,7 @@ export function apply(ctx: Context): void {
 }
 
 export * from './parametric.ts';
+export * from './canine.ts';
 export * from './placement.ts';
 export * from './bag-arrangement.ts';
 export * from './arrangement-strategies.ts';

@@ -7,8 +7,10 @@ import {
   type SimMesh2D,
 } from '@lunarstitch/core';
 import { enforceMannequinClearance } from './collision.ts';
+import { interpolateCanineSlice, sampleCanineRingPoint } from './canine.ts';
 import {
   sampleMannequinRingPoint,
+  type CanineColliderSlice,
   type CompiledMannequin,
   type MannequinColliderSlice,
 } from './parametric.ts';
@@ -500,6 +502,202 @@ export function buildScenePanelMeshes(
       const isBack = bp.zone.includes('back');
       const isSkirt = bp.zone.includes('skirt');
       const isSleeve = bp.zone.includes('sleeve');
+
+      // Dedicated quadruped canine garment placement (`dog_back`, `dog_collar`, `dog_belly_strap`, `dog_chest_strap`)
+      if (
+        mannequin.species === 'canine' &&
+        mannequin.colliderProxy.canineSlices &&
+        mannequin.colliderProxy.canineSlices.length > 0
+      ) {
+        const cSlices = mannequin.colliderProxy.canineSlices;
+        const zTailBase = mannequin.landmarks.tail_base?.position.z ?? cSlices[0].z + 0.03;
+        const zWithers = mannequin.landmarks.withers?.position.z ?? cSlices[cSlices.length - 1].z - 0.03;
+        const zChest = mannequin.landmarks.cf_bust?.position.z ?? (zTailBase + zWithers) * 0.55;
+        const backSpanM = Math.max(0.15, zWithers - zTailBase);
+        const neckCap = mannequin.colliderProxy.canineCapsules?.[0];
+
+        const sampleCanineOffset = (
+          slice: CanineColliderSlice,
+          theta: number,
+          offM: number,
+        ): [number, number, number] => {
+          const p = sampleCanineRingPoint(slice, theta);
+          const eps = 0.015;
+          const pA = sampleCanineRingPoint(slice, theta - eps);
+          const pB = sampleCanineRingPoint(slice, theta + eps);
+          const tx = pB.x - pA.x;
+          const ty = pB.y - pA.y;
+          // Outward perpendicular in XY cross-section
+          let nx = ty;
+          let ny = -tx;
+          if (nx * p.x + ny * (p.y - slice.yCenter) < 0) {
+            nx = -nx;
+            ny = -ny;
+          }
+          const len = Math.hypot(nx, ny) || 1;
+          return [p.x + (nx / len) * offM, p.y + (ny / len) * offM, slice.z];
+        };
+
+        // Maps physical arc length `sM` from top spine (theta = 0) down either flank (`dir = ±1`)
+        const thetaForCanineArc = (
+          slice: CanineColliderSlice,
+          arcM: number,
+          dir: 1 | -1,
+          offM: number,
+        ): number => {
+          const target = Math.max(0, arcM);
+          if (target < 1e-6) return 0;
+          const steps = 28;
+          const maxAngle = Math.PI * 0.94;
+          let acc = 0;
+          let prev = sampleCanineOffset(slice, 0, offM);
+          for (let i = 1; i <= steps; i += 1) {
+            const th = dir * (i / steps) * maxAngle;
+            const cur = sampleCanineOffset(slice, th, offM);
+            const seg = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]);
+            if (acc + seg >= target) {
+              const frac = (target - acc) / Math.max(1e-8, seg);
+              const prevTh = dir * ((i - 1) / steps) * maxAngle;
+              return prevTh + (th - prevTh) * frac;
+            }
+            acc += seg;
+            prev = cur;
+          }
+          return dir * maxAngle;
+        };
+
+        const coatPanel = Object.values(ir.panels).find((p) => p.shape === 'dog_coat_back');
+        const coatBounds = coatPanel ? boundsOfPointSets([coatPanel.sewOutline ?? coatPanel.outline]) : null;
+        const coatHeightM = coatBounds ? (coatBounds.maxY - coatBounds.minY) * 0.001 : backSpanM;
+        const coatHalfWM = coatBounds ? (coatBounds.maxX - coatBounds.minX) * 0.0005 : 0.195;
+        const coatMeta = (coatPanel?.metadata ?? {}) as Record<string, number | undefined>;
+        const coatStrapYFrac = coatMeta.strapCenterY && coatPanel ? coatMeta.strapCenterY / coatPanel.height : 0.56;
+        // Coat front sits right at the neck-withers junction so front neckline cradles cleanly around the neck root!
+        const zBackFront = zWithers + 0.004;
+        const zBackRear = zBackFront - coatHeightM;
+        const zBellyExact = zBackRear + coatHeightM * coatStrapYFrac;
+
+        if (bp.zone === 'dog_collar') {
+          // Wrap turn-down atelier collar around the angled Shiba neck capsule (`neckCap`),
+          // anchored seamlessly at `coat_body.neck` height along the withers/neck root!
+          const nStart = neckCap?.start ?? { x: 0, y: mannequin.landmarks.withers.position.y - 0.04, z: zWithers };
+          const nEnd = neckCap?.end ?? { x: 0, y: nStart.y + 0.11, z: nStart.z + 0.08 };
+          const nax = nEnd.x - nStart.x;
+          const nay = nEnd.y - nStart.y;
+          const naz = nEnd.z - nStart.z;
+          const nLen = Math.hypot(nax, nay, naz) || 0.12;
+          const ax = nax / nLen;
+          const ay = nay / nLen;
+          const az = naz / nLen;
+          const eLeft: [number, number, number] = [1, 0, 0];
+          let bx = ay * eLeft[2] - az * eLeft[1];
+          let by = az * eLeft[0] - ax * eLeft[2];
+          let bz = ax * eLeft[1] - ay * eLeft[0];
+          if (by < 0) {
+            bx = -bx;
+            by = -by;
+            bz = -bz;
+          }
+          const bLen = Math.hypot(bx, by, bz) || 1;
+          bx /= bLen;
+          by /= bLen;
+          bz /= bLen;
+
+          const rNeckBase = (neckCap?.startRadius ?? 0.056) + offsetM * 1.15;
+          const rNeckTop = (neckCap?.endRadius ?? 0.048) + offsetM * 1.15;
+          const collarDepthM = heightM;
+
+          const raw = buildMesh(22, 32, (_u, v, pxMm) => {
+            const dxM = (pxMm - panelCenterX) * 0.001;
+            const phi = Math.max(-Math.PI * 0.78, Math.min(Math.PI * 0.78, -dxM / Math.max(0.045, rNeckBase)));
+            const cp = Math.cos(phi);
+            const sp = Math.sin(phi);
+
+            // Smoothly rise along the angled Shiba neck (38%), then roll cleanly outward & back like a trench collar!
+            const standFrac = 0.38;
+            let axialS: number;
+            let radialR: number;
+            if (v <= standFrac) {
+              const tStand = v / standFrac;
+              axialS = 0.006 + tStand * collarDepthM * standFrac;
+              radialR = rNeckBase + (rNeckTop - rNeckBase) * (tStand * 0.3) + 0.005 * tStand;
+            } else {
+              const tFold = (v - standFrac) / (1 - standFrac);
+              const foldAng = tFold * Math.PI * 0.65;
+              const standTopS = 0.006 + collarDepthM * standFrac;
+              const foldSpan = collarDepthM * (1 - standFrac);
+              axialS = standTopS + Math.sin(foldAng) * 0.012 - (1 - Math.cos(foldAng)) * foldSpan * 0.42;
+              radialR = rNeckBase + 0.008 + Math.sin(foldAng * 0.85) * (foldSpan * 0.62 + 0.012);
+            }
+
+            const cx = nStart.x + ax * axialS;
+            const cy = nStart.y + ay * axialS;
+            const cz = nStart.z + az * axialS;
+            const dirX = bx * cp + eLeft[0] * sp;
+            const dirY = by * cp + eLeft[1] * sp;
+            const dirZ = bz * cp + eLeft[2] * sp;
+            return [cx + dirX * radialR, cy + dirY * radialR, cz + dirZ * radialR];
+          });
+          return enforceMannequinClearance(mannequin, raw, minClearanceM);
+        }
+
+        if (bp.zone === 'dog_belly_strap') {
+          // Under-belly girth strap aligned directly to `coat_body.strap_left` at `zBellyExact`!
+          const bellyOff = offsetM + 0.004;
+          const slBellyRef = interpolateCanineSlice(cSlices, zBellyExact);
+          const coatFlankTh = thetaForCanineArc(slBellyRef, coatHalfWM, 1, offsetM);
+          const raw = buildMesh(14, 34, (u, v, _pxMm, pyMm) => {
+            const z = zBellyExact + (pyMm - (b.minY + b.maxY) * 0.5) * 0.001;
+            const sl = interpolateCanineSlice(cSlices, z);
+            // Sweep cleanly from coat's left flank edge (+coatFlankTh) under belly (PI) up onto right flank!
+            const startTh = Math.max(Math.PI * 0.55, coatFlankTh - 0.04);
+            const endTh = Math.PI * 2 - Math.max(Math.PI * 0.48, coatFlankTh - 0.18);
+            const sweepTh = startTh + u * (endTh - startTh);
+            const [wx, wy, wz] = sampleCanineOffset(sl, sweepTh, bellyOff);
+            void v;
+            return [wx, wy, wz];
+          });
+          return enforceMannequinClearance(mannequin, raw, minClearanceM);
+        }
+
+        if (bp.zone === 'dog_chest_strap') {
+          // Front brisket strap hugging smoothly across the Shiba's rounded front chest!
+          const zChestTab = zBackFront - 0.052;
+          const slTab = interpolateCanineSlice(cSlices, zChestTab);
+          const frontHalfM = (coatMeta.frontShoulderWidth ?? coatHalfWM * 1800) * 0.0005;
+          const tabTh = thetaForCanineArc(slTab, frontHalfM, 1, offsetM);
+          const [tabX, tabY] = sampleCanineOffset(slTab, tabTh, offsetM);
+          const zBrisket = cSlices[cSlices.length - 1].z;
+          const rX = Math.max(slTab.rx + offsetM + 0.002, Math.abs(tabX));
+          const rZ = Math.max(0.036, zBrisket - zChestTab + offsetM * 0.6);
+          const raw = buildMesh(12, 22, (u, v, _pxMm, pyMm) => {
+            // u: 0 (left chest tab +X) -> 1 (right chest tab -X) curving smoothly across front brisket (+Z)
+            const ang = (0.5 - u) * Math.PI * 0.86;
+            const wx = Math.sin(ang) * rX;
+            const wz = zChestTab + Math.cos(ang) * rZ;
+            const wy = tabY + (pyMm - (b.minY + b.maxY) * 0.5) * 0.001;
+            void v;
+            return [wx, wy, wz];
+          });
+          return enforceMannequinClearance(mannequin, raw, minClearanceM);
+        }
+
+        // Default canine zone (`dog_back`): draped saddle coat mapped isometrically by true cross-section arc length!
+        const zSafeMax = zWithers - 0.008;
+        const zSafeMin = cSlices[0].z + 0.018;
+        const raw = buildMesh(48, 36, (_u, v, pxMm, pyMm) => {
+          const z = zBackRear + (pyMm - b.minY) * 0.001;
+          const clampedZ = Math.max(zSafeMin, Math.min(zSafeMax, z));
+          const sl = interpolateCanineSlice(cSlices, clampedZ);
+          const dxMm = pxMm - panelCenterX;
+          const dir: 1 | -1 = dxMm <= 0 ? 1 : -1;
+          const theta = thetaForCanineArc(sl, Math.abs(dxMm) * 0.001, dir, offsetM);
+          const [wx, wy] = sampleCanineOffset(sl, theta, offsetM);
+          void v;
+          return [wx, wy, z];
+        });
+        return enforceMannequinClearance(mannequin, raw, minClearanceM);
+      }
 
       if (isSleeve) {
         const isLeft = bp.side === 'left' || bp.zone.includes('left');

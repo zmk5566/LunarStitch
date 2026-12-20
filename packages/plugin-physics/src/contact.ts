@@ -2,6 +2,8 @@ import type { CompiledSupportForm, SupportFormCollider } from '@lunarstitch/core
 import {
   evaluateSupportFormSdf,
   evaluateTaperedCapsuleDistance,
+  interpolateCanineSlice,
+  sampleCanineRingPoint,
   sampleMannequinRingPoint,
   type CompiledMannequin,
   type MannequinColliderSlice,
@@ -55,7 +57,298 @@ function interpolateSlice(slices: MannequinColliderSlice[], y: number): Mannequi
  * closest meridian point over a +/-9 cm vertical window (handling the 68-degree sloped
  * shoulder shelf and bust underside cleanly) with smooth unit outward normals.
  */
+function buildFastCanineMannequinCollider(mannequin: CompiledMannequin): FastCollider {
+  const cSlices = mannequin.colliderProxy.canineSlices ?? [];
+  const capsules = mannequin.colliderProxy.canineCapsules ?? [];
+  const minZ = cSlices.length > 0 ? cSlices[0].z : mannequin.colliderProxy.bounds.min.z;
+  const maxZ = cSlices.length > 0 ? cSlices[cSlices.length - 1].z : mannequin.colliderProxy.bounds.max.z;
+  const nZ = 80;
+  const nA = 128;
+  const nRaw = 256;
+  const invSpanZ = 1 / Math.max(1e-6, maxZ - minZ);
+  const twoPi = Math.PI * 2;
+
+  const ringZ = new Float32Array(nZ);
+  const yCenters = new Float32Array(nZ);
+  const surfX = new Float32Array(nZ * nA);
+  const surfY = new Float32Array(nZ * nA);
+  const surfR = new Float32Array(nZ * nA);
+  const normX = new Float32Array(nZ * nA);
+  const normY = new Float32Array(nZ * nA);
+  const normZ = new Float32Array(nZ * nA);
+
+  const rawTheta = new Float64Array(nRaw + 1);
+  const rawX = new Float64Array(nRaw + 1);
+  const rawY = new Float64Array(nRaw + 1);
+
+  for (let iz = 0; iz < nZ; iz += 1) {
+    const z = minZ + (iz / (nZ - 1)) * (maxZ - minZ);
+    ringZ[iz] = z;
+    const slice = interpolateCanineSlice(cSlices, z);
+    yCenters[iz] = slice.yCenter;
+
+    for (let k = 0; k < nRaw; k += 1) {
+      const phi = (k / nRaw) * twoPi;
+      const p = sampleCanineRingPoint(slice, phi);
+      let th = Math.atan2(p.x, p.y - slice.yCenter);
+      if (th < 0) th += twoPi;
+      rawTheta[k] = th;
+      rawX[k] = p.x;
+      rawY[k] = p.y;
+    }
+    let startIdx = 0;
+    for (let k = 1; k < nRaw; k += 1) {
+      if (rawTheta[k] < rawTheta[startIdx]) startIdx = k;
+    }
+    const sortedTheta = new Float64Array(nRaw + 1);
+    const sortedX = new Float64Array(nRaw + 1);
+    const sortedY = new Float64Array(nRaw + 1);
+    for (let k = 0; k < nRaw; k += 1) {
+      const idx = (startIdx + k) % nRaw;
+      sortedTheta[k] = rawTheta[idx];
+      sortedX[k] = rawX[idx];
+      sortedY[k] = rawY[idx];
+    }
+    sortedTheta[nRaw] = sortedTheta[0] + twoPi;
+    sortedX[nRaw] = sortedX[0];
+    sortedY[nRaw] = sortedY[0];
+
+    let cursor = 0;
+    for (let ia = 0; ia < nA; ia += 1) {
+      let targetTh = (ia / nA) * twoPi;
+      if (targetTh < sortedTheta[0]) targetTh += twoPi;
+      while (cursor + 1 < nRaw && sortedTheta[cursor + 1] < targetTh) {
+        cursor += 1;
+      }
+      const span = Math.max(1e-9, sortedTheta[cursor + 1] - sortedTheta[cursor]);
+      const frac = Math.max(0, Math.min(1, (targetTh - sortedTheta[cursor]) / span));
+      const px = sortedX[cursor] + (sortedX[cursor + 1] - sortedX[cursor]) * frac;
+      const py = sortedY[cursor] + (sortedY[cursor + 1] - sortedY[cursor]) * frac;
+      const outIdx = iz * nA + ia;
+      surfX[outIdx] = px;
+      surfY[outIdx] = py;
+      surfR[outIdx] = Math.hypot(px, py - slice.yCenter);
+    }
+  }
+
+  const dzStep = (maxZ - minZ) / (nZ - 1);
+  for (let iz = 0; iz < nZ; iz += 1) {
+    const izPrev = Math.max(0, iz - 1);
+    const izNext = Math.min(nZ - 1, iz + 1);
+    const dz = (izNext - izPrev) * dzStep || 1e-4;
+    for (let ia = 0; ia < nA; ia += 1) {
+      const iaPrev = (ia - 1 + nA) % nA;
+      const iaNext = (ia + 1) % nA;
+      const idx = iz * nA + ia;
+      const tax = surfX[iz * nA + iaNext] - surfX[iz * nA + iaPrev];
+      const tay = surfY[iz * nA + iaNext] - surfY[iz * nA + iaPrev];
+      const tzx = surfX[izNext * nA + ia] - surfX[izPrev * nA + ia];
+      const tzy = surfY[izNext * nA + ia] - surfY[izPrev * nA + ia];
+      // Exact outward surface normal = t_z x t_a (where t_z = (tzx, tzy, dz), t_a = (tax, tay, 0))
+      let nx = -dz * tay;
+      let ny = dz * tax;
+      let nz = tzx * tay - tzy * tax;
+      const rx = surfX[idx];
+      const ry = surfY[idx] - yCenters[iz];
+      if (nx * rx + ny * ry < 0) {
+        nx = -nx;
+        ny = -ny;
+        nz = -nz;
+      }
+      const len = Math.hypot(nx, ny, nz) || 1;
+      normX[idx] = nx / len;
+      normY[idx] = ny / len;
+      normZ[idx] = nz / len;
+    }
+  }
+
+  const smNx = new Float32Array(normX);
+  const smNy = new Float32Array(normY);
+  const smNz = new Float32Array(normZ);
+  for (let iz = 1; iz < nZ - 1; iz += 1) {
+    for (let ia = 0; ia < nA; ia += 1) {
+      const iP = (iz - 1) * nA + ia;
+      const iC = iz * nA + ia;
+      const iN = (iz + 1) * nA + ia;
+      const nx = 0.25 * smNx[iP] + 0.5 * smNx[iC] + 0.25 * smNx[iN];
+      const ny = 0.25 * smNy[iP] + 0.5 * smNy[iC] + 0.25 * smNy[iN];
+      const nz = 0.25 * smNz[iP] + 0.5 * smNz[iC] + 0.25 * smNz[iN];
+      const len = Math.hypot(nx, ny, nz) || 1;
+      normX[iC] = nx / len;
+      normY[iC] = ny / len;
+      normZ[iC] = nz / len;
+    }
+  }
+
+  const pad = 0.14;
+  const bMinX = mannequin.colliderProxy.bounds.min.x - pad;
+  const bMaxX = mannequin.colliderProxy.bounds.max.x + pad;
+  const bMinY = mannequin.colliderProxy.bounds.min.y - pad;
+  const bMaxY = mannequin.colliderProxy.bounds.max.y + pad;
+  const bMinZ = minZ - pad;
+  const bMaxZ = maxZ + pad;
+  const winZ = Math.ceil(0.065 / Math.max(1e-4, dzStep));
+  const candD = new Float64Array(nZ);
+  const candNx = new Float64Array(nZ);
+  const candNy = new Float64Array(nZ);
+  const candNz = new Float64Array(nZ);
+
+  return {
+    id: `mannequin:${mannequin.name}`,
+    query(x, y, z, out) {
+      if (x < bMinX || x > bMaxX || y < bMinY || y > bMaxY || z < bMinZ || z > bMaxZ) {
+        return false;
+      }
+
+      const fz = Math.max(0, Math.min(1, (z - minZ) * invSpanZ)) * (nZ - 1);
+      const iz0 = Math.min(nZ - 2, Math.floor(fz));
+      const wz = fz - iz0;
+      const yCenAtZ = yCenters[iz0] + (yCenters[iz0 + 1] - yCenters[iz0]) * wz;
+      const dyy = y - yCenAtZ;
+
+      let theta = Math.atan2(x, dyy);
+      if (theta < 0) theta += twoPi;
+      const fa = (theta / twoPi) * nA;
+      const ia0 = Math.floor(fa) % nA;
+      const ia1 = (ia0 + 1) % nA;
+      const wa = fa - Math.floor(fa);
+
+      let inside = false;
+      const r00 = surfR[iz0 * nA + ia0];
+      const r01 = surfR[iz0 * nA + ia1];
+      const r10 = surfR[(iz0 + 1) * nA + ia0];
+      const r11 = surfR[(iz0 + 1) * nA + ia1];
+      const rSurfAtZ = (r00 + (r01 - r00) * wa) * (1 - wz) + (r10 + (r11 - r10) * wa) * wz;
+      const rQuery = Math.hypot(x, dyy);
+      if (z >= minZ && z <= maxZ) {
+        inside = rQuery < rSurfAtZ;
+      }
+
+      const rStart = Math.max(0, iz0 - winZ);
+      const rEnd = Math.min(nZ - 2, iz0 + winZ);
+      const segCount = rEnd - rStart + 1;
+      let bestDistSq = Number.POSITIVE_INFINITY;
+      let bestNx = 0;
+      let bestNy = 1;
+      let bestNz = 0;
+
+      for (let r = rStart; r <= rEnd; r += 1) {
+        const o0 = r * nA;
+        const o1 = (r + 1) * nA;
+        const ax = surfX[o0 + ia0] + (surfX[o0 + ia1] - surfX[o0 + ia0]) * wa;
+        const ay = surfY[o0 + ia0] + (surfY[o0 + ia1] - surfY[o0 + ia0]) * wa;
+        const az = ringZ[r];
+        const bx = surfX[o1 + ia0] + (surfX[o1 + ia1] - surfX[o1 + ia0]) * wa;
+        const by = surfY[o1 + ia0] + (surfY[o1 + ia1] - surfY[o1 + ia0]) * wa;
+        const bz = ringZ[r + 1];
+
+        const abx = bx - ax;
+        const aby = by - ay;
+        const abz = bz - az;
+        const abLenSq = abx * abx + aby * aby + abz * abz;
+        let t = abLenSq > 1e-12 ? ((x - ax) * abx + (y - ay) * aby + (z - az) * abz) / abLenSq : 0;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+
+        const cx = ax + abx * t;
+        const cy = ay + aby * t;
+        const cz = az + abz * t;
+        const d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy) + (z - cz) * (z - cz);
+        const n0x = normX[o0 + ia0] + (normX[o0 + ia1] - normX[o0 + ia0]) * wa;
+        const n0y = normY[o0 + ia0] + (normY[o0 + ia1] - normY[o0 + ia0]) * wa;
+        const n0z = normZ[o0 + ia0] + (normZ[o0 + ia1] - normZ[o0 + ia0]) * wa;
+        const n1x = normX[o1 + ia0] + (normX[o1 + ia1] - normX[o1 + ia0]) * wa;
+        const n1y = normY[o1 + ia0] + (normY[o1 + ia1] - normY[o1 + ia0]) * wa;
+        const n1z = normZ[o1 + ia0] + (normZ[o1 + ia1] - normZ[o1 + ia0]) * wa;
+        const snx = n0x + (n1x - n0x) * t;
+        const sny = n0y + (n1y - n0y) * t;
+        const snz = n0z + (n1z - n0z) * t;
+
+        const k = r - rStart;
+        candD[k] = Math.sqrt(d2);
+        candNx[k] = snx;
+        candNy[k] = sny;
+        candNz[k] = snz;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
+          bestNx = snx;
+          bestNy = sny;
+          bestNz = snz;
+        }
+      }
+
+      const dist = Math.sqrt(bestDistSq);
+      const blendSigma = 0.0025;
+      let bnx = 0;
+      let bny = 0;
+      let bnz = 0;
+      let wSum = 0;
+      for (let k = 0; k < segCount; k += 1) {
+        const dd = candD[k] - dist;
+        if (dd < 0.01) {
+          const w = Math.exp(-dd / blendSigma);
+          bnx += w * candNx[k];
+          bny += w * candNy[k];
+          bnz += w * candNz[k];
+          wSum += w;
+        }
+      }
+      if (wSum > 1e-8) {
+        bestNx = bnx;
+        bestNy = bny;
+        bestNz = bnz;
+      }
+      const nLen = Math.hypot(bestNx, bestNy, bestNz) || 1;
+      let finalDist = inside ? -dist : dist;
+      let finalNx = bestNx / nLen;
+      let finalNy = bestNy / nLen;
+      let finalNz = bestNz / nLen;
+
+      // Smooth Boltzmann union with Shiba neck column & 4 sculpted leg capsules
+      for (let ci = 0; ci < capsules.length; ci += 1) {
+        const capRes = evaluateTaperedCapsuleDistance(capsules[ci], x, y, z);
+        const diff = capRes.distanceM - finalDist;
+        if (diff < 0.008) {
+          if (capRes.distanceM < finalDist) {
+            const wTorso = Math.exp(-Math.max(0, -diff) / 0.0028);
+            const bx = capRes.nx + wTorso * finalNx;
+            const by = capRes.ny + wTorso * finalNy;
+            const bz = capRes.nz + wTorso * finalNz;
+            const bLen = Math.hypot(bx, by, bz) || 1;
+            finalDist = capRes.distanceM;
+            finalNx = bx / bLen;
+            finalNy = by / bLen;
+            finalNz = bz / bLen;
+          } else {
+            const wCap = Math.exp(-diff / 0.0028);
+            const bx = finalNx + wCap * capRes.nx;
+            const by = finalNy + wCap * capRes.ny;
+            const bz = finalNz + wCap * capRes.nz;
+            const bLen = Math.hypot(bx, by, bz) || 1;
+            finalNx = bx / bLen;
+            finalNy = by / bLen;
+            finalNz = bz / bLen;
+          }
+        }
+      }
+
+      out.distanceM = finalDist;
+      out.nx = finalNx;
+      out.ny = finalNy;
+      out.nz = finalNz;
+      return true;
+    },
+  };
+}
+
 export function buildFastMannequinCollider(mannequin: CompiledMannequin): FastCollider {
+  if (
+    mannequin.species === 'canine' &&
+    mannequin.colliderProxy.canineSlices &&
+    mannequin.colliderProxy.canineSlices.length > 0
+  ) {
+    return buildFastCanineMannequinCollider(mannequin);
+  }
   const slices = mannequin.colliderProxy.slices;
   const arms = mannequin.colliderProxy.arms ?? [];
   const minY = slices.length > 0 ? slices[0].y : mannequin.colliderProxy.bounds.min.y;

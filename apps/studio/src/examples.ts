@@ -7,6 +7,7 @@ import layeredEnsembleSource from '../../../examples/apparel/layered-shirt-vest-
 import vestStudySource from '../../../examples/apparel/dis-fit-study-vest.lunar?raw';
 import capeletSource from '../../../examples/apparel/draped-collar-capelet.lunar?raw';
 import skirtSource from '../../../examples/apparel/a-line-skirt.lunar?raw';
+import shibaDogCoatSource from '../../../examples/apparel/atelier-shiba-dog-coat.lunar?raw';
 import sleeveSource from '../../../examples/leather/macbook-13-sleeve.lunar?raw';
 import miniSource from '../../../examples/leather/lunar-mini-satchel-220.lunar?raw';
 import accordionZipSource from '../../../examples/leather/lunar-accordion-zip-bag.lunar?raw';
@@ -144,6 +145,39 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
     ],
     craftNote: 'Select Skirt Front in 2D and drag the hem edge to explore mini, midi, or wider flare.',
     source: skirtSource,
+  },
+  {
+    id: 'shiba-dog-coat',
+    label: 'Atelier Shiba Dog Coat',
+    domain: 'apparel',
+    description:
+      'Gender-neutral quadruped studio showcase: a four-piece British-olive twill collared dog coat with oatmeal linen shawl collar, interactive chest & under-belly brass clasps, dorsal cast-brass leash D-ring, and a sculpted Shiba Inu medallion badge mounted on a parametric Shiba Inu studio form.',
+    highlights: [
+      'Parametric Shiba Inu studio form (linen torso + Stockman wood head, ears, legs & curled tail)',
+      'Four sewable coat pieces: dorsal saddle, folded shawl collar, chest & belly girth straps',
+      'Interactive brass belly/chest clasps, cast-brass leash D-ring & pre-pinned Shiba Badge',
+    ],
+    craftNote:
+      'Switch between Small / Shiba M / Large in the 3D bar, click Open Clasp to unfasten the belly strap, or customize the Shiba Badge in Details.',
+    source: shibaDogCoatSource,
+    defaultOrnaments: [
+      {
+        id: 'orn_default_shiba_badge',
+        name: 'Shiba Inu Atelier Badge',
+        kind: 'builtin',
+        presetId: 'shiba_badge',
+        panel: 'coat_body',
+        localXMm: 108,
+        localYMm: 286,
+        sizeMm: 36,
+        rotationDeg: -90,
+        liftMm: 0.5,
+        finish: 'antique_brass',
+        colorHex: '#cfa558',
+        massGrams: 14,
+        mountKind: 'pin',
+      },
+    ],
   },
   {
     id: 'sleeve',

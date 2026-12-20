@@ -821,28 +821,48 @@ export function CoDesignerChat({
       };
     }
 
-    // 3. Mannequin gender / size switching intent
-    if (mannequin && /(male|female|男|女|size|码|人偶|人台)/i.test(q)) {
-      const wantMale = /(male|男)/i.test(q) && !/(female|女)/i.test(q);
-      const wantFemale = /(female|女)/i.test(q);
-      const curGender = mannequin.preset.startsWith('male-') ? 'male' : 'female';
-      const nextGender = wantMale ? 'male' : wantFemale ? 'female' : curGender;
-      const sizeMatch = lower.match(/\b(xs|s|m|l|xl)\b/) ?? q.match(/([SML]|XL|XS)(?:码|\b)/i);
-      const curSize = mannequin.preset.replace(/^(female|male)-/, '');
-      const nextSize = (sizeMatch?.[1] ?? curSize).toLowerCase();
-      const targetPreset = `${nextGender}-${nextSize}`;
-      if (targetPreset !== mannequin.preset) {
-        onChangeMannequinPreset(targetPreset);
-        return {
-          id: uid('msg'),
-          role: 'assistant',
-          text: isZh
-            ? `已切换人台至 **${nextGender === 'male' ? '男装' : '女装'} ${nextSize.toUpperCase()} 码**。需要我顺便跑一次合体度检查吗？`
-            : `Switched dressform to **${nextGender === 'male' ? 'Male' : 'Female'} Size ${nextSize.toUpperCase()}**. Want me to check fit on this form?`,
-          timestamp: Date.now(),
-          actionNote: `Form → ${targetPreset}`,
-          providerLabel: 'Studio Co-Designer',
-        };
+    // 3. Mannequin species / gender / size switching intent
+    if (mannequin && /(male|female|男|女|dog|shiba|小狗|柴犬|size|码|人偶|人台)/i.test(q)) {
+      if (mannequin.species === 'canine' && !/(male|female|男|女)/i.test(q)) {
+        const sizeMatch = lower.match(/\b(s|m|l)\b/) ?? q.match(/([SML])(?:码|\b)/i);
+        const curSize = mannequin.preset.replace(/^dog-/, '');
+        const nextSize = (sizeMatch?.[1] ?? curSize).toLowerCase();
+        const targetPreset = `dog-${nextSize}`;
+        if (targetPreset !== mannequin.preset) {
+          onChangeMannequinPreset(targetPreset);
+          return {
+            id: uid('msg'),
+            role: 'assistant',
+            text: isZh
+              ? `已切换柴犬模型至 **${nextSize.toUpperCase()} 码**。需要我顺便跑一次合体度检查吗？`
+              : `Switched Shiba Inu studio form to **Size ${nextSize.toUpperCase()}**. Want me to check fit on this form?`,
+            timestamp: Date.now(),
+            actionNote: `Form → ${targetPreset}`,
+            providerLabel: 'Studio Co-Designer',
+          };
+        }
+      } else {
+        const wantMale = /(male|男)/i.test(q) && !/(female|女)/i.test(q);
+        const wantFemale = /(female|女)/i.test(q);
+        const curGender = mannequin.preset.startsWith('male-') ? 'male' : 'female';
+        const nextGender = wantMale ? 'male' : wantFemale ? 'female' : curGender;
+        const sizeMatch = lower.match(/\b(xs|s|m|l|xl)\b/) ?? q.match(/([SML]|XL|XS)(?:码|\b)/i);
+        const curSize = mannequin.preset.replace(/^(female|male|dog)-/, '');
+        const nextSize = (sizeMatch?.[1] ?? curSize).toLowerCase();
+        const targetPreset = `${nextGender}-${nextSize}`;
+        if (targetPreset !== mannequin.preset) {
+          onChangeMannequinPreset(targetPreset);
+          return {
+            id: uid('msg'),
+            role: 'assistant',
+            text: isZh
+              ? `已切换人台至 **${nextGender === 'male' ? '男装' : '女装'} ${nextSize.toUpperCase()} 码**。需要我顺便跑一次合体度检查吗？`
+              : `Switched dressform to **${nextGender === 'male' ? 'Male' : 'Female'} Size ${nextSize.toUpperCase()}**. Want me to check fit on this form?`,
+            timestamp: Date.now(),
+            actionNote: `Form → ${targetPreset}`,
+            providerLabel: 'Studio Co-Designer',
+          };
+        }
       }
     }
 
@@ -1155,6 +1175,7 @@ export function CoDesignerChat({
   };
 
   const starterChips = useMemo(() => {
+    const hasButtonClosures = Object.values(ir?.closures ?? {}).some((c) => c.kind === 'button');
     if (mannequin) {
       const chips = [
         { label: 'Check fit & ease', prompt: 'Check fit & ease on this garment' },
@@ -1162,10 +1183,17 @@ export function CoDesignerChat({
         { label: 'Warm sage color', prompt: 'Change main fabric to sage olive' },
       ];
       if (closuresTotalCount > 0) {
-        chips.push({
-          label: closuresEngagedCount > 0 ? 'Unbutton placket' : 'Button placket',
-          prompt: closuresEngagedCount > 0 ? 'Unbutton the closures' : 'Button up the closures',
-        });
+        chips.push(
+          hasButtonClosures
+            ? {
+                label: closuresEngagedCount > 0 ? 'Unbutton placket' : 'Button placket',
+                prompt: closuresEngagedCount > 0 ? 'Unbutton the closures' : 'Button up the closures',
+              }
+            : {
+                label: closuresEngagedCount > 0 ? 'Open clasp' : 'Close clasp',
+                prompt: closuresEngagedCount > 0 ? 'Open the clasps' : 'Close the clasps',
+              },
+        );
       }
       return chips;
     }
@@ -1181,7 +1209,7 @@ export function CoDesignerChat({
           ]
         : []),
     ];
-  }, [mannequin, closuresTotalCount, closuresEngagedCount]);
+  }, [ir, mannequin, closuresTotalCount, closuresEngagedCount]);
 
   const providerBadge =
     settings.provider === 'dsh'

@@ -1,4 +1,8 @@
 import type { Point3D } from '@lunarstitch/core';
+import {
+  CANINE_MANNEQUIN_PRESETS,
+  generateParametricCanineMannequin,
+} from './canine.ts';
 
 export interface MannequinMeasurementsMm {
   height: number;
@@ -159,7 +163,26 @@ export const MANNEQUIN_PRESETS: Record<string, { label: string; measurements: Ma
       armLength: 670,
     },
   },
+  ...CANINE_MANNEQUIN_PRESETS,
 };
+
+export type MannequinSpecies = 'human' | 'canine';
+
+export interface CanineColliderSlice {
+  z: number;
+  yCenter: number;
+  rx: number;
+  ryTop: number;
+  ryBottom: number;
+  superExp: number;
+}
+
+export interface MannequinAccentVisuals {
+  /** Sculpted Stockman honey-oak wood parts (e.g. canine head, ears, neck, legs, paws, curled tail). */
+  woodMesh: MannequinMeshData;
+  /** Turned dark walnut detail accents (nose, eyes, ear inlays, leg joint collars). */
+  darkWoodMesh: MannequinMeshData;
+}
 
 export interface MannequinLandmark {
   name: string;
@@ -219,6 +242,7 @@ export interface CompiledMannequin {
   name: string;
   preset: string;
   label: string;
+  species?: MannequinSpecies;
   sourceMode: 'parametric' | 'external-vfs';
   externalAsset?: {
     vfsPath: string;
@@ -233,6 +257,8 @@ export interface CompiledMannequin {
     coordinateSystem: 'y-up-meters-z-front';
     slices: MannequinColliderSlice[];
     arms?: MannequinArmCollider[];
+    canineSlices?: CanineColliderSlice[];
+    canineCapsules?: MannequinArmCollider[];
     bounds: { min: Point3D; max: Point3D };
   };
   /** Pure torso shell mesh (always sleeveless; visual arms live in `armVisuals`). */
@@ -241,6 +267,8 @@ export interface CompiledMannequin {
   defaultArmMode: MannequinArmMode;
   /** Sculpted atelier arm visual layers (`No Arms` / `Half Arm` / `Full + Hand` switchable on any dress form). */
   armVisuals: MannequinArmVisualBundle;
+  /** Optional sculpted wood + walnut atelier figure accents (used by canine Shiba studio forms). */
+  accentVisuals?: MannequinAccentVisuals;
 }
 
 /**
@@ -432,6 +460,14 @@ export function generateParametricMannequin({
   externalAsset?: CompiledMannequin['externalAsset'];
   arms?: boolean;
 }): CompiledMannequin {
+  if (preset.startsWith('dog-')) {
+    return generateParametricCanineMannequin({
+      name,
+      preset,
+      overrides,
+      externalAsset,
+    });
+  }
   const basePreset = MANNEQUIN_PRESETS[preset] ?? MANNEQUIN_PRESETS['female-m'];
   const m: MannequinMeasurementsMm = {
     ...basePreset.measurements,

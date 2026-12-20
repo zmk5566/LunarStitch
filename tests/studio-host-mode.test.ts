@@ -347,8 +347,8 @@ test('Tailored Studio Waistcoat rename and designer descriptions exist for all s
   assert.equal(examplesSrc.includes('DIS Fit-Study Studio Vest'), false);
   const descMatches = examplesSrc.match(/^\s+description:\s*\n?\s*'/gm) ?? [];
   const craftMatches = examplesSrc.match(/^\s+craftNote:\s*\n?\s*'/gm) ?? [];
-  assert.equal(descMatches.length, 10, 'All 10 studio examples should have a description');
-  assert.equal(craftMatches.length, 10, 'All 10 studio examples should have a craftNote');
+  assert.equal(descMatches.length, 11, 'All 11 studio examples should have a description');
+  assert.equal(craftMatches.length, 11, 'All 11 studio examples should have a craftNote');
 });
 
 test('Project bundle round-trips .lunar source, mannequin overrides, arms, and Draft overrides losslessly', () => {

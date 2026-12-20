@@ -206,7 +206,7 @@ export const definitions = [
     parameters: {
       preset: {
         type: 'string',
-        enum: ['female-xs', 'female-s', 'female-m', 'female-l', 'female-xl', 'male-s', 'male-m', 'male-l', 'male-xl'],
+        enum: ['female-xs', 'female-s', 'female-m', 'female-l', 'female-xl', 'male-s', 'male-m', 'male-l', 'male-xl', 'dog-s', 'dog-m', 'dog-l'],
       },
       bustMm: { type: 'number', description: 'Custom bust/chest circumference in mm (740..1180).' },
       waistMm: { type: 'number', description: 'Custom waist circumference in mm (560..1020).' },
@@ -241,7 +241,7 @@ export const definitions = [
     name: 'list_ornaments',
     action: 'list_ornaments',
     description:
-      'List all placed 3D surface ornaments/badges/flowers on the garment or bag, available built-in procedural presets (sculpted_rosette, atelier_bow, seal_charm), and uploaded custom .stl ornament assets.',
+      'List all placed 3D surface ornaments/badges/flowers on the garment or bag, available built-in procedural presets (shiba_badge, sculpted_rosette, atelier_bow, seal_charm), and uploaded custom .stl ornament assets.',
     parameters: {},
   },
   {
@@ -257,7 +257,7 @@ export const definitions = [
       },
       presetId: {
         type: 'string',
-        enum: ['sculpted_rosette', 'atelier_bow', 'seal_charm'],
+        enum: ['shiba_badge', 'sculpted_rosette', 'atelier_bow', 'seal_charm'],
         description: 'Built-in procedural ornament preset (omit if placing a custom assetId).',
       },
       assetId: {

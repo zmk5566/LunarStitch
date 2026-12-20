@@ -8,6 +8,18 @@ import type {
 
 export const BUILTIN_ORNAMENT_CATALOG: readonly BuiltinOrnamentCatalogEntry[] = [
   {
+    id: 'shiba_badge',
+    name: 'Shiba Inu Atelier Badge',
+    shortLabel: 'Shiba Badge',
+    description:
+      'Beveled antique-brass medallion featuring a sculpted upright-eared Shiba Inu portrait in high relief with saddle-stitch rim beads.',
+    defaultSizeMm: 36,
+    defaultMassGrams: 14,
+    defaultFinish: 'antique_brass',
+    defaultColorHex: '#cfa558',
+    defaultMountKind: 'pin',
+  },
+  {
     id: 'sculpted_rosette',
     name: 'Sculpted Rosette Flower',
     shortLabel: 'Rosette',
@@ -353,6 +365,92 @@ class MeshBuilder {
 }
 
 /**
+ * Generates a sculpted **Shiba Inu Atelier Medallion Badge**:
+ * - Beveled circular brass disc (`r = 0.50`) with recessed satin well & 18 saddle-stitch border dashes
+ * - Raised sculpted Shiba Inu portrait with fluffy cheeks, twin upright pointed triangular ears,
+ *   domed muzzle, button nose, and cheerful eye beads (strictly outward +Z relief)
+ */
+export function generateShibaBadge(): OrnamentGeometryData {
+  const b = new MeshBuilder();
+
+  // 1. Beveled circular medallion body with flat mounting back at z = 0
+  b.addLathe(
+    [
+      [0.485, 0.0],
+      [0.5, 0.015],
+      [0.5, 0.072],
+      [0.478, 0.098],
+      [0.432, 0.098],
+      [0.415, 0.06],
+      [0.0, 0.06],
+    ],
+    56,
+  );
+
+  const zWell = 0.058;
+
+  // 2. Sculpted Shiba Inu face silhouette (fluffy cheeks, rounded crown, tapered chin)
+  const faceLoopCCW: Array<[number, number]> = [
+    [0.0, -0.215],     // chin
+    [0.125, -0.175],   // lower right jaw
+    [0.235, -0.065],   // fluffy right Shiba cheek
+    [0.232, 0.045],    // upper right cheek
+    [0.185, 0.145],    // right temple
+    [0.095, 0.195],    // right forehead
+    [0.0, 0.21],       // crown center
+    [-0.095, 0.195],   // left forehead
+    [-0.185, 0.145],   // left temple
+    [-0.232, 0.045],   // upper left cheek
+    [-0.235, -0.065],  // fluffy left Shiba cheek
+    [-0.125, -0.175],  // lower left jaw
+  ];
+  b.addBeveledPolygon(faceLoopCCW, zWell, zWell + 0.068, 0.022, 0.026);
+
+  // 3. Twin iconic upright pointed triangular Shiba Inu ears!
+  const rightEarCCW: Array<[number, number]> = [
+    [0.088, 0.165],
+    [0.215, 0.11],
+    [0.242, 0.205],
+    [0.212, 0.295],
+    [0.155, 0.272],
+  ];
+  const leftEarCCW: Array<[number, number]> = [
+    [-0.155, 0.272],
+    [-0.212, 0.295],
+    [-0.242, 0.205],
+    [-0.215, 0.11],
+    [-0.088, 0.165],
+  ];
+  b.addBeveledPolygon(rightEarCCW, zWell, zWell + 0.082, 0.014, 0.024);
+  b.addBeveledPolygon(leftEarCCW, zWell, zWell + 0.082, 0.014, 0.024);
+
+  // 4. Soft domed muzzle puff + cute button nose + twin cheerful eyes
+  b.addDome(0.0, -0.068, zWell + 0.052, 0.105, 0.046, 18, 5);
+  b.addDome(0.0, -0.036, zWell + 0.084, 0.036, 0.034, 14, 5);
+  b.addDome(-0.088, 0.048, zWell + 0.058, 0.024, 0.028, 12, 4);
+  b.addDome(0.088, 0.048, zWell + 0.058, 0.024, 0.028, 12, 4);
+
+  // 5. Subtle 18-dash slanted saddle-stitch rim track encircling the medallion
+  const beadCount = 18;
+  const rTrack = 0.372;
+  for (let i = 0; i < beadCount; i += 1) {
+    const theta = (i / beadCount) * Math.PI * 2;
+    const tangent = theta + Math.PI * 0.5 + 0.24;
+    b.addOrientedPill(
+      Math.cos(theta) * rTrack,
+      Math.sin(theta) * rTrack,
+      zWell,
+      tangent,
+      0.06,
+      0.02,
+      0.024,
+    );
+  }
+
+  return normalizeRawTrianglesToOrnament(b.coords, 'shiba_badge', 40);
+}
+
+/**
  * Generates a parametric **Sculpted Rosette / Camellia Flower**:
  * - Flat calyx base resting cleanly against cloth at `z = 0`
  * - Multi-layered golden-angle cupped 3D petals with softly curled tips
@@ -585,6 +683,8 @@ export function generateBuiltinOrnament(
   params?: RosetteParams,
 ): OrnamentGeometryData {
   switch (id) {
+    case 'shiba_badge':
+      return generateShibaBadge();
     case 'sculpted_rosette':
       return generateSculptedRosette(params);
     case 'atelier_bow':
@@ -592,6 +692,6 @@ export function generateBuiltinOrnament(
     case 'seal_charm':
       return generateSealCharm();
     default:
-      return generateSculptedRosette(params);
+      return generateShibaBadge();
   }
 }

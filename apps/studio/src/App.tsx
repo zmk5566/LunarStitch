@@ -1383,12 +1383,29 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       const chosen =
         (panelOverride && activeIr.panels[panelOverride] ? panelOverride : null) ||
         (selectedPanel && activeIr.panels[selectedPanel] ? selectedPanel : null) ||
-        names.find((n) => n === 'front_bodice' || n === 'front_left' || n === 'flap' || n === 'front') ||
+        names.find(
+          (n) =>
+            n === 'front_bodice' ||
+            n === 'front_left' ||
+            n === 'coat_body' ||
+            n === 'flap' ||
+            n === 'front',
+        ) ||
         names[0];
       const p = activeIr.panels[chosen];
-      // Default to tailored left-chest badge position on full front bodices, or clean visual center on flaps/split fronts
-      const xFrac = chosen === 'front_bodice' ? 0.66 : chosen === 'front_left' ? 0.56 : 0.5;
-      const yFrac = chosen === 'front_bodice' || chosen === 'front_left' ? 0.72 : 0.52;
+      // Default to tailored left-chest badge position on full front bodices, left shoulder flank on dog coats, or center on flaps
+      const xFrac =
+        chosen === 'front_bodice'
+          ? 0.66
+          : chosen === 'front_left'
+            ? 0.56
+            : chosen === 'coat_body'
+              ? 0.27
+              : 0.5;
+      const yFrac =
+        chosen === 'front_bodice' || chosen === 'front_left' || chosen === 'coat_body'
+          ? 0.72
+          : 0.52;
       return {
         panel: chosen,
         localXMm: Number((p.width * xFrac).toFixed(1)),
@@ -3908,12 +3925,13 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
 
                 {/* ============ CALM TAB 2: BODY FORM (Apparel Only) ============ */}
                 {!techMode && calmTab === 'body' && mannequin && (() => {
+                  const isCanine = mannequin.species === 'canine';
                   const curGender: 'female' | 'male' = mannequin.preset.startsWith('male-')
                     ? 'male'
                     : 'female';
-                  const curSize = mannequin.preset.replace(/^(female|male)-/, '');
+                  const curSize = mannequin.preset.replace(/^(female|male|dog)-/, '');
                   const sizePresets = Object.entries(MANNEQUIN_PRESETS).filter(([id]) =>
-                    id.startsWith(`${curGender}-`),
+                    isCanine ? id.startsWith('dog-') : id.startsWith(`${curGender}-`),
                   );
                   const m = mannequin.measurementsMm;
                   const bodySliders: Array<{
@@ -3921,59 +3939,71 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     label: string;
                     minMm: number;
                     maxMm: number;
-                  }> = [
-                    {
-                      key: 'bust',
-                      label: curGender === 'male' ? 'Chest' : 'Bust',
-                      minMm: 740,
-                      maxMm: 1180,
-                    },
-                    { key: 'waist', label: 'Waist', minMm: 560, maxMm: 1020 },
-                    { key: 'hip', label: 'Hip', minMm: 800, maxMm: 1220 },
-                    { key: 'shoulderWidth', label: 'Shoulder', minMm: 340, maxMm: 520 },
-                    { key: 'height', label: 'Height', minMm: 1520, maxMm: 1940 },
-                  ];
+                  }> = isCanine
+                    ? [
+                        { key: 'bust', label: 'Chest Girth', minMm: 300, maxMm: 820 },
+                        { key: 'waist', label: 'Belly Waist', minMm: 240, maxMm: 680 },
+                        { key: 'neck', label: 'Neck', minMm: 200, maxMm: 520 },
+                        { key: 'torsoLength', label: 'Back Length', minMm: 240, maxMm: 620 },
+                        { key: 'height', label: 'Withers Height', minMm: 220, maxMm: 620 },
+                      ]
+                    : [
+                        {
+                          key: 'bust',
+                          label: curGender === 'male' ? 'Chest' : 'Bust',
+                          minMm: 740,
+                          maxMm: 1180,
+                        },
+                        { key: 'waist', label: 'Waist', minMm: 560, maxMm: 1020 },
+                        { key: 'hip', label: 'Hip', minMm: 800, maxMm: 1220 },
+                        { key: 'shoulderWidth', label: 'Shoulder', minMm: 340, maxMm: 520 },
+                        { key: 'height', label: 'Height', minMm: 1520, maxMm: 1940 },
+                      ];
 
                   return (
                     <div className="calm-sidebar-stack">
                       <section className="calm-section">
                         <div className="calm-section-head">
-                          <span>Dressform</span>
+                          <span>{isCanine ? 'Canine Studio Form' : 'Dressform'}</span>
                           <span className="calm-summary-meta">
-                            {curGender === 'male' ? 'Male' : 'Female'} {curSize.toUpperCase()}
+                            {isCanine
+                              ? `Shiba ${curSize.toUpperCase()}`
+                              : `${curGender === 'male' ? 'Male' : 'Female'} ${curSize.toUpperCase()}`}
                             {hasCustomBodyOverrides ? ' · Custom' : ''}
                           </span>
                         </div>
                         <div className="calm-card">
-                          <div className="control-row">
-                            <label>Form</label>
-                            <div className="segmented-control">
-                              <button
-                                type="button"
-                                className={curGender === 'female' ? 'active' : ''}
-                                onClick={() => {
-                                  const cand = `female-${curSize}`;
-                                  handleChangeMannequinPreset(
-                                    MANNEQUIN_PRESETS[cand] ? cand : 'female-m',
-                                  );
-                                }}
-                              >
-                                Female
-                              </button>
-                              <button
-                                type="button"
-                                className={curGender === 'male' ? 'active' : ''}
-                                onClick={() => {
-                                  const cand = `male-${curSize}`;
-                                  handleChangeMannequinPreset(
-                                    MANNEQUIN_PRESETS[cand] ? cand : 'male-m',
-                                  );
-                                }}
-                              >
-                                Male
-                              </button>
+                          {!isCanine && (
+                            <div className="control-row">
+                              <label>Form</label>
+                              <div className="segmented-control">
+                                <button
+                                  type="button"
+                                  className={curGender === 'female' ? 'active' : ''}
+                                  onClick={() => {
+                                    const cand = `female-${curSize}`;
+                                    handleChangeMannequinPreset(
+                                      MANNEQUIN_PRESETS[cand] ? cand : 'female-m',
+                                    );
+                                  }}
+                                >
+                                  Female
+                                </button>
+                                <button
+                                  type="button"
+                                  className={curGender === 'male' ? 'active' : ''}
+                                  onClick={() => {
+                                    const cand = `male-${curSize}`;
+                                    handleChangeMannequinPreset(
+                                      MANNEQUIN_PRESETS[cand] ? cand : 'male-m',
+                                    );
+                                  }}
+                                >
+                                  Male
+                                </button>
+                              </div>
                             </div>
-                          </div>
+                          )}
 
                           <div className="control-row">
                             <label htmlFor="calm-body-size">Size Preset</label>
@@ -3984,38 +4014,40 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                             >
                               {sizePresets.map(([id, p]) => (
                                 <option key={id} value={id}>
-                                  {p.label.replace(/^ASTM (Female|Male) Size /, '')}
+                                  {p.label.replace(/^(ASTM (Female|Male) Size |(Canine|Shiba Inu) Form )/, '')}
                                 </option>
                               ))}
                             </select>
                           </div>
 
-                          <div className="control-row">
-                            <label>Arms</label>
-                            <div className="segmented-control">
-                              <button
-                                type="button"
-                                className={armDisplayMode === 'off' ? 'active' : ''}
-                                onClick={() => handleChangeArmDisplayMode('off')}
-                              >
-                                None
-                              </button>
-                              <button
-                                type="button"
-                                className={armDisplayMode === 'half' ? 'active' : ''}
-                                onClick={() => handleChangeArmDisplayMode('half')}
-                              >
-                                Half
-                              </button>
-                              <button
-                                type="button"
-                                className={armDisplayMode === 'full' ? 'active' : ''}
-                                onClick={() => handleChangeArmDisplayMode('full')}
-                              >
-                                Full
-                              </button>
+                          {!isCanine && (
+                            <div className="control-row">
+                              <label>Arms</label>
+                              <div className="segmented-control">
+                                <button
+                                  type="button"
+                                  className={armDisplayMode === 'off' ? 'active' : ''}
+                                  onClick={() => handleChangeArmDisplayMode('off')}
+                                >
+                                  None
+                                </button>
+                                <button
+                                  type="button"
+                                  className={armDisplayMode === 'half' ? 'active' : ''}
+                                  onClick={() => handleChangeArmDisplayMode('half')}
+                                >
+                                  Half
+                                </button>
+                                <button
+                                  type="button"
+                                  className={armDisplayMode === 'full' ? 'active' : ''}
+                                  onClick={() => handleChangeArmDisplayMode('full')}
+                                >
+                                  Full
+                                </button>
+                              </div>
                             </div>
-                          </div>
+                          )}
                         </div>
                       </section>
 

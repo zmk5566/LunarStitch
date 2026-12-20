@@ -554,3 +554,297 @@ export function buildSleevePanel(
     metadata: { sloper: 'sleeve_panel', bicepWidth, cuffWidth, capHeight },
   };
 }
+
+/**
+ * Generates an authentic tailored canine coat saddle panel (`dog_coat_back`):
+ * - Curved front neckline (`neck`) ready to join `dog_collar.neck_seam`
+ * - Front chest wrap wings (`front_left` / `front_right`) framing the brisket
+ * - Tailored flank edges (`side_left` / `side_right`) with dedicated mid-flank belly-strap join segments
+ * - Smooth rounded couture rump hem (`rump_hem`) clearing a curled Shiba tail cleanly
+ */
+export function buildDogCoatBack(
+  panelName: string,
+  props: Record<string, ResolvedPropertyValue>,
+  x: number,
+  y: number,
+): ShapeCompileResult {
+  const width = positiveLengthMm(props.width, `${panelName}.width`);
+  const height = positiveLengthMm(props.height, `${panelName}.height`);
+  const neckWidth = optLength(props, 'neck_width', width * 0.44, panelName);
+  const neckDrop = optLength(props, 'neck_drop', Math.min(height * 0.14, 48), panelName);
+  const rumpWidth = optLength(props, 'rump_width', width * 0.84, panelName);
+  const frontShoulderWidth = optLength(props, 'front_width', width * 0.88, panelName);
+  const strapWidth = optLength(props, 'strap_width', 48, panelName);
+  const strapCenterY = optLength(props, 'strap_y', height * 0.54, panelName);
+  const chestTabHeight = optLength(props, 'chest_tab_height', 40, panelName);
+  const seamAllowanceMm = optSeamAllowance(props, panelName, 10);
+
+  const cx = x + width / 2;
+  const halfW = width / 2;
+  const halfRump = rumpWidth / 2;
+  const halfFront = frontShoulderWidth / 2;
+  const halfNeck = Math.min(halfFront - 28, neckWidth / 2);
+
+  const yRump = y;
+  const yRumpCorner = y + Math.min(height * 0.22, 82);
+  const yStrapBot = y + Math.max(yRumpCorner - y + 12, strapCenterY - strapWidth * 0.5);
+  const yStrapTop = yStrapBot + strapWidth;
+  const yFrontTop = y + height - Math.min(height * 0.08, 30);
+  const yFrontBot = yFrontTop - chestTabHeight;
+  const yTop = y + height;
+
+  const pRumpL: Point2D = { x: cx - halfRump, y: yRumpCorner };
+  const pRumpR: Point2D = { x: cx + halfRump, y: yRumpCorner };
+  const pStrapBotR: Point2D = { x: cx + halfW, y: yStrapBot };
+  const pStrapTopR: Point2D = { x: cx + halfW, y: yStrapTop };
+  const pFrontBotR: Point2D = { x: cx + halfFront, y: yFrontBot };
+  const pFrontTopR: Point2D = { x: cx + halfFront, y: yFrontTop };
+  const pNeckR: Point2D = { x: cx + halfNeck, y: yTop };
+  const pNeckL: Point2D = { x: cx - halfNeck, y: yTop };
+  const pFrontTopL: Point2D = { x: cx - halfFront, y: yFrontTop };
+  const pFrontBotL: Point2D = { x: cx - halfFront, y: yFrontBot };
+  const pStrapTopL: Point2D = { x: cx - halfW, y: yStrapTop };
+  const pStrapBotL: Point2D = { x: cx - halfW, y: yStrapBot };
+
+  // Smooth rounded couture rump hem (bottom, left -> right)
+  const rumpHem = sampleCubicBezier(
+    {
+      p0: pRumpL,
+      c1: { x: cx - halfRump * 0.65, y: yRump },
+      c2: { x: cx + halfRump * 0.65, y: yRump },
+      p3: pRumpR,
+    },
+    18,
+  );
+
+  // Right flank: rear sweep -> strap attachment zone -> front flank -> chest tab
+  const sideRightRear = sampleCubicBezier(
+    {
+      p0: pRumpR,
+      c1: { x: cx + halfRump + (halfW - halfRump) * 0.55, y: yRumpCorner + (yStrapBot - yRumpCorner) * 0.45 },
+      c2: { x: cx + halfW, y: yStrapBot - 16 },
+      p3: pStrapBotR,
+    },
+    8,
+  );
+  const strapRight: Point2D[] = [pStrapBotR, pStrapTopR];
+  const sideRightFront = sampleCubicBezier(
+    {
+      p0: pStrapTopR,
+      c1: { x: cx + halfW, y: yStrapTop + (yFrontBot - yStrapTop) * 0.5 },
+      c2: { x: cx + halfFront + (halfW - halfFront) * 0.25, y: yFrontBot - 12 },
+      p3: pFrontBotR,
+    },
+    8,
+  );
+  const chestRight: Point2D[] = [pFrontBotR, pFrontTopR];
+  const sideRight = dedupeAdjacent([
+    ...sideRightRear,
+    ...strapRight.slice(1),
+    ...sideRightFront.slice(1),
+    ...chestRight.slice(1),
+  ]);
+
+  // Right front shoulder curve up to neck edge
+  const frontRight = sampleCubicBezier(
+    {
+      p0: pFrontTopR,
+      c1: { x: cx + halfFront - 14, y: yTop - 2 },
+      c2: { x: cx + halfNeck + 20, y: yTop },
+      p3: pNeckR,
+    },
+    8,
+  );
+
+  // Concave curved collar neckline (right -> left)
+  const neck = sampleCubicBezier(
+    {
+      p0: pNeckR,
+      c1: { x: cx + halfNeck * 0.55, y: yTop - neckDrop },
+      c2: { x: cx - halfNeck * 0.55, y: yTop - neckDrop },
+      p3: pNeckL,
+    },
+    14,
+  );
+
+  // Left front shoulder curve
+  const frontLeft = sampleCubicBezier(
+    {
+      p0: pNeckL,
+      c1: { x: cx - halfNeck - 20, y: yTop },
+      c2: { x: cx - halfFront + 14, y: yTop - 2 },
+      p3: pFrontTopL,
+    },
+    8,
+  );
+
+  // Left chest tab & flank (top -> bottom in CCW outline!)
+  const chestLeft: Point2D[] = [pFrontTopL, pFrontBotL];
+  const sideLeftFront = sampleCubicBezier(
+    {
+      p0: pFrontBotL,
+      c1: { x: cx - halfFront - (halfW - halfFront) * 0.25, y: yFrontBot - 12 },
+      c2: { x: cx - halfW, y: yStrapTop + (yFrontBot - yStrapTop) * 0.5 },
+      p3: pStrapTopL,
+    },
+    8,
+  );
+  const strapLeft: Point2D[] = [pStrapTopL, pStrapBotL];
+  const sideLeftRear = sampleCubicBezier(
+    {
+      p0: pStrapBotL,
+      c1: { x: cx - halfW, y: yStrapBot - 16 },
+      c2: { x: cx - halfRump - (halfW - halfRump) * 0.55, y: yRumpCorner + (yStrapBot - yRumpCorner) * 0.45 },
+      p3: pRumpL,
+    },
+    8,
+  );
+  const sideLeft = dedupeAdjacent([
+    ...chestLeft,
+    ...sideLeftFront.slice(1),
+    ...strapLeft.slice(1),
+    ...sideLeftRear.slice(1),
+  ]);
+
+  const sewOutline = dedupeAdjacent([
+    ...rumpHem,
+    ...sideRight.slice(1),
+    ...frontRight.slice(1),
+    ...neck.slice(1),
+    ...frontLeft.slice(1),
+    ...sideLeft.slice(1, -1),
+  ]);
+  const outline = seamAllowanceMm > 0 ? offsetPolygon(sewOutline, seamAllowanceMm) : sewOutline;
+
+  return {
+    width,
+    height,
+    outline,
+    sewOutline,
+    seamAllowanceMm,
+    namedEdges: {
+      rump_hem: rumpHem,
+      hem: rumpHem,
+      side_right: sideRight,
+      strap_right: strapRight,
+      chest_right: chestRight,
+      front_right: frontRight,
+      neck,
+      neckline: neck,
+      front_left: frontLeft,
+      chest_left: chestLeft,
+      side_left: sideLeft,
+      strap_left: strapLeft,
+    },
+    metadata: {
+      sloper: 'dog_coat_back',
+      neckWidth,
+      neckDrop,
+      rumpWidth,
+      frontShoulderWidth,
+      strapWidth,
+      strapCenterY,
+      chestTabHeight,
+    },
+  };
+}
+
+/**
+ * Generates a curved couture shawl/turn-down collar panel (`dog_collar`)
+ * whose concave `neck_seam` joins `dog_coat_back.neck` cleanly.
+ */
+export function buildDogCollar(
+  panelName: string,
+  props: Record<string, ResolvedPropertyValue>,
+  x: number,
+  y: number,
+): ShapeCompileResult {
+  const width = positiveLengthMm(props.width, `${panelName}.width`);
+  const height = positiveLengthMm(props.height, `${panelName}.height`);
+  const curveRise = optLength(props, 'curve_rise', Math.min(height * 0.25, 18), panelName);
+  const outerFlare = optLength(props, 'outer_flare', 18, panelName);
+  const seamAllowanceMm = optSeamAllowance(props, panelName, 10);
+
+  const cx = x + width / 2 + outerFlare;
+  const halfInner = width / 2;
+  const halfOuter = width / 2 + outerFlare;
+  const yBot = y;
+  const yTop = y + height;
+
+  const pInnerL: Point2D = { x: cx - halfInner, y: yBot + curveRise };
+  const pInnerR: Point2D = { x: cx + halfInner, y: yBot + curveRise };
+  const pOuterR: Point2D = { x: cx + halfOuter, y: yTop - curveRise * 0.4 };
+  const pOuterL: Point2D = { x: cx - halfOuter, y: yTop - curveRise * 0.4 };
+
+  // Bottom seam edge (`neck_seam`, left -> right)
+  const neckSeam = sampleCubicBezier(
+    {
+      p0: pInnerL,
+      c1: { x: cx - halfInner * 0.45, y: yBot },
+      c2: { x: cx + halfInner * 0.45, y: yBot },
+      p3: pInnerR,
+    },
+    14,
+  );
+  // Gently rounded right collar tip
+  const endRight = sampleCubicBezier(
+    {
+      p0: pInnerR,
+      c1: { x: cx + halfOuter + 4, y: yBot + height * 0.35 },
+      c2: { x: cx + halfOuter + 4, y: yTop - height * 0.25 },
+      p3: pOuterR,
+    },
+    8,
+  );
+  // Swept outer turn-down collar rim (right -> left)
+  const outerEdge = sampleCubicBezier(
+    {
+      p0: pOuterR,
+      c1: { x: cx + halfOuter * 0.48, y: yTop + 6 },
+      c2: { x: cx - halfOuter * 0.48, y: yTop + 6 },
+      p3: pOuterL,
+    },
+    16,
+  );
+  // Gently rounded left collar tip
+  const endLeft = sampleCubicBezier(
+    {
+      p0: pOuterL,
+      c1: { x: cx - halfOuter - 4, y: yTop - height * 0.25 },
+      c2: { x: cx - halfOuter - 4, y: yBot + height * 0.35 },
+      p3: pInnerL,
+    },
+    8,
+  );
+
+  const sewOutline = dedupeAdjacent([
+    ...neckSeam,
+    ...endRight.slice(1),
+    ...outerEdge.slice(1),
+    ...endLeft.slice(1, -1),
+  ]);
+  const outline = seamAllowanceMm > 0 ? offsetPolygon(sewOutline, seamAllowanceMm) : sewOutline;
+
+  return {
+    width: width + outerFlare * 2,
+    height,
+    outline,
+    sewOutline,
+    seamAllowanceMm,
+    namedEdges: {
+      neck_seam: neckSeam,
+      bottom: neckSeam,
+      end_right: endRight,
+      outer_edge: outerEdge,
+      top: outerEdge,
+      end_left: endLeft,
+    },
+    metadata: {
+      sloper: 'dog_collar',
+      neckSpan: width,
+      collarDepth: height,
+      curveRise,
+      outerFlare,
+    },
+  };
+}

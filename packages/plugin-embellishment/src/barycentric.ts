@@ -99,13 +99,19 @@ export interface EvaluateSurfaceFrameOptions {
   /** Optional precomputed smooth per-vertex normals for `panelMesh` (same length as `positions`). */
   smoothNormals?: ArrayLike<number>;
   /** Reference center used to guarantee the ornament's `+Z` faces outward away from mannequin or bag interior. */
-  outwardRef?: {
-    kind: 'cylindrical-torso';
-    centerZ: number;
-  } | {
-    kind: 'radial-point';
-    point: [number, number, number];
-  };
+  outwardRef?:
+    | {
+        kind: 'cylindrical-torso';
+        centerZ: number;
+      }
+    | {
+        kind: 'cylindrical-spine';
+        centerY: number;
+      }
+    | {
+        kind: 'radial-point';
+        point: [number, number, number];
+      };
   /** Mount on opposite (lining/interior) face of the panel. */
   flipSide?: boolean;
   /** In-plane rotation around outward normal in degrees. */
@@ -183,10 +189,13 @@ export function evaluateSurfaceFrame(
     n = norm3(...cross3(e1, e2));
   }
 
-  // Guarantee outward orientation away from mannequin torso or bag interior
+  // Guarantee outward orientation away from mannequin torso, canine spine, or bag interior
   if (options.outwardRef) {
     if (options.outwardRef.kind === 'cylindrical-torso') {
       const dotOut = n[0] * ox + n[2] * (oz - options.outwardRef.centerZ);
+      if (dotOut < 0) n = [-n[0], -n[1], -n[2]];
+    } else if (options.outwardRef.kind === 'cylindrical-spine') {
+      const dotOut = n[0] * ox + n[1] * (oy - options.outwardRef.centerY);
       if (dotOut < 0) n = [-n[0], -n[1], -n[2]];
     } else {
       const [rx, ry, rz] = options.outwardRef.point;

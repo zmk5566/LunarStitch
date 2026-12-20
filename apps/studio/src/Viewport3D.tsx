@@ -484,20 +484,41 @@ export function Viewport3D({
       if (!camera || !controls) return;
 
       if (mannequin) {
-        const midY =
-          (mannequin.colliderProxy.bounds.min.y + mannequin.colliderProxy.bounds.max.y) / 2;
-        const targetY = midY + 0.04;
-        controls.target.set(0, targetY, 0);
-        if (preset === 'front') {
-          camera.position.set(0, targetY + 0.04, 1.35);
-        } else if (preset === 'side') {
-          camera.position.set(1.35, targetY + 0.04, 0.02);
-        } else if (preset === 'back') {
-          camera.position.set(0, targetY + 0.04, -1.35);
-        } else if (preset === 'top') {
-          camera.position.set(0, targetY + 1.05, 0.14);
+        if (mannequin.species === 'canine') {
+          const bMin = mannequin.colliderProxy.bounds.min;
+          const bMax = mannequin.colliderProxy.bounds.max;
+          const midY = (bMin.y + bMax.y) * 0.52;
+          const midZ = (bMin.z + bMax.z) * 0.5;
+          const span = Math.max(0.32, Math.hypot(bMax.x - bMin.x, bMax.y - bMin.y, bMax.z - bMin.z));
+          controls.target.set(0, midY, midZ);
+          if (preset === 'front') {
+            camera.position.set(0, midY + 0.08, midZ + span * 1.15);
+          } else if (preset === 'side') {
+            camera.position.set(span * 1.18, midY + 0.04, midZ);
+          } else if (preset === 'back') {
+            camera.position.set(0, midY + 0.1, midZ - span * 1.15);
+          } else if (preset === 'top') {
+            camera.position.set(0, midY + span * 1.15, midZ + 0.04);
+          } else {
+            // Iconic left-front 3/4 view showing Shiba face, ears, curled tail, collar & flank badge!
+            camera.position.set(span * 0.88, midY + span * 0.34, midZ + span * 0.82);
+          }
         } else {
-          camera.position.set(0.76, targetY + 0.14, 1.38);
+          const midY =
+            (mannequin.colliderProxy.bounds.min.y + mannequin.colliderProxy.bounds.max.y) / 2;
+          const targetY = midY + 0.04;
+          controls.target.set(0, targetY, 0);
+          if (preset === 'front') {
+            camera.position.set(0, targetY + 0.04, 1.35);
+          } else if (preset === 'side') {
+            camera.position.set(1.35, targetY + 0.04, 0.02);
+          } else if (preset === 'back') {
+            camera.position.set(0, targetY + 0.04, -1.35);
+          } else if (preset === 'top') {
+            camera.position.set(0, targetY + 1.05, 0.14);
+          } else {
+            camera.position.set(0.76, targetY + 0.14, 1.38);
+          }
         }
       } else if (arrangementMode === 'seam-graph-fold') {
         // Compute tight bounding sphere around folded 3D bag + forms
@@ -1027,33 +1048,70 @@ export function Viewport3D({
         group.add(fullLayer);
       }
 
-      const slices = mannequin.colliderProxy.slices;
-      const minY = slices[0]?.y ?? mannequin.colliderProxy.bounds.min.y;
-      const maxY = slices[slices.length - 1]?.y ?? mannequin.colliderProxy.bounds.max.y;
-      const poleGeo = new THREE.CylinderGeometry(0.014, 0.016, minY, 16);
-      const poleMat = new THREE.MeshStandardMaterial({
-        color: 0x3b404c,
-        metalness: 0.7,
-        roughness: 0.35,
-      });
-      const pole = new THREE.Mesh(poleGeo, poleMat);
-      pole.position.set(0, minY / 2, -0.005);
-      group.add(pole);
+      if (mannequin.accentVisuals) {
+        const woodMat = new THREE.MeshStandardMaterial({
+          color: displayMode === 'strain' ? 0x64748b : 0xb88c5c,
+          roughness: 0.44,
+          metalness: 0.06,
+        });
+        const darkWoodMat = new THREE.MeshStandardMaterial({
+          color: displayMode === 'strain' ? 0x334155 : 0x3f2a1d,
+          roughness: 0.36,
+          metalness: 0.12,
+        });
+        if (mannequin.accentVisuals.woodMesh.indices.length > 0) {
+          group.add(new THREE.Mesh(makeMannequinGeo(mannequin.accentVisuals.woodMesh), woodMat));
+        }
+        if (mannequin.accentVisuals.darkWoodMesh.indices.length > 0) {
+          group.add(
+            new THREE.Mesh(makeMannequinGeo(mannequin.accentVisuals.darkWoodMesh), darkWoodMat),
+          );
+        }
+      }
 
-      const baseGeo = new THREE.CylinderGeometry(0.18, 0.2, 0.02, 24);
-      const baseMesh = new THREE.Mesh(baseGeo, poleMat);
-      baseMesh.position.set(0, 0.01, -0.005);
-      group.add(baseMesh);
+      if (mannequin.species === 'canine') {
+        // Minimal museum-grade low plinth directly beneath the Shiba's 4 wooden paws
+        const bMin = mannequin.colliderProxy.bounds.min;
+        const bMax = mannequin.colliderProxy.bounds.max;
+        const plinthR = Math.max(0.24, (bMax.z - bMin.z) * 0.52);
+        const plinthGeo = new THREE.CylinderGeometry(plinthR, plinthR + 0.012, 0.014, 40);
+        const plinthMat = new THREE.MeshStandardMaterial({
+          color: 0x343a46,
+          metalness: 0.35,
+          roughness: 0.55,
+        });
+        const plinth = new THREE.Mesh(plinthGeo, plinthMat);
+        plinth.position.set(0, -0.007, (bMin.z + bMax.z) * 0.5);
+        group.add(plinth);
+      } else {
+        const slices = mannequin.colliderProxy.slices;
+        const minY = slices[0]?.y ?? mannequin.colliderProxy.bounds.min.y;
+        const maxY = slices[slices.length - 1]?.y ?? mannequin.colliderProxy.bounds.max.y;
+        const poleGeo = new THREE.CylinderGeometry(0.014, 0.016, minY, 16);
+        const poleMat = new THREE.MeshStandardMaterial({
+          color: 0x3b404c,
+          metalness: 0.7,
+          roughness: 0.35,
+        });
+        const pole = new THREE.Mesh(poleGeo, poleMat);
+        pole.position.set(0, minY / 2, -0.005);
+        group.add(pole);
 
-      const finialGeo = new THREE.SphereGeometry(0.032, 18, 12);
-      const finialMat = new THREE.MeshStandardMaterial({
-        color: 0xb88b4a,
-        metalness: 0.65,
-        roughness: 0.3,
-      });
-      const finial = new THREE.Mesh(finialGeo, finialMat);
-      finial.position.set(0, maxY + 0.026, -0.005);
-      group.add(finial);
+        const baseGeo = new THREE.CylinderGeometry(0.18, 0.2, 0.02, 24);
+        const baseMesh = new THREE.Mesh(baseGeo, poleMat);
+        baseMesh.position.set(0, 0.01, -0.005);
+        group.add(baseMesh);
+
+        const finialGeo = new THREE.SphereGeometry(0.032, 18, 12);
+        const finialMat = new THREE.MeshStandardMaterial({
+          color: 0xb88b4a,
+          metalness: 0.65,
+          roughness: 0.3,
+        });
+        const finial = new THREE.Mesh(finialGeo, finialMat);
+        finial.position.set(0, maxY + 0.026, -0.005);
+        group.add(finial);
+      }
 
       for (const ringPts of Object.values(mannequin.measurementRings)) {
         const lineGeo = new THREE.BufferGeometry().setFromPoints(
@@ -1571,9 +1629,10 @@ export function Viewport3D({
         );
       }
 
-      const manCenterZ = mannequin
-        ? (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5
-        : null;
+      const manCenterZ =
+        mannequin && mannequin.species !== 'canine'
+          ? (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5
+          : null;
       updateCraftInstancedMeshes(
         craft,
         stitchInst,
@@ -1777,9 +1836,10 @@ export function Viewport3D({
 
     // Update all 3D barycentric stitches & leather pricking punches in-place at 60fps!
     if (craft && displayMode === 'material' && showStitches) {
-      const manCenterZ = mannequin
-        ? (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5
-        : null;
+      const manCenterZ =
+        mannequin && mannequin.species !== 'canine'
+          ? (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5
+          : null;
       updateCraftInstancedMeshes(
         craft,
         stitchMeshRef.current,
@@ -1851,11 +1911,18 @@ export function Viewport3D({
     if (ornamentMeshMapRef.current.size > 0) {
       let outwardRef: EvaluateSurfaceFrameOptions['outwardRef'];
       if (mannequin) {
-        outwardRef = {
-          kind: 'cylindrical-torso',
-          centerZ:
-            (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5,
-        };
+        if (mannequin.species === 'canine') {
+          const midTorsoY =
+            mannequin.landmarks.cf_bust?.position.y ??
+            (mannequin.colliderProxy.bounds.min.y + mannequin.colliderProxy.bounds.max.y) * 0.55;
+          outwardRef = { kind: 'cylindrical-spine', centerY: midTorsoY };
+        } else {
+          outwardRef = {
+            kind: 'cylindrical-torso',
+            centerZ:
+              (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5,
+          };
+        }
       } else if (arrangementMode === 'seam-graph-fold') {
         let sx = 0;
         let sy = 0;
@@ -1911,11 +1978,18 @@ export function Viewport3D({
 
     let outwardRef: EvaluateSurfaceFrameOptions['outwardRef'];
     if (mannequin) {
-      outwardRef = {
-        kind: 'cylindrical-torso',
-        centerZ:
-          (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5,
-      };
+      if (mannequin.species === 'canine') {
+        const midTorsoY =
+          mannequin.landmarks.cf_bust?.position.y ??
+          (mannequin.colliderProxy.bounds.min.y + mannequin.colliderProxy.bounds.max.y) * 0.55;
+        outwardRef = { kind: 'cylindrical-spine', centerY: midTorsoY };
+      } else {
+        outwardRef = {
+          kind: 'cylindrical-torso',
+          centerZ:
+            (mannequin.colliderProxy.bounds.min.z + mannequin.colliderProxy.bounds.max.z) * 0.5,
+        };
+      }
     } else if (arrangementMode === 'seam-graph-fold') {
       let sx = 0;
       let sy = 0;
@@ -2029,6 +2103,43 @@ export function Viewport3D({
           <div className="bar-chip">
             <strong>3D</strong>
             {mannequin ? (() => {
+              if (mannequin.species === 'canine') {
+                const dogPresets = Object.entries(MANNEQUIN_PRESETS).filter(([id]) =>
+                  id.startsWith('dog-'),
+                );
+                const isOverridden =
+                  hasCustomBodyOverrides ||
+                  (defaultMannequinPreset !== null && mannequin.preset !== defaultMannequinPreset);
+                return (
+                  <>
+                    <span className="pane-chip-static">Shiba</span>
+                    <span className="chip-sep" aria-hidden="true">|</span>
+                    <select
+                      className="pane-chip-select"
+                      aria-label="Canine form size"
+                      value={mannequin.preset}
+                      onChange={(e) => onChangeMannequinPreset(e.target.value)}
+                      title={`Canine studio form size (${mannequin.label})`}
+                    >
+                      {dogPresets.map(([id, p]) => (
+                        <option key={id} value={id}>
+                          {p.label.replace(/^(Canine|Shiba Inu) Form /, '')}
+                        </option>
+                      ))}
+                    </select>
+                    {isOverridden && (
+                      <button
+                        type="button"
+                        className="chip-reset-btn"
+                        onClick={() => onResetMannequinPreset()}
+                        title={`Reset to default (${defaultMannequinPreset ?? mannequin.preset})`}
+                      >
+                        ↺
+                      </button>
+                    )}
+                  </>
+                );
+              }
               const curGender: 'female' | 'male' = mannequin.preset.startsWith('male-')
                 ? 'male'
                 : 'female';

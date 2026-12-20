@@ -16,6 +16,8 @@ import {
 import { APPAREL_FABRIC_PROFILES, APPAREL_SURFACES } from './profiles.ts';
 import {
   buildBodiceBlock,
+  buildDogCoatBack,
+  buildDogCollar,
   buildSkirtPanel,
   buildSleevePanel,
   buildSplitBodiceFront,
@@ -102,6 +104,16 @@ export function apply(ctx: Context): void {
   ctx.lunar.registerShape(
     'sleeve_panel',
     ({ panelName, properties, x, y }) => buildSleevePanel(panelName, properties, x, y),
+    ctx,
+  );
+  ctx.lunar.registerShape(
+    'dog_coat_back',
+    ({ panelName, properties, x, y }) => buildDogCoatBack(panelName, properties, x, y),
+    ctx,
+  );
+  ctx.lunar.registerShape(
+    'dog_collar',
+    ({ panelName, properties, x, y }) => buildDogCollar(panelName, properties, x, y),
     ctx,
   );
 

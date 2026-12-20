@@ -18,8 +18,8 @@ import { StudioHistory, type StudioSnapshot } from '../apps/studio/src/edit-hist
 import { parseProjectBundle, serializeProjectBundle } from '../apps/studio/src/project-bundle.ts';
 import { allowsStudioCommand, buildStudioTools } from '../apps/studio/server/lunar-studio-plugin/index.mjs';
 
-test('procedural ornament library builds valid, finite, z=0 aligned meshes for all 3 presets', () => {
-  assert.equal(BUILTIN_ORNAMENT_CATALOG.length, 3);
+test('procedural ornament library builds valid, finite, z=0 aligned meshes for all 4 presets', () => {
+  assert.equal(BUILTIN_ORNAMENT_CATALOG.length, 4);
 
   for (const entry of BUILTIN_ORNAMENT_CATALOG) {
     const geo = generateBuiltinOrnament(entry.id as BuiltinOrnamentId);
@@ -303,4 +303,56 @@ test('DSH tools, Studio DSH server tool schemas, StudioHistory Undo/Redo, and pr
   assert.equal(removed.remaining, 0);
 
   await fork.dispose();
+});
+
+test('Atelier Shiba Dog Coat compiles cleanly on parametric canine Shiba Inu form with 0 collisions and converged AVBD physics', async () => {
+  const dogCoatSource = await readFile(
+    resolve(import.meta.dirname, '../examples/apparel/atelier-shiba-dog-coat.lunar'),
+    'utf8',
+  );
+  const rt = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': dogCoatSource },
+    autoCompile: false,
+  });
+  await rt.ready;
+  const compiled = await rt.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(compiled.ok, true);
+  assert.equal(compiled.diagnostics.length, 0);
+
+  const man = rt.mannequin!.getPrimaryMannequin()!;
+  assert.equal(man.species, 'canine');
+  assert.equal(man.preset, 'dog-m');
+  assert.ok((man.accentVisuals?.woodMesh.indices.length ?? 0) > 1000);
+  assert.ok((man.colliderProxy.canineSlices?.length ?? 0) >= 40);
+
+  // Pin Shiba Inu Atelier Badge onto left upper flank of coat_body
+  const badge = rt.embellishment!.addPlacement({
+    panel: 'coat_body',
+    presetId: 'shiba_badge',
+    localXMm: 108,
+    localYMm: 286,
+    sizeMm: 36,
+    rotationDeg: -90,
+    massGrams: 14,
+  });
+
+  const solved = rt.physics!.solveProEquilibrium({ maxFrames: 160 })!;
+  assert.equal(solved.report.converged, true);
+  assert.equal(solved.snapshot.seamGapSummary.meanGapMm, 0);
+  assert.equal(solved.snapshot.collisionAudit?.totalPenetratingVertices, 0);
+
+  // Verify badge normal points strictly outward away from Shiba spine (+X flank)
+  const solvedCoat = solved.snapshot.panelMeshes.find((m) => m.panelName === 'coat_body')!;
+  const att = findBarycentricAttachment(solvedCoat, badge.localXMm, badge.localYMm)!;
+  const midTorsoY = man.landmarks.cf_bust.position.y;
+  const frame = evaluateSurfaceFrame(solvedCoat, att, {
+    outwardRef: { kind: 'cylindrical-spine', centerY: midTorsoY },
+    rotationDeg: badge.rotationDeg,
+  });
+  const dotOut = frame.normal[0] * frame.origin[0] + frame.normal[1] * (frame.origin[1] - midTorsoY);
+  assert.ok(dotOut > 0, 'Shiba badge normal must face strictly outward away from dog spine');
+  // At rotationDeg = -90 on left flank, local +Y (bitangentV) should point upward (+Y) so Shiba ears face up!
+  assert.ok(frame.bitangentV[1] > 0.7, `Shiba badge ears should point upward (+Y), got bitangentV=${frame.bitangentV}`);
+
+  await rt.dispose();
 });

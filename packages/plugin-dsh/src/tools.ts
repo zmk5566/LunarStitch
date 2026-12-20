@@ -1248,7 +1248,7 @@ export function buildLunarTools(
     {
       name: 'lunar_list_ornaments',
       description:
-        'List placed 3D surface ornaments, built-in procedural ornament presets (sculpted_rosette, atelier_bow, seal_charm), and custom uploaded .stl ornament assets.',
+        'List placed 3D surface ornaments, built-in procedural ornament presets (shiba_badge, sculpted_rosette, atelier_bow, seal_charm), and custom uploaded .stl ornament assets.',
       parameters: {},
       async execute() {
         const emb = ctx.get('embellishment');
@@ -1274,7 +1274,7 @@ export function buildLunarTools(
         panel: { type: 'string', required: true, description: 'Target panel name.' },
         presetId: {
           type: 'string',
-          description: 'Built-in preset: sculpted_rosette | atelier_bow | seal_charm.',
+          description: 'Built-in preset: shiba_badge | sculpted_rosette | atelier_bow | seal_charm.',
         },
         assetId: { type: 'string', description: 'Custom uploaded .stl asset ID (if placing custom STL).' },
         name: { type: 'string', description: 'Optional display name.' },

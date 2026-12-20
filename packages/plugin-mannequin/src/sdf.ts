@@ -1,7 +1,9 @@
 import type { CompiledSupportForm, SupportFormCollider } from '@lunarstitch/core';
+import { interpolateCanineSlice, sampleCanineRingPoint } from './canine.ts';
 import {
   evaluateTaperedCapsuleDistance,
   sampleMannequinRingPoint,
+  type CanineColliderSlice,
   type CompiledMannequin,
   type MannequinColliderSlice,
 } from './parametric.ts';
@@ -88,7 +90,68 @@ function horizontalMannequinDistance(
   return sign * Math.sqrt(bestD2);
 }
 
+function canineCrossSectionDistance(
+  slices: CanineColliderSlice[],
+  x: number,
+  y: number,
+  z: number,
+): number {
+  const slice = interpolateCanineSlice(slices, z);
+  const dy0 = y - slice.yCenter;
+  const rQuery = Math.hypot(x, dy0);
+  if (rQuery < 1e-6) {
+    return -Math.min(slice.rx, slice.ryTop, slice.ryBottom);
+  }
+  // Exact closed-form implicit inside/outside test for asymmetric superellipse (rx, ryTop/ryBottom, p)
+  const rySign = dy0 >= 0 ? slice.ryTop : slice.ryBottom;
+  const implicitVal =
+    Math.pow(Math.abs(x) / Math.max(1e-6, slice.rx), slice.superExp) +
+    Math.pow(Math.abs(dy0) / Math.max(1e-6, rySign), slice.superExp);
+  const sign = implicitVal <= 1 ? -1 : 1;
+
+  // Initial parametric angle accounting for elliptical aspect ratio, refined via local search
+  let theta = Math.atan2(x / Math.max(1e-6, slice.rx), dy0 / Math.max(1e-6, rySign));
+  const radialSurf = sampleCanineRingPoint(slice, theta);
+
+  let bestD2 = (x - radialSurf.x) ** 2 + (y - radialSurf.y) ** 2;
+  let step = 0.08;
+  for (let iter = 0; iter < 4; iter += 1) {
+    let improved = false;
+    for (const delta of [-step, step]) {
+      const candTheta = theta + delta;
+      const p = sampleCanineRingPoint(slice, candTheta);
+      const d2 = (x - p.x) ** 2 + (y - p.y) ** 2;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        theta = candTheta;
+        improved = true;
+      }
+    }
+    if (!improved) step *= 0.4;
+  }
+  return sign * Math.sqrt(bestD2);
+}
+
 function rawMannequinSdfDistance(mannequin: CompiledMannequin, x: number, y: number, z: number): number {
+  if (mannequin.species === 'canine' && mannequin.colliderProxy.canineSlices && mannequin.colliderProxy.canineSlices.length > 0) {
+    const cSlices = mannequin.colliderProxy.canineSlices;
+    const minZ = cSlices[0].z;
+    const maxZ = cSlices[cSlices.length - 1].z;
+    const clampedZ = Math.max(minZ, Math.min(maxZ, z));
+    const dRadial = canineCrossSectionDistance(cSlices, x, y, clampedZ);
+    const dAxial = z < minZ ? minZ - z : z > maxZ ? z - maxZ : Math.max(minZ - z, z - maxZ);
+    let dist = dRadial > 0 && dAxial > 0 ? Math.hypot(dRadial, dAxial) : Math.max(dRadial, dAxial);
+
+    const capsules = mannequin.colliderProxy.canineCapsules;
+    if (capsules && capsules.length > 0) {
+      for (const cap of capsules) {
+        const res = evaluateTaperedCapsuleDistance(cap, x, y, z);
+        if (res.distanceM < dist) dist = res.distanceM;
+      }
+    }
+    return dist;
+  }
+
   const slices = mannequin.colliderProxy.slices;
   const minY = slices.length > 0 ? slices[0].y : mannequin.colliderProxy.bounds.min.y;
   const maxY = slices.length > 0 ? slices[slices.length - 1].y : mannequin.colliderProxy.bounds.max.y;

@@ -35,7 +35,7 @@ export interface SceneFitAudit {
   mannequinName: string;
   preset: string;
   measurements: Array<{
-    zone: 'bust' | 'waist' | 'hip';
+    zone: 'bust' | 'waist' | 'hip' | 'chest' | 'back_length' | 'neck';
     mannequinMm: number;
     garmentRawMm: number;
     dartIntakeMm: number;
@@ -238,6 +238,7 @@ export function auditMannequinFit(
       p.shape === 'bodice_back',
   );
   const skirtPanels = panels.filter((p) => p.shape === 'skirt_panel');
+  const dogCoatPanels = panels.filter((p) => p.shape === 'dog_coat_back');
   const measurements: SceneFitAudit['measurements'] = [];
 
   const classify = (easeMm: number): 'positive-ease' | 'snug' | 'negative-ease-tight' => {
@@ -245,6 +246,52 @@ export function auditMannequinFit(
     if (easeMm < 15) return 'snug';
     return 'positive-ease';
   };
+
+  if (mannequin.species === 'canine' && dogCoatPanels.length > 0) {
+    const coat = dogCoatPanels[0];
+    const belly = panels.find((p) => p.bodyPlacement?.zone === 'dog_belly_strap');
+    const collar = panels.find((p) => p.shape === 'dog_collar');
+    const chestGarment = coat.width + (belly ? belly.width * 0.72 : 0);
+    const chestBody = mannequin.measurementsMm.bust;
+    const chestEase = chestGarment - chestBody;
+    measurements.push({
+      zone: 'chest',
+      mannequinMm: Number(chestBody.toFixed(1)),
+      garmentRawMm: Number(chestGarment.toFixed(1)),
+      dartIntakeMm: 0,
+      garmentNetMm: Number(chestGarment.toFixed(1)),
+      easeMm: Number(chestEase.toFixed(1)),
+      status: classify(chestEase),
+    });
+
+    const backGarment = coat.height;
+    const backBody = mannequin.measurementsMm.torsoLength;
+    const backEase = backGarment - backBody;
+    measurements.push({
+      zone: 'back_length',
+      mannequinMm: Number(backBody.toFixed(1)),
+      garmentRawMm: Number(backGarment.toFixed(1)),
+      dartIntakeMm: 0,
+      garmentNetMm: Number(backGarment.toFixed(1)),
+      easeMm: Number(backEase.toFixed(1)),
+      status: backEase < -25 ? 'negative-ease-tight' : backEase < 0 ? 'snug' : 'positive-ease',
+    });
+
+    if (collar) {
+      const neckGarment = collar.width * 1.45;
+      const neckBody = mannequin.measurementsMm.neck;
+      const neckEase = neckGarment - neckBody;
+      measurements.push({
+        zone: 'neck',
+        mannequinMm: Number(neckBody.toFixed(1)),
+        garmentRawMm: Number(neckGarment.toFixed(1)),
+        dartIntakeMm: 0,
+        garmentNetMm: Number(neckGarment.toFixed(1)),
+        easeMm: Number(neckEase.toFixed(1)),
+        status: classify(neckEase),
+      });
+    }
+  }
 
   if (bodicePanels.length > 0) {
     // Subtract overlapping placket extension (`placketOverlapMm`) so buttoned circumference is measured accurately
