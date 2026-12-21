@@ -585,6 +585,7 @@ test('Guest workspace 120h retention pruner, countdown formatter, and OPFS-style
       placements: [],
       customAssets: {},
     },
+    thumbnailDataUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
   });
 
   await writeGuestProjectPayload(runtime.vfs, mkPayload('fresh_1', 'Shiba Bandana Copy'));
@@ -601,9 +602,37 @@ test('Guest workspace 120h retention pruner, countdown formatter, and OPFS-style
   assert.equal(restoredFresh?.name, 'Shiba Bandana Copy');
   assert.equal(restoredFresh?.mannequinPreset, 'shiba-inu');
   assert.equal(restoredFresh?.mannequinMeasurements.chest, 420);
+  assert.match(restoredFresh?.thumbnailDataUrl ?? '', /^data:image\/webp;base64,/);
 
   await deleteGuestProjectPayload(runtime.vfs, 'fresh_1');
   assert.equal(await readGuestProjectPayload(runtime.vfs, 'fresh_1'), null);
 
   await runtime.dispose();
+
+  // Verify every Starter Example has both a 3D studio render and a 2D pattern blueprint SVG
+  const previewDir = path.resolve(process.cwd(), 'apps/studio/public/previews');
+  const expectedSlugs = [
+    'bodice',
+    'short-sleeve-top',
+    'mens-work-shirt',
+    'layered-ensemble',
+    'dis-vest',
+    'capelet',
+    'skirt',
+    'shiba-bandana',
+    'shiba-dog-coat',
+    'sleeve',
+    'mini',
+    'accordion-zip-bag',
+  ];
+  for (const slug of expectedSlugs) {
+    assert.ok(
+      fs.statSync(path.join(previewDir, `${slug}-3d.webp`)).size > 1024,
+      `Missing or empty 3D preview for ${slug}`,
+    );
+    assert.ok(
+      fs.statSync(path.join(previewDir, `${slug}-2d.svg`)).size > 512,
+      `Missing or empty 2D blueprint SVG for ${slug}`,
+    );
+  }
 });

@@ -23,6 +23,7 @@ export interface GuestProjectSummary {
   updatedAt: number;
   lastOpenedAt: number;
   pinned?: boolean;
+  thumbnailDataUrl?: string;
 }
 
 export interface GuestProjectPayload {
@@ -38,6 +39,7 @@ export interface GuestProjectPayload {
   armDisplayMode: MannequinArmMode;
   patternDraftOverrides: PatternDraftOverrides;
   embellishments: EmbellishmentState;
+  thumbnailDataUrl?: string;
 }
 
 export interface GuestWorkspaceIndex {
@@ -249,6 +251,10 @@ export async function readGuestProjectPayload(
         placements: [],
         customAssets: {},
       },
+      thumbnailDataUrl:
+        typeof parsed.thumbnailDataUrl === 'string' && parsed.thumbnailDataUrl.startsWith('data:image/')
+          ? parsed.thumbnailDataUrl
+          : undefined,
     };
   } catch {
     return null;

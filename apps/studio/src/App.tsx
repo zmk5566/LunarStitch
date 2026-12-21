@@ -199,6 +199,37 @@ function defaultEmbellishmentStateForExample(projId: string): EmbellishmentState
   });
 }
 
+function captureCompressedGuestThumbnail(rawDataUrl: string | null): Promise<string | undefined> {
+  if (!rawDataUrl || typeof document === 'undefined') return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const targetW = Math.min(480, img.naturalWidth || 480);
+        const scale = targetW / Math.max(1, img.naturalWidth || targetW);
+        const targetH = Math.max(1, Math.round((img.naturalHeight || 360) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx2d = canvas.getContext('2d');
+        if (!ctx2d) {
+          resolve(undefined);
+          return;
+        }
+        ctx2d.fillStyle = '#12161f';
+        ctx2d.fillRect(0, 0, targetW, targetH);
+        ctx2d.drawImage(img, 0, 0, targetW, targetH);
+        const webp = canvas.toDataURL('image/webp', 0.82);
+        resolve(webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', 0.82));
+      } catch {
+        resolve(undefined);
+      }
+    };
+    img.onerror = () => resolve(undefined);
+    img.src = rawDataUrl;
+  });
+}
+
 function slugifyFilename(label: string): string {
   const cleaned = label
     .toLowerCase()
@@ -519,6 +550,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         }
       }
 
+      const freshThumb = await captureCompressedGuestThumbnail(capture3DRef.current?.() ?? null);
+      const nextThumb = freshThumb ?? existing.thumbnailDataUrl;
+
       const payload: GuestProjectPayload = {
         schemaVersion: GUEST_PROJECT_SCHEMA,
         id: existing.id,
@@ -539,6 +573,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         embellishments:
           overrides?.embellishments ??
           (runtime.embellishment?.getState() ?? createEmptyEmbellishmentState()),
+        thumbnailDataUrl: nextThumb,
       };
 
       try {
@@ -550,7 +585,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         const now = Date.now();
         const nextProjects = guestIndexRef.current.projects
           .map((p) =>
-            p.id === existing.id ? { ...p, updatedAt: now, lastOpenedAt: now } : p,
+            p.id === existing.id
+              ? { ...p, updatedAt: now, lastOpenedAt: now, thumbnailDataUrl: nextThumb }
+              : p,
           )
           .sort((a, b) => b.updatedAt - a.updatedAt);
         const nextIndex: GuestWorkspaceIndex = {
@@ -566,6 +603,32 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     },
     [runtime],
   );
+
+  const refreshActiveGuestThumbnail = useCallback(async () => {
+    const guestId = activeGuestProjectIdRef.current;
+    if (!guestId || !opfsMountRef.current) return;
+    const thumb = await captureCompressedGuestThumbnail(capture3DRef.current?.() ?? null);
+    if (!thumb) return;
+    const existing = guestIndexRef.current.projects.find((p) => p.id === guestId);
+    if (!existing) return;
+    const nextIndex: GuestWorkspaceIndex = {
+      ...guestIndexRef.current,
+      projects: guestIndexRef.current.projects.map((p) =>
+        p.id === guestId ? { ...p, thumbnailDataUrl: thumb } : p,
+      ),
+    };
+    guestIndexRef.current = nextIndex;
+    setGuestIndex(nextIndex);
+    try {
+      await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
+      const payload = await readGuestProjectPayload(runtime.vfs, guestId);
+      if (payload) {
+        await writeGuestProjectPayload(runtime.vfs, { ...payload, thumbnailDataUrl: thumb });
+      }
+    } catch {
+      // Ignore transient thumbnail refresh errors
+    }
+  }, [runtime]);
 
   const persistActiveProjectToOpfs = useCallback(
     async (_projId: string, sourceText: string) => {
@@ -1379,6 +1442,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     armDisplayMode: MannequinArmMode;
     patternDraftOverrides: PatternDraftOverrides;
     embellishments: EmbellishmentState;
+    thumbnailDataUrl?: string;
   }): Promise<GuestProjectSummary> => {
     const now = Date.now();
     const id = makeGuestProjectId(now);
@@ -1398,6 +1462,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       updatedAt: now,
       lastOpenedAt: now,
       pinned: false,
+      thumbnailDataUrl: input.thumbnailDataUrl,
     };
     const payload: GuestProjectPayload = {
       schemaVersion: GUEST_PROJECT_SCHEMA,
@@ -1412,6 +1477,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       armDisplayMode: input.armDisplayMode,
       patternDraftOverrides: input.patternDraftOverrides,
       embellishments: input.embellishments,
+      thumbnailDataUrl: input.thumbnailDataUrl,
     };
 
     if (opfsMountRef.current) {
@@ -1432,6 +1498,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const handleSaveCurrentToGuest = async () => {
     const ex = STUDIO_EXAMPLES.find((e) => e.id === exampleId) ?? STUDIO_EXAMPLES[0];
     const snap = captureSnapshot();
+    const thumb = await captureCompressedGuestThumbnail(capture3DRef.current?.() ?? null);
     const summary = await createGuestProjectRecord({
       name: `${ex.label} (Copy)`,
       domain: ex.domain,
@@ -1443,6 +1510,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       armDisplayMode: snap.armDisplayMode,
       patternDraftOverrides: snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
       embellishments: snap.embellishments ?? createEmptyEmbellishmentState(),
+      thumbnailDataUrl: thumb,
     });
     activeGuestProjectIdRef.current = summary.id;
     setActiveGuestProjectId(summary.id);
@@ -1509,6 +1577,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       armDisplayMode: payload.armDisplayMode,
       patternDraftOverrides: payload.patternDraftOverrides,
       embellishments: payload.embellishments,
+      thumbnailDataUrl: payload.thumbnailDataUrl,
     });
   };
 
@@ -3781,6 +3850,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               setInfoOpen(false);
               setHistoryOpen(false);
               setExportMenuOpen(false);
+              void refreshActiveGuestThumbnail();
               setHomeOpen(true);
             }}
             title="Open Studio Home, My Projects & Starter Examples"
