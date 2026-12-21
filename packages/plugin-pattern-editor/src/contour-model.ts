@@ -430,18 +430,17 @@ function extractRawSegmentsForPanel(panel: CompiledPanel): {
     }
   }
 
-  if (panel.shape === 'rounded_rect') {
+  if (panel.shape === 'rounded_rect' || panel.shape === 'dog_neck_cord') {
     const bot = ne.bottom;
     const right = ne.right;
     const top = ne.top;
     const left = ne.left;
     if (bot && right && top && left && bot.length >= 2 && right.length >= 2 && top.length >= 2 && left.length >= 2) {
-      // Extract 4 straight spans + 4 smooth corner arcs from panel.outline in CCW order:
-      // bot[0] -> bot[1] -> corner_br -> right[0] -> right[1] -> corner_tr -> top[1] -> top[0] -> corner_tl -> left[1] -> left[0] -> corner_bl
-      const topCCW = [top[top.length - 1], top[0]];
-      const leftCCW = [left[left.length - 1], left[0]];
-      const botCCW = [bot[0], bot[bot.length - 1]];
-      const rightCCW = [right[0], right[right.length - 1]];
+      // Extract 4 straight spans + 4 smooth corner arcs in guaranteed CCW order regardless of sloper edge orientation
+      const botCCW = bot[0].x <= bot[bot.length - 1].x ? [bot[0], bot[bot.length - 1]] : [bot[bot.length - 1], bot[0]];
+      const rightCCW = right[0].y <= right[right.length - 1].y ? [right[0], right[right.length - 1]] : [right[right.length - 1], right[0]];
+      const topCCW = top[0].x >= top[top.length - 1].x ? [top[0], top[top.length - 1]] : [top[top.length - 1], top[0]];
+      const leftCCW = left[0].y >= left[left.length - 1].y ? [left[0], left[left.length - 1]] : [left[left.length - 1], left[0]];
 
       // Sample arc helper between two corner tangents using quarter-circle kappa = 0.5523
       const cornerArc = (p0: Point2D, p3: Point2D, cornerX: number, cornerY: number): Point2D[] => {

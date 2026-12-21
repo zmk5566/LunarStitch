@@ -14,6 +14,7 @@ import {
 
 interface PatternDraftPanelProps {
   ir: LunarIr | null;
+  svgText: string;
   panelNames: string[];
   activePanelName: string | null;
   allContours: Record<string, PanelDraftContour>;
@@ -187,6 +188,61 @@ function seamStatusColor(status: 'matched' | 'ease' | 'mismatch'): string {
   return '#ef4444';
 }
 
+const DRAFT_SKIP_SVG_LAYERS = new Set(['CUT', 'SEW_LINE', 'DART']);
+
+/**
+ * Extracts all non-contour craft, stitch, fold, grainline, notch, hardware, closure, and
+ * ornament registration `<g>` layers from the authoritative compiled 2D `svgText`, aligned
+ * 1:1 with Draft Sheet global mm coordinates (`translate(0, -(maxY + margin))`).
+ */
+function extractCraftOverlayFromSvg(
+  svgText: string,
+): { offsetY: number; innerSvg: string; layerIds: string[] } | null {
+  if (!svgText || typeof DOMParser === 'undefined') return null;
+  try {
+    const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+    const root = doc.documentElement;
+    if (!root || root.nodeName.toLowerCase() !== 'svg') return null;
+    const maxY = Number(root.getAttribute('data-bounds-max-y'));
+    const margin = Number(root.getAttribute('data-margin') ?? '10');
+    if (!Number.isFinite(maxY) || !Number.isFinite(margin)) return null;
+
+    const serializer = new XMLSerializer();
+    const parts: string[] = [];
+    const layerIds: string[] = [];
+    for (const child of Array.from(root.children)) {
+      if (child.tagName.toLowerCase() !== 'g') continue;
+      const layerId = child.getAttribute('id') ?? '';
+      if (!layerId || DRAFT_SKIP_SVG_LAYERS.has(layerId)) continue;
+
+      const clone = child.cloneNode(true) as Element;
+      clone.setAttribute('id', `draft-craft-${layerId}`);
+      clone.setAttribute('data-draft-craft-layer', layerId);
+      // Ensure hairline fabrication strokes (0.22–0.35mm) stay crisp and readable on the drafting mat
+      const rawSw = Number(clone.getAttribute('stroke-width'));
+      if (Number.isFinite(rawSw) && rawSw > 0 && rawSw < 0.9) {
+        clone.setAttribute('stroke-width', Math.max(0.85, rawSw * 2.25).toFixed(2));
+      }
+      // Namespace child IDs so they never collide with PatternView2D or other DOM elements
+      for (const el of Array.from(clone.querySelectorAll('[id]'))) {
+        el.setAttribute('id', `draft-craft-${el.getAttribute('id')}`);
+      }
+      for (const el of Array.from(clone.querySelectorAll('[stroke-width]'))) {
+        const esw = Number(el.getAttribute('stroke-width'));
+        if (Number.isFinite(esw) && esw > 0 && esw < 0.9) {
+          el.setAttribute('stroke-width', Math.max(0.85, esw * 2.25).toFixed(2));
+        }
+      }
+      parts.push(serializer.serializeToString(clone));
+      layerIds.push(layerId);
+    }
+    if (parts.length === 0) return null;
+    return { offsetY: -(maxY + margin), innerSvg: parts.join('\n'), layerIds };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Unified 2D Pattern Drafting Sheet powered by `@lunarstitch/plugin-pattern-editor`.
  * Displays ALL pattern pieces together on one continuous millimeter drafting table
@@ -196,6 +252,7 @@ function seamStatusColor(status: 'matched' | 'ease' | 'mismatch'): string {
  */
 export function PatternDraftPanel({
   ir,
+  svgText,
   panelNames,
   activePanelName,
   allContours,
@@ -216,6 +273,7 @@ export function PatternDraftPanel({
   const [mirrorSymmetry, setMirrorSymmetry] = useState(true);
   const [showGrid, setShowGrid] = useState(true);
   const [showSA, setShowSA] = useState(true);
+  const [showCraftMarks, setShowCraftMarks] = useState(true);
   const [showLengths, setShowLengths] = useState(true);
   const [showAllHandles, setShowAllHandles] = useState(true);
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
@@ -674,6 +732,8 @@ export function PatternDraftPanel({
     return null;
   }, [seamWalk, hoveredSeamName, hoveredSegmentId, activeContour, panelSeams]);
 
+  const craftOverlay = useMemo(() => extractCraftOverlayFromSvg(svgText), [svgText]);
+
   const cutOutlinePathD = useMemo(() => {
     if (!panel || !activeContour || !showSA) return null;
     return buildCutOutlinePathD(panel, activeContour);
@@ -774,6 +834,14 @@ export function PatternDraftPanel({
             title="Show seam allowance outer cut line"
           >
             SA
+          </button>
+          <button
+            type="button"
+            className={`draft-tool-btn ${showCraftMarks ? 'active' : ''}`}
+            onClick={() => setShowCraftMarks((v) => !v)}
+            title="Show stitch lines, edge finishes, grainlines, notches, hardware, clasps & ornament mounting marks"
+          >
+            Marks
           </button>
           <button
             type="button"
@@ -976,8 +1044,8 @@ export function PatternDraftPanel({
                     strokeLinejoin="round"
                   />
 
-                  {/* Diagonal fold guide on folded pieces */}
-                  {renderPanelFoldLine(sibPanel, sib)}
+                  {/* Diagonal fold guide fallback when Marks overlay is hidden */}
+                  {!showCraftMarks && renderPanelFoldLine(sibPanel, sib)}
 
                   {/* Subtle sibling darts */}
                   {sib.darts.map((dart) => {
@@ -1084,8 +1152,19 @@ export function PatternDraftPanel({
                   pointerEvents="none"
                 />
 
-                {/* Diagonal fold guide on folded pieces */}
-                {renderPanelFoldLine(panel ?? undefined, activeContour)}
+                {/* Diagonal fold guide fallback when Marks overlay is hidden */}
+                {!showCraftMarks && renderPanelFoldLine(panel ?? undefined, activeContour)}
+
+                {/* Authoritative 2D stitch lines, edge finishes, grainlines, notches, hardware, clasps & ornament marks */}
+                {showCraftMarks && craftOverlay && (
+                  <g
+                    data-draft-craft-marks="true"
+                    transform={`translate(${(-activeContour.originX).toFixed(2)}, ${(activeContour.originY + craftOverlay.offsetY).toFixed(2)})`}
+                    pointerEvents="none"
+                    opacity={0.92}
+                    dangerouslySetInnerHTML={{ __html: craftOverlay.innerSvg }}
+                  />
+                )}
 
                 {/* Subtle active piece title watermark centered inside piece */}
                 {(() => {

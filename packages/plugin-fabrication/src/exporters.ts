@@ -415,10 +415,20 @@ export function exportLayeredSvg(
             attributes: attrs,
           },
         );
-        // Sewn fabric belt-keeper loop bar-tacks (Part B) along the tail-receive side of panel B
-        const keeperOff = -29;
-        const kHalfL = 5.5;
-        const kHalfW = halfW * 0.96;
+        // Sewn fabric belt-keeper loop bar-tacks (Part B) strictly inside the tail-receive side of panel B
+        const keeperDist = Math.round(Math.max(20, Math.min(29, (cl.hardwareLengthMm ?? 24) * 1.25)));
+        const candNeg = atFrame(-keeperDist, 0);
+        const candPos = atFrame(keeperDist, 0);
+        const panB = ir.panels[cl.panelB];
+        const inPanelB = (pt: Point2D): boolean =>
+          !panB ||
+          (pt.x >= panB.x + 2 &&
+            pt.x <= panB.x + panB.width - 2 &&
+            pt.y >= panB.y + 2 &&
+            pt.y <= panB.y + panB.height - 2);
+        const keeperOff = !inPanelB(candNeg) && inPanelB(candPos) ? keeperDist : -keeperDist;
+        const kHalfL = Math.max(4.0, Math.min(5.5, (cl.hardwareLengthMm ?? 24) * 0.24));
+        const kHalfW = halfW * 0.92;
         hardwareElements.push(
           {
             id: `cl-tg-keeper-loop-${cl.name}-${side}`,

@@ -6188,6 +6188,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               >
                 <PatternDraftPanel
                   ir={ir}
+                  svgText={svgText}
                   panelNames={panelNames}
                   activePanelName={activePanelName}
                   allContours={draftAllContours}
