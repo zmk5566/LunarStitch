@@ -1483,7 +1483,7 @@ export function CoDesignerChat({
               value={settings.provider}
               onChange={(e) => handleSelectProvider(e.target.value as LlmProviderPreset)}
             >
-              <option value="dsh">DeepSeek Harness (DSH · Full 25 Tools)</option>
+              <option value="dsh">DeepSeek Harness (DSH · Full 29 Tools)</option>
               <option value="builtin">Built-In Studio (Zero Key)</option>
               <option value="deepseek">Direct DeepSeek API (OpenAI-Compatible)</option>
               <option value="openai">OpenAI (Vision · OpenAI-Compatible)</option>

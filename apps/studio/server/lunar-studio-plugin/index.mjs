@@ -230,9 +230,10 @@ export const definitions = [
     name: 'set_studio_view',
     action: 'set_studio_view',
     description:
-      'Switch the active Studio workspace view (split, 3d, 2d, or draft), select a pattern piece, or trigger 3D cloth drape simulation (live / pro / reset).',
+      'Switch the active Studio center view (split, 3d, 2d, or draft), open/close the docked Cutting-Table Projector panel, select a pattern piece, or trigger 3D cloth drape simulation (live / pro / reset).',
     parameters: {
       view: { type: 'string', enum: ['split', '3d', '2d', 'draft'], description: 'Workspace center view mode.' },
+      projectorPanel: { type: 'boolean', description: 'Open (true) or collapse (false) the docked Cutting-Table Projector control & overview panel.' },
       selectPanel: { type: 'string', description: 'Optional panel name to highlight/focus.' },
       simulate: { type: 'string', enum: ['live', 'pro', 'reset'], description: 'Start Live drape, deterministic Pro settle, or Reset drape.' },
     },
@@ -323,6 +324,77 @@ export const definitions = [
     parameters: {
       id: { type: 'string', description: 'Placement ID to remove.' },
       clearAll: { type: 'boolean', description: 'If true, remove all placed ornaments.' },
+    },
+  },
+  {
+    name: 'inspect_projector',
+    action: 'inspect_projector',
+    description:
+      'Inspect the live Cutting-Table Projector state: reference cutting-mat preset & mm dimensions, 4-point calibration status, all nested piece positions/rotations/mirrors/visibility, leather hide scar avoidance markers, any piece-scar overlap warnings, active contrast theme/layers, panel open state, and external 2nd-screen connection.',
+    parameters: {},
+  },
+  {
+    name: 'configure_projector',
+    action: 'configure_projector',
+    description:
+      'Configure the Cutting-Table Projector live (streams immediately to any open 2nd-screen projector output): change reference mat preset or custom W×H (mm/in), switch contrast theme (dark-fabric / light-fabric / blueprint-cyan), adjust line width (1..6px), toggle ruler grid / seam match colors / 90° grain lock / individual craft layers (CUT, PUNCH, SEW_LINE, HARDWARE, etc.), or open/close the docked Projector panel.',
+    parameters: {
+      presetId: {
+        type: 'string',
+        enum: ['a1-metric', 'a2-metric', 'a3-metric', 'us-24x36', 'us-18x24', 'a4-desk'],
+        description: 'Reference cutting-mat size preset.',
+      },
+      matWidthMm: { type: 'number', description: 'Custom reference mat width in mm (80..3000).' },
+      matHeightMm: { type: 'number', description: 'Custom reference mat height in mm (80..3000).' },
+      unit: { type: 'string', enum: ['mm', 'in'], description: 'Display unit.' },
+      theme: {
+        type: 'string',
+        enum: ['dark-fabric', 'light-fabric', 'blueprint-cyan'],
+        description: 'Dark-room projection contrast theme.',
+      },
+      lineWidthPx: { type: 'number', description: 'Projected vector line thickness (1.0..6.0).' },
+      showRulerGrid: { type: 'boolean', description: 'Show physical ruler grid.' },
+      seamMatchColors: { type: 'boolean', description: 'Color-code paired seam edges.' },
+      grainLock: { type: 'boolean', description: 'Lock rotation to 90° grainline steps.' },
+      layerToggles: {
+        type: 'object',
+        additionalProperties: true,
+        description: 'Map of craft layer name to boolean visibility (e.g. { "PUNCH": true, "CUT": true }).',
+      },
+      openPanel: { type: 'boolean', description: 'Open or close the docked Projector control & overview panel in Studio.' },
+    },
+  },
+  {
+    name: 'arrange_projector_piece',
+    action: 'arrange_projector_piece',
+    description:
+      'Arrange pattern pieces on the Cutting-Table Projector mat (streams live to the physical cutting table): move (xMm/yMm or dxMm/dyMm), rotate, mirror H/V, hide/show a specific piece, run autoNest, or auto-shift pieces clear of marked leather scars (avoidScars=true).',
+    parameters: {
+      panel: { type: 'string', description: 'Panel name (e.g. front, flap, front_bodice). Omit when autoNest=true or avoidScars=true.' },
+      xMm: { type: 'number', description: 'Absolute center X coordinate on cutting mat (mm).' },
+      yMm: { type: 'number', description: 'Absolute center Y coordinate on cutting mat (mm).' },
+      dxMm: { type: 'number', description: 'Relative X shift in mm.' },
+      dyMm: { type: 'number', description: 'Relative Y shift in mm.' },
+      rotationDeg: { type: 'number', description: 'Piece rotation in degrees (0..359).' },
+      mirrorX: { type: 'boolean', description: 'Mirror horizontally.' },
+      mirrorY: { type: 'boolean', description: 'Mirror vertically.' },
+      hidden: { type: 'boolean', description: 'Hide or show this piece.' },
+      autoNest: { type: 'boolean', description: 'Re-pack all pieces cleanly inside the cutting mat.' },
+      avoidScars: { type: 'boolean', description: 'Automatically nudge overlapping pieces clear of marked leather scar circles.' },
+    },
+  },
+  {
+    name: 'manage_projector_scars',
+    action: 'manage_projector_scars',
+    description:
+      'Add, update, remove, or clear Hide-Aware Leather Scar / Fabric Defect avoidance markers on the Cutting-Table Projector mat (updates live on the physical table).',
+    parameters: {
+      op: { type: 'string', required: true, enum: ['add', 'update', 'remove', 'clear'], description: 'Operation to perform.' },
+      id: { type: 'string', description: 'Scar ID (required for update/remove).' },
+      xMm: { type: 'number', description: 'Scar center X on cutting mat (mm).' },
+      yMm: { type: 'number', description: 'Scar center Y on cutting mat (mm).' },
+      radiusMm: { type: 'number', description: 'Avoidance circle radius in mm (8..250, default 28).' },
+      label: { type: 'string', description: 'Optional scar label (e.g. "Hide Scar 1", "Brand Mark").' },
     },
   },
   {

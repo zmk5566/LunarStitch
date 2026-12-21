@@ -11,20 +11,27 @@ import { STUDIO_STRINGS, type StudioLocale } from './i18n.ts';
 import type { ProjectorSceneSnapshot } from './projector-sync.ts';
 import { ProjectorStage } from './ProjectorStage.tsx';
 
+export interface ProjectorExternalWindowsInfo {
+  outputConnected: boolean;
+  outputViewport: { width: number; height: number } | null;
+  calibrateConnected: boolean;
+}
+
 interface ProjectorPanelProps {
   scene: ProjectorSceneSnapshot;
   calibration: ProjectorCalibration;
   nest: ProjectorNestState;
-  mode: 'calibrate' | 'project';
   locale: StudioLocale;
-  externalWindowInfo: { connected: boolean; viewport: { width: number; height: number } | null };
-  onChangeMode: (mode: 'calibrate' | 'project') => void;
+  expanded: boolean;
+  externalWindowInfo: ProjectorExternalWindowsInfo;
   onChangeCalibration: (next: ProjectorCalibration) => void;
   onResetCalibration: (presetId?: string) => void;
   onChangeNest: (next: ProjectorNestState) => void;
   onAutoNest: () => void;
-  onOpenPopoutWindow: () => void;
-  onExit: () => void;
+  onOpenCalibrateWindow: () => void;
+  onOpenOutputWindow: () => void;
+  onToggleExpanded: () => void;
+  onClose: () => void;
 }
 
 const LAYER_LABELS: Record<string, string> = {
@@ -44,37 +51,39 @@ const LAYER_LABELS: Record<string, string> = {
 };
 
 /**
- * Paperless Cutting-Table Projector Workspace (`Project` view inside Studio):
- * - 4-point cutting-mat homography calibration (saved across projects in OPFS)
- * - Per-piece drag / rotate / mirror / hide nesting + Hide-Aware Leather Scar Markers
- * - One-click Fullscreen (`F`) with Wake Lock + Dual-Screen Pop-Out Projector Window
+ * Dockable Cutting-Table Projector Control & Live Flat Overview Panel.
+ * Lives cleanly alongside `Material / Details` and the center `3D + 2D` / `Draft` canvas:
+ * - Main screen ALWAYS stays a crisp, comfortable flat millimeter overview & control deck
+ * - Dedicated `Calibrate ⌖` popup calibrates 4 corners onto your physical table and can close cleanly
+ * - Dedicated `Output ↗` popup streams 1:1 warped patterns live as you edit Draft, params, or scars
  */
 export function ProjectorPanel({
   scene,
   calibration,
   nest,
-  mode,
   locale,
+  expanded,
   externalWindowInfo,
-  onChangeMode,
   onChangeCalibration,
   onResetCalibration,
   onChangeNest,
   onAutoNest,
-  onOpenPopoutWindow,
-  onExit,
+  onOpenCalibrateWindow,
+  onOpenOutputWindow,
+  onToggleExpanded,
+  onClose,
 }: ProjectorPanelProps) {
   const t = STUDIO_STRINGS[locale];
   const rootRef = useRef<HTMLDivElement | null>(null);
   const layersMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const [warpedPreview, setWarpedPreview] = useState(false);
   const [scarToolActive, setScarToolActive] = useState(false);
   const [selectedPanel, setSelectedPanel] = useState<string | null>(null);
   const [selectedScarId, setSelectedScarId] = useState<string | null>(null);
   const [layersOpen, setLayersOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
+  const [singleScreenCalibrate, setSingleScreenCalibrate] = useState(false);
 
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
 
@@ -82,13 +91,14 @@ export function ProjectorPanel({
     const onFsChange = () => {
       const fs = document.fullscreenElement === rootRef.current;
       setIsFullscreen(fs);
+      if (!fs) setSingleScreenCalibrate(false);
       setHudVisible(true);
     };
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Acquire Screen Wake Lock while projecting in fullscreen so screen never sleeps mid-cut
+  // Screen Wake Lock when using single-screen fullscreen fallback
   useEffect(() => {
     if (!isFullscreen) {
       void wakeLockRef.current?.release().catch(() => {});
@@ -110,9 +120,9 @@ export function ProjectorPanel({
     };
   }, [isFullscreen]);
 
-  // Auto-hide floating HUD in fullscreen after 2.6s of pointer stillness
+  // Auto-hide fullscreen floating HUD after 2.6s when projecting
   useEffect(() => {
-    if (!isFullscreen) {
+    if (!isFullscreen || singleScreenCalibrate) {
       setHudVisible(true);
       return;
     }
@@ -129,7 +139,7 @@ export function ProjectorPanel({
       window.removeEventListener('pointermove', onActivity);
       window.removeEventListener('keydown', onActivity);
     };
-  }, [isFullscreen]);
+  }, [isFullscreen, singleScreenCalibrate]);
 
   // Close layers popover on outside click
   useEffect(() => {
@@ -153,7 +163,7 @@ export function ProjectorPanel({
     }
   };
 
-  // Keyboard shortcuts: F = Fullscreen, Delete/Backspace = delete selected scar
+  // Delete selected scar with Delete/Backspace
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       if (
@@ -162,10 +172,7 @@ export function ProjectorPanel({
       ) {
         return;
       }
-      if ((ev.key === 'f' || ev.key === 'F') && !ev.metaKey && !ev.ctrlKey) {
-        ev.preventDefault();
-        toggleFullscreen();
-      } else if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectedScarId) {
+      if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectedScarId) {
         ev.preventDefault();
         onChangeNest({
           ...nest,
@@ -251,351 +258,199 @@ export function ProjectorPanel({
       ? Number((calibration.matHeightMm / 25.4).toFixed(2))
       : Math.round(calibration.matHeightMm);
 
+  const isCalibrated = calibration.calibratedAt !== null;
+
   return (
-    <div ref={rootRef} className="projector-panel" data-projector-panel="true">
-      {/* Top Toolbar (auto-hidden during fullscreen unless hovered) */}
+    <div
+      ref={rootRef}
+      className={`projector-panel ${expanded ? 'is-expanded' : 'is-docked'}`}
+      data-projector-panel="true"
+    >
       {!isFullscreen && (
         <>
-          <div className="projector-toolbar">
-            <div className="projector-toolbar-group">
+          {/* Compact Panel Header: Status + Decoupled Calibrate & Output Pop-Out Launchers */}
+          <div className="projector-dock-header">
+            <div className="projector-dock-title-group">
               <span className="projector-badge">⌖ {t.projector.badge}</span>
-              <div className="segmented-control">
-                <button
-                  type="button"
-                  data-proj-mode="calibrate"
-                  className={mode === 'calibrate' ? 'active' : ''}
-                  onClick={() => {
-                    onChangeMode('calibrate');
-                    setScarToolActive(false);
-                  }}
-                >
+              {externalWindowInfo.outputConnected ? (
+                <span className="projector-status-pill live" data-proj-status="output-live">
+                  <span className="projector-live-dot" />
+                  {externalWindowInfo.outputViewport
+                    ? `${externalWindowInfo.outputViewport.width}×${externalWindowInfo.outputViewport.height}`
+                    : t.projector.popoutConnected}
+                </span>
+              ) : externalWindowInfo.calibrateConnected ? (
+                <span className="projector-status-pill calibrating" data-proj-status="calibrating">
+                  <span className="projector-live-dot amber" />
                   {t.projector.calibrateMat}
-                </button>
-                <button
-                  type="button"
-                  data-proj-mode="project"
-                  className={mode === 'project' ? 'active' : ''}
-                  onClick={() => onChangeMode('project')}
-                >
-                  {t.projector.projectNest}
-                </button>
-              </div>
-
-              {mode === 'project' && (
-                <div className="segmented-control">
-                  <button
-                    type="button"
-                    className={!warpedPreview ? 'active' : ''}
-                    onClick={() => setWarpedPreview(false)}
-                    title="Flat millimeter mat for easy piece dragging on laptop"
-                  >
-                    {t.projector.flatMat}
-                  </button>
-                  <button
-                    type="button"
-                    className={warpedPreview ? 'active' : ''}
-                    onClick={() => setWarpedPreview(true)}
-                    title="Preview calibrated 4-point perspective warp directly here"
-                  >
-                    {t.projector.calibratedWarp}
-                  </button>
-                </div>
-              )}
+                </span>
+              ) : isCalibrated ? (
+                <span className="projector-status-pill calibrated" title="4-point calibration saved locally">
+                  ✓ 1:1
+                </span>
+              ) : null}
             </div>
 
-            <div className="projector-toolbar-group">
+            <div className="projector-dock-actions">
               <button
                 type="button"
-                className={`projector-tool-btn ${externalWindowInfo.connected ? 'active' : ''}`}
+                className={`projector-tool-btn ${externalWindowInfo.calibrateConnected ? 'active' : ''}`}
+                data-proj-open-calibrate="true"
+                onClick={onOpenCalibrateWindow}
+                title="Open dedicated 4-Point Calibration window on your projector (closes cleanly once saved)"
+              >
+                ⌖ {t.projector.calibrateMat}
+              </button>
+              <button
+                type="button"
+                className={`projector-tool-btn ${externalWindowInfo.outputConnected ? 'active' : 'primary'}`}
                 data-proj-popout="true"
-                onClick={onOpenPopoutWindow}
-                title="Open a clean borderless Projector Window to drag onto your 2nd display / projector"
+                onClick={onOpenOutputWindow}
+                title="Open borderless 1:1 Projector Output window (stays synced live as you edit Draft & 3D)"
               >
-                {externalWindowInfo.connected && <span className="projector-live-dot" />}
-                {externalWindowInfo.connected
-                  ? t.projector.popoutConnected
-                  : t.projector.openPopout}
+                {externalWindowInfo.outputConnected && <span className="projector-live-dot" />}
+                {externalWindowInfo.outputConnected ? t.projector.popoutConnected : t.projector.openPopout}
               </button>
               <button
                 type="button"
-                className="projector-tool-btn primary"
-                onClick={toggleFullscreen}
-                title="Project fullscreen on this display (F)"
+                className="icon-btn"
+                data-proj-expand="true"
+                onClick={onToggleExpanded}
+                title={expanded ? 'Dock Projector panel beside Material' : 'Expand Projector overview'}
+                aria-label={expanded ? 'Restore docked panel' : 'Expand panel'}
               >
-                ⛶ {t.projector.fullscreen}
+                {expanded ? '⤡' : '⤢'}
               </button>
-              <button type="button" className="projector-tool-btn" onClick={onExit}>
-                {t.projector.done}
+              <button
+                type="button"
+                className="icon-btn"
+                data-proj-close="true"
+                onClick={onClose}
+                title="Close Projector panel (external projector output keeps syncing live)"
+                aria-label="Close Projector panel"
+              >
+                ×
               </button>
             </div>
           </div>
 
-          {/* Contextual Second Toolbar: Calibration vs Nesting Controls */}
-          {mode === 'calibrate' ? (
-            <div className="projector-subbar">
-              <div className="projector-toolbar-group">
-                <select
-                  className="projector-select"
-                  aria-label="Cutting mat size preset"
-                  value={calibration.presetId}
+          {/* Always-Visible Reference Mat Size Strip (A1/A2/A3/A4/Imperial + Custom W×H) */}
+          <div className="projector-mat-bar" data-proj-mat-bar="true">
+            <select
+              className="projector-select projector-mat-select"
+              aria-label="Reference cutting mat size preset"
+              value={calibration.presetId}
+              onChange={(e) => {
+                const preset = CUTTING_MAT_PRESETS.find((p) => p.id === e.target.value);
+                if (!preset) return;
+                onChangeCalibration({
+                  ...calibration,
+                  presetId: preset.id,
+                  matWidthMm: preset.widthMm,
+                  matHeightMm: preset.heightMm,
+                  unit: preset.defaultUnit,
+                });
+              }}
+            >
+              {CUTTING_MAT_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+              {!CUTTING_MAT_PRESETS.some((p) => p.id === calibration.presetId) && (
+                <option value={calibration.presetId}>Custom Mat</option>
+              )}
+            </select>
+
+            <div className="projector-mat-dims">
+              <label className="projector-slider-group">
+                <span>W</span>
+                <input
+                  type="number"
+                  className="projector-num-input"
+                  data-proj-mat-w="true"
+                  min={50}
+                  max={3000}
+                  step={displayUnit === 'in' ? 0.5 : 10}
+                  value={displayW}
                   onChange={(e) => {
-                    const preset = CUTTING_MAT_PRESETS.find((p) => p.id === e.target.value);
-                    if (!preset) return;
+                    const val = Number(e.target.value);
+                    if (!Number.isFinite(val) || val <= 0) return;
+                    const mm = displayUnit === 'in' ? val * 25.4 : val;
                     onChangeCalibration({
                       ...calibration,
-                      presetId: preset.id,
-                      matWidthMm: preset.widthMm,
-                      matHeightMm: preset.heightMm,
-                      unit: preset.defaultUnit,
+                      presetId: 'custom',
+                      matWidthMm: Math.max(80, Math.min(3000, mm)),
                     });
                   }}
-                >
-                  {CUTTING_MAT_PRESETS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label}
-                    </option>
-                  ))}
-                  {!CUTTING_MAT_PRESETS.some((p) => p.id === calibration.presetId) && (
-                    <option value={calibration.presetId}>Custom Mat</option>
-                  )}
-                </select>
-
-                <label className="projector-slider-group">
-                  <span>W</span>
-                  <input
-                    type="number"
-                    className="projector-num-input"
-                    min={50}
-                    max={3000}
-                    step={displayUnit === 'in' ? 0.5 : 10}
-                    value={displayW}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      if (!Number.isFinite(val) || val <= 0) return;
-                      const mm = displayUnit === 'in' ? val * 25.4 : val;
-                      onChangeCalibration({
-                        ...calibration,
-                        presetId: 'custom',
-                        matWidthMm: Math.max(80, Math.min(3000, mm)),
-                      });
-                    }}
-                  />
-                </label>
-
-                <label className="projector-slider-group">
-                  <span>H</span>
-                  <input
-                    type="number"
-                    className="projector-num-input"
-                    min={50}
-                    max={3000}
-                    step={displayUnit === 'in' ? 0.5 : 10}
-                    value={displayH}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      if (!Number.isFinite(val) || val <= 0) return;
-                      const mm = displayUnit === 'in' ? val * 25.4 : val;
-                      onChangeCalibration({
-                        ...calibration,
-                        presetId: 'custom',
-                        matHeightMm: Math.max(80, Math.min(3000, mm)),
-                      });
-                    }}
-                  />
-                </label>
-
-                <div className="segmented-control">
-                  <button
-                    type="button"
-                    className={calibration.unit === 'mm' ? 'active' : ''}
-                    onClick={() => onChangeCalibration({ ...calibration, unit: 'mm' })}
-                  >
-                    mm
-                  </button>
-                  <button
-                    type="button"
-                    className={calibration.unit === 'in' ? 'active' : ''}
-                    onClick={() => onChangeCalibration({ ...calibration, unit: 'in' })}
-                  >
-                    in
-                  </button>
-                </div>
-              </div>
-
-              <div className="projector-toolbar-group">
-                <span className="projector-footer-hint">{t.projector.calibrateHint}</span>
+                />
+              </label>
+              <label className="projector-slider-group">
+                <span>H</span>
+                <input
+                  type="number"
+                  className="projector-num-input"
+                  data-proj-mat-h="true"
+                  min={50}
+                  max={3000}
+                  step={displayUnit === 'in' ? 0.5 : 10}
+                  value={displayH}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (!Number.isFinite(val) || val <= 0) return;
+                    const mm = displayUnit === 'in' ? val * 25.4 : val;
+                    onChangeCalibration({
+                      ...calibration,
+                      presetId: 'custom',
+                      matHeightMm: Math.max(80, Math.min(3000, mm)),
+                    });
+                  }}
+                />
+              </label>
+              <div className="segmented-control">
                 <button
                   type="button"
-                  className="projector-tool-btn"
-                  onClick={() => onResetCalibration(calibration.presetId)}
+                  className={calibration.unit === 'mm' ? 'active' : ''}
+                  onClick={() => onChangeCalibration({ ...calibration, unit: 'mm' })}
                 >
-                  {t.projector.resetCorners}
+                  mm
                 </button>
                 <button
                   type="button"
-                  className="projector-tool-btn primary"
-                  onClick={() => onChangeMode('project')}
+                  className={calibration.unit === 'in' ? 'active' : ''}
+                  onClick={() => onChangeCalibration({ ...calibration, unit: 'in' })}
                 >
-                  {t.projector.finishCalibrate}
+                  in
                 </button>
               </div>
             </div>
-          ) : (
-            <div className="projector-subbar">
-              <div className="projector-toolbar-group">
-                <div className="segmented-control" role="group" aria-label="Projection contrast theme">
-                  {(
-                    [
-                      ['dark-fabric', t.projector.themeDark],
-                      ['light-fabric', t.projector.themeLight],
-                      ['blueprint-cyan', t.projector.themeBlueprint],
-                    ] as Array<[ProjectorContrastTheme, string]>
-                  ).map(([themeKey, label]) => (
-                    <button
-                      key={themeKey}
-                      type="button"
-                      className={nest.theme === themeKey ? 'active' : ''}
-                      onClick={() => onChangeNest({ ...nest, theme: themeKey })}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-
-                <label className="projector-slider-group" title="Projected line thickness">
-                  <span>{t.projector.lineWidth}</span>
-                  <input
-                    type="range"
-                    min={1}
-                    max={6}
-                    step={0.2}
-                    value={nest.lineWidthPx}
-                    onChange={(e) =>
-                      onChangeNest({ ...nest, lineWidthPx: Number(e.target.value) })
-                    }
-                  />
-                  <span>{nest.lineWidthPx.toFixed(1)}px</span>
-                </label>
-
-                <button
-                  type="button"
-                  className={`projector-tool-btn ${nest.showRulerGrid ? 'active' : ''}`}
-                  onClick={() => onChangeNest({ ...nest, showRulerGrid: !nest.showRulerGrid })}
-                >
-                  {t.projector.rulerGrid}
-                </button>
-
-                <button
-                  type="button"
-                  className={`projector-tool-btn ${nest.seamMatchColors ? 'active' : ''}`}
-                  onClick={() =>
-                    onChangeNest({ ...nest, seamMatchColors: !nest.seamMatchColors })
-                  }
-                >
-                  {t.projector.seamMatch}
-                </button>
-
-                <button
-                  type="button"
-                  className={`projector-tool-btn ${nest.grainLock ? 'active' : ''}`}
-                  onClick={() => onChangeNest({ ...nest, grainLock: !nest.grainLock })}
-                  title="Lock rotation to 90° warp/weft grain steps; unlock for free-angle leather nesting"
-                >
-                  {t.projector.grainLock}
-                </button>
-              </div>
-
-              <div className="projector-toolbar-group">
-                <button
-                  type="button"
-                  data-proj-scar-tool="true"
-                  className={`projector-tool-btn ${scarToolActive ? 'scar-active' : ''}`}
-                  onClick={() => setScarToolActive((v) => !v)}
-                  title="Click on the leather hide/cutting mat to place a scar or defect avoidance circle"
-                >
-                  ⊘ {t.projector.markScar}
-                  {nest.scars.length > 0 ? ` (${nest.scars.length})` : ''}
-                </button>
-
-                <button type="button" className="projector-tool-btn" onClick={onAutoNest}>
-                  ⊞ {t.projector.autoNest}
-                </button>
-
-                <div className="popover-anchor" ref={layersMenuRef}>
-                  <button
-                    type="button"
-                    className={`projector-tool-btn ${layersOpen ? 'active' : ''}`}
-                    onClick={() => setLayersOpen((v) => !v)}
-                  >
-                    {t.projector.layersBtn}
-                    {hiddenCount > 0 ? ` (${hiddenCount} hidden)` : ''}
-                  </button>
-                  {layersOpen && (
-                    <div className="dropdown-menu align-right projector-layers-menu">
-                      {scene.availableLayers.map((layerId) => (
-                        <label key={layerId} className="projector-layer-check">
-                          <span>{LAYER_LABELS[layerId] ?? layerId}</span>
-                          <input
-                            type="checkbox"
-                            checked={nest.visibleLayers[layerId] !== false}
-                            onChange={(e) =>
-                              onChangeNest({
-                                ...nest,
-                                visibleLayers: {
-                                  ...nest.visibleLayers,
-                                  [layerId]: e.target.checked,
-                                },
-                              })
-                            }
-                          />
-                        </label>
-                      ))}
-                      {scene.pieces.length > 0 && (
-                        <>
-                          <div className="dropdown-divider" />
-                          {scene.pieces.map((p) => {
-                            const isHidden = Boolean(nest.pieces[p.panelName]?.hidden);
-                            return (
-                              <label key={p.panelName} className="projector-layer-check">
-                                <span>{p.label}</span>
-                                <input
-                                  type="checkbox"
-                                  checked={!isHidden}
-                                  onChange={(e) =>
-                                    handleUpdatePiece(p.panelName, { hidden: !e.target.checked })
-                                  }
-                                />
-                              </label>
-                            );
-                          })}
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
+          </div>
         </>
       )}
 
-      {/* Floating Auto-Hiding Pill During Fullscreen */}
+      {/* Fullscreen Single-Screen Fallback Floating Pill */}
       {isFullscreen && (
         <div className={`projector-floating-hud ${hudVisible ? '' : 'hidden'}`}>
+          <span className="projector-floating-meta">
+            {scene.projectLabel} · {Math.round(calibration.matWidthMm)}×
+            {Math.round(calibration.matHeightMm)}mm
+          </span>
           <button
             type="button"
-            className={`projector-tool-btn ${mode === 'calibrate' ? 'active' : ''}`}
-            onClick={() => onChangeMode(mode === 'calibrate' ? 'project' : 'calibrate')}
+            className={`projector-tool-btn ${singleScreenCalibrate ? 'active' : ''}`}
+            onClick={() => setSingleScreenCalibrate((v) => !v)}
           >
-            {mode === 'calibrate' ? t.projector.finishCalibrate : t.projector.calibrateMat}
+            {singleScreenCalibrate ? t.projector.finishCalibrate : t.projector.calibrateMat}
           </button>
-          <button
-            type="button"
-            className={`projector-tool-btn ${nest.showRulerGrid ? 'active' : ''}`}
-            onClick={() => onChangeNest({ ...nest, showRulerGrid: !nest.showRulerGrid })}
-          >
-            {t.projector.rulerGrid}
-          </button>
+          {singleScreenCalibrate && (
+            <button
+              type="button"
+              className="projector-tool-btn"
+              onClick={() => onResetCalibration(calibration.presetId)}
+            >
+              {t.projector.resetCorners}
+            </button>
+          )}
           <button
             type="button"
             className="projector-tool-btn"
@@ -614,13 +469,13 @@ export function ProjectorPanel({
         </div>
       )}
 
-      {/* Core 1:1 GPU-Warped / Flat Mat Interactive Projection Canvas */}
+      {/* Live Flat Millimeter Cutting-Mat Overview (Never warps on laptop unless single-screen Fullscreen) */}
       <ProjectorStage
         scene={scene}
         calibration={calibration}
         nest={nest}
-        mode={mode}
-        warped={isFullscreen || warpedPreview}
+        mode={isFullscreen && singleScreenCalibrate ? 'calibrate' : 'project'}
+        warped={isFullscreen}
         scarPlacementTool={scarToolActive}
         selectedPanel={selectedPanel}
         selectedScarId={selectedScarId}
@@ -632,139 +487,310 @@ export function ProjectorPanel({
         onUpdateScar={handleUpdateScar}
       />
 
-      {/* Contextual Bottom Bar (Selected Piece / Scar Controls) */}
+      {/* Compact Control Deck below the Overview */}
       {!isFullscreen && (
-        <div className="projector-footer">
-          {selectedPieceGeom && selectedPlacement ? (
-            <>
-              <div className="projector-toolbar-group">
-                <strong>{selectedPieceGeom.label}</strong>
-                <span className="projector-footer-hint">
-                  {selectedPieceGeom.widthMm}×{selectedPieceGeom.heightMm}mm ·{' '}
-                  {Math.round(selectedPlacement.rotationDeg)}°
-                  {selectedPlacement.mirrorX ? ' · FlipH' : ''}
-                  {selectedPlacement.mirrorY ? ' · FlipV' : ''}
-                </span>
-              </div>
-              <div className="projector-toolbar-group">
+        <div className="projector-control-deck">
+          {/* Display Theme + Stroke Thickness + Single-Screen Fullscreen */}
+          <div className="projector-deck-row">
+            <div className="segmented-control" role="group" aria-label="Projection contrast theme">
+              {(
+                [
+                  ['dark-fabric', t.projector.themeDark],
+                  ['light-fabric', t.projector.themeLight],
+                  ['blueprint-cyan', t.projector.themeBlueprint],
+                ] as Array<[ProjectorContrastTheme, string]>
+              ).map(([themeKey, label]) => (
                 <button
+                  key={themeKey}
                   type="button"
-                  className="projector-tool-btn"
-                  onClick={() =>
-                    handleUpdatePiece(selectedPieceGeom.panelName, {
-                      rotationDeg: (selectedPlacement.rotationDeg - rotateStep + 360) % 360,
-                    })
-                  }
+                  className={nest.theme === themeKey ? 'active' : ''}
+                  onClick={() => onChangeNest({ ...nest, theme: themeKey })}
                 >
-                  ⟲ -{rotateStep}°
+                  {label}
                 </button>
-                <button
-                  type="button"
-                  className="projector-tool-btn"
-                  onClick={() =>
-                    handleUpdatePiece(selectedPieceGeom.panelName, {
-                      rotationDeg: (selectedPlacement.rotationDeg + rotateStep) % 360,
-                    })
-                  }
-                >
-                  ⟳ +{rotateStep}°
-                </button>
-                {!nest.grainLock && (
+              ))}
+            </div>
+
+            <label className="projector-slider-group" title="Projected line thickness">
+              <span>{t.projector.lineWidth}</span>
+              <input
+                type="range"
+                min={1}
+                max={6}
+                step={0.2}
+                value={nest.lineWidthPx}
+                onChange={(e) =>
+                  onChangeNest({ ...nest, lineWidthPx: Number(e.target.value) })
+                }
+              />
+              <span>{nest.lineWidthPx.toFixed(1)}px</span>
+            </label>
+
+            <button
+              type="button"
+              className="projector-tool-btn"
+              onClick={toggleFullscreen}
+              title="Single-screen fallback: project fullscreen directly from this display"
+            >
+              ⛶
+            </button>
+          </div>
+
+          {/* Nesting, Scar Marking & Craft Layer Controls */}
+          <div className="projector-deck-row">
+            <button
+              type="button"
+              className={`projector-tool-btn ${nest.showRulerGrid ? 'active' : ''}`}
+              onClick={() => onChangeNest({ ...nest, showRulerGrid: !nest.showRulerGrid })}
+            >
+              {t.projector.rulerGrid}
+            </button>
+
+            <button
+              type="button"
+              className={`projector-tool-btn ${nest.seamMatchColors ? 'active' : ''}`}
+              onClick={() =>
+                onChangeNest({ ...nest, seamMatchColors: !nest.seamMatchColors })
+              }
+            >
+              {t.projector.seamMatch}
+            </button>
+
+            <button
+              type="button"
+              className={`projector-tool-btn ${nest.grainLock ? 'active' : ''}`}
+              onClick={() => onChangeNest({ ...nest, grainLock: !nest.grainLock })}
+              title="Lock rotation to 90° grain steps; unlock for 15° / free-angle leather nesting"
+            >
+              {t.projector.grainLock}
+            </button>
+
+            <button
+              type="button"
+              data-proj-scar-tool="true"
+              className={`projector-tool-btn ${scarToolActive ? 'scar-active' : ''}`}
+              onClick={() => setScarToolActive((v) => !v)}
+              title="Click on the cutting mat overview to place a leather scar or defect avoidance circle"
+            >
+              ⊘ {t.projector.markScar}
+              {nest.scars.length > 0 ? ` (${nest.scars.length})` : ''}
+            </button>
+
+            <button type="button" className="projector-tool-btn" onClick={onAutoNest}>
+              ⊞ {t.projector.autoNest}
+            </button>
+
+            <div className="popover-anchor" ref={layersMenuRef}>
+              <button
+                type="button"
+                className={`projector-tool-btn ${layersOpen ? 'active' : ''}`}
+                onClick={() => setLayersOpen((v) => !v)}
+              >
+                {t.projector.layersBtn} ▴
+              </button>
+              {layersOpen && (
+                <div className="projector-layers-popover drop-up" role="menu">
+                  <div className="projector-layers-heading">Craft Layers</div>
+                  {(scene.availableLayers.length > 0
+                    ? scene.availableLayers
+                    : ['CUT', 'SEW_LINE', 'PUNCH', 'HARDWARE', 'GRAINLINE', 'NOTCH']
+                  ).map((layerName) => {
+                    const checked = nest.visibleLayers[layerName] !== false;
+                    return (
+                      <label key={layerName} className="projector-layer-check">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            onChangeNest({
+                              ...nest,
+                              visibleLayers: {
+                                ...nest.visibleLayers,
+                                [layerName]: !checked,
+                              },
+                            })
+                          }
+                        />
+                        <span>{LAYER_LABELS[layerName] ?? layerName}</span>
+                      </label>
+                    );
+                  })}
+
+                  {scene.pieces.length > 0 && (
+                    <>
+                      <div className="dropdown-divider" />
+                      <div className="projector-layers-heading">
+                        Pieces ({scene.pieces.length - hiddenCount}/{scene.pieces.length})
+                      </div>
+                      {scene.pieces.map((piece) => {
+                        const isHidden = Boolean(nest.pieces[piece.panelName]?.hidden);
+                        return (
+                          <label key={piece.panelName} className="projector-layer-check">
+                            <input
+                              type="checkbox"
+                              checked={!isHidden}
+                              onChange={() =>
+                                handleUpdatePiece(piece.panelName, { hidden: !isHidden })
+                              }
+                            />
+                            <span>{piece.label}</span>
+                          </label>
+                        );
+                      })}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Contextual Selection Footer (Piece Transform / Scar Radius / Status) */}
+          <div className="projector-footer">
+            {selectedPieceGeom && selectedPlacement ? (
+              <>
+                <div className="projector-toolbar-group">
+                  <strong>{selectedPieceGeom.label}</strong>
+                  <span className="projector-footer-hint">
+                    {selectedPieceGeom.widthMm}×{selectedPieceGeom.heightMm}mm ·{' '}
+                    {Math.round(selectedPlacement.rotationDeg)}°
+                    {selectedPlacement.mirrorX ? ' · FlipH' : ''}
+                    {selectedPlacement.mirrorY ? ' · FlipV' : ''}
+                  </span>
+                </div>
+                <div className="projector-toolbar-group">
+                  <button
+                    type="button"
+                    className="projector-tool-btn"
+                    onClick={() =>
+                      handleUpdatePiece(selectedPieceGeom.panelName, {
+                        rotationDeg: (selectedPlacement.rotationDeg - rotateStep + 360) % 360,
+                      })
+                    }
+                  >
+                    ⟲ -{rotateStep}°
+                  </button>
+                  <button
+                    type="button"
+                    className="projector-tool-btn"
+                    onClick={() =>
+                      handleUpdatePiece(selectedPieceGeom.panelName, {
+                        rotationDeg: (selectedPlacement.rotationDeg + rotateStep) % 360,
+                      })
+                    }
+                  >
+                    ⟳ +{rotateStep}°
+                  </button>
+                  {!nest.grainLock && (
+                    <label className="projector-slider-group">
+                      <input
+                        type="range"
+                        min={0}
+                        max={359}
+                        value={Math.round(selectedPlacement.rotationDeg)}
+                        onChange={(e) =>
+                          handleUpdatePiece(selectedPieceGeom.panelName, {
+                            rotationDeg: Number(e.target.value),
+                          })
+                        }
+                      />
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    className={`projector-tool-btn ${selectedPlacement.mirrorX ? 'active' : ''}`}
+                    onClick={() =>
+                      handleUpdatePiece(selectedPieceGeom.panelName, {
+                        mirrorX: !selectedPlacement.mirrorX,
+                      })
+                    }
+                  >
+                    ⇄ {t.projector.flipH}
+                  </button>
+                  <button
+                    type="button"
+                    className={`projector-tool-btn ${selectedPlacement.mirrorY ? 'active' : ''}`}
+                    onClick={() =>
+                      handleUpdatePiece(selectedPieceGeom.panelName, {
+                        mirrorY: !selectedPlacement.mirrorY,
+                      })
+                    }
+                  >
+                    ⇅ {t.projector.flipV}
+                  </button>
+                  <button
+                    type="button"
+                    className="projector-tool-btn"
+                    onClick={() => {
+                      handleUpdatePiece(selectedPieceGeom.panelName, { hidden: true });
+                      setSelectedPanel(null);
+                    }}
+                  >
+                    {t.projector.hidePiece}
+                  </button>
+                </div>
+              </>
+            ) : selectedScar ? (
+              <>
+                <div className="projector-toolbar-group">
+                  <strong style={{ color: '#fca5a5' }}>
+                    ⊘ {selectedScar.label || 'Hide Scar'}
+                  </strong>
+                  <span className="projector-footer-hint">
+                    ({selectedScar.xMm}, {selectedScar.yMm}mm) · ø
+                    {Math.round(selectedScar.radiusMm * 2)}mm
+                  </span>
+                </div>
+                <div className="projector-toolbar-group">
                   <label className="projector-slider-group">
+                    <span>{t.projector.scarRadius}</span>
                     <input
                       type="range"
-                      min={0}
-                      max={359}
-                      value={Math.round(selectedPlacement.rotationDeg)}
+                      min={10}
+                      max={140}
+                      step={2}
+                      value={selectedScar.radiusMm}
                       onChange={(e) =>
-                        handleUpdatePiece(selectedPieceGeom.panelName, {
-                          rotationDeg: Number(e.target.value),
-                        })
+                        handleUpdateScar(selectedScar.id, { radiusMm: Number(e.target.value) })
                       }
                     />
                   </label>
-                )}
-                <button
-                  type="button"
-                  className={`projector-tool-btn ${selectedPlacement.mirrorX ? 'active' : ''}`}
-                  onClick={() =>
-                    handleUpdatePiece(selectedPieceGeom.panelName, {
-                      mirrorX: !selectedPlacement.mirrorX,
-                    })
-                  }
-                >
-                  ⇄ {t.projector.flipH}
-                </button>
-                <button
-                  type="button"
-                  className={`projector-tool-btn ${selectedPlacement.mirrorY ? 'active' : ''}`}
-                  onClick={() =>
-                    handleUpdatePiece(selectedPieceGeom.panelName, {
-                      mirrorY: !selectedPlacement.mirrorY,
-                    })
-                  }
-                >
-                  ⇅ {t.projector.flipV}
-                </button>
-                <button
-                  type="button"
-                  className="projector-tool-btn"
-                  onClick={() => {
-                    handleUpdatePiece(selectedPieceGeom.panelName, { hidden: true });
-                    setSelectedPanel(null);
-                  }}
-                >
-                  {t.projector.hidePiece}
-                </button>
-              </div>
-            </>
-          ) : selectedScar ? (
-            <>
-              <div className="projector-toolbar-group">
-                <strong>{t.projector.scarSelected}</strong>
+                  <button
+                    type="button"
+                    className="projector-tool-btn scar-active"
+                    onClick={() => handleRemoveScar(selectedScar.id)}
+                  >
+                    ✕ {t.projector.removeScar}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
                 <span className="projector-footer-hint">
-                  ({selectedScar.xMm}mm, {selectedScar.yMm}mm) · ⌀{Math.round(selectedScar.radiusMm * 2)}mm
+                  {scarToolActive ? t.projector.scarPlaceHint : t.projector.nestHint}
                 </span>
-              </div>
-              <div className="projector-toolbar-group">
-                <label className="projector-slider-group">
-                  <span>{t.projector.scarRadius}</span>
-                  <input
-                    type="range"
-                    min={10}
-                    max={140}
-                    step={2}
-                    value={selectedScar.radiusMm}
-                    onChange={(e) =>
-                      handleUpdateScar(selectedScar.id, { radiusMm: Number(e.target.value) })
-                    }
-                  />
-                  <span>{Math.round(selectedScar.radiusMm)}mm</span>
-                </label>
-                <button
-                  type="button"
-                  className="projector-tool-btn scar-active"
-                  onClick={() => handleRemoveScar(selectedScar.id)}
-                >
-                  ✕ {t.projector.removeScar}
-                </button>
-              </div>
-            </>
-          ) : (
-            <>
-              <span className="projector-footer-hint">
-                {scarToolActive ? t.projector.scarPlaceHint : t.projector.nestHint}
-              </span>
-              <span className="projector-footer-hint">
-                {calibration.unit === 'in'
-                  ? `${(calibration.matWidthMm / 25.4).toFixed(1)}" × ${(calibration.matHeightMm / 25.4).toFixed(1)}"`
-                  : `${Math.round(calibration.matWidthMm)} × ${Math.round(calibration.matHeightMm)} mm`}
-                {externalWindowInfo.connected && externalWindowInfo.viewport
-                  ? ` · 2nd Screen ${externalWindowInfo.viewport.width}×${externalWindowInfo.viewport.height}`
-                  : ''}
-              </span>
-            </>
-          )}
+                <div className="projector-toolbar-group">
+                  {hiddenCount > 0 && (
+                    <button
+                      type="button"
+                      className="projector-tool-btn"
+                      onClick={() => {
+                        const restored: Record<string, ProjectorPiecePlacement> = {};
+                        for (const [k, v] of Object.entries(nest.pieces)) {
+                          restored[k] = { ...v, hidden: false };
+                        }
+                        onChangeNest({ ...nest, pieces: restored });
+                      }}
+                    >
+                      Show All (+{hiddenCount})
+                    </button>
+                  )}
+                  <span className="projector-footer-hint">
+                    {displayW} × {displayH} {displayUnit}
+                  </span>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       )}
     </div>

@@ -1,6 +1,7 @@
 import type { PatternDraftOverrides } from '@lunarstitch/plugin-pattern-editor';
 import type { EmbellishmentState } from '@lunarstitch/plugin-embellishment';
 import type { MannequinArmMode } from '@lunarstitch/plugin-mannequin';
+import type { ProjectorNestState } from '@lunarstitch/plugin-projector';
 
 export type GuestProjectDomain = 'apparel' | 'pets' | 'leather';
 
@@ -39,6 +40,7 @@ export interface GuestProjectPayload {
   armDisplayMode: MannequinArmMode;
   patternDraftOverrides: PatternDraftOverrides;
   embellishments: EmbellishmentState;
+  projectorNest?: ProjectorNestState;
   thumbnailDataUrl?: string;
 }
 

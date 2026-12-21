@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createLunarRuntime } from '@lunarstitch/plugin-dsh';
+import { buildLunarTools, createLunarRuntime, GuardedProposalManager } from '@lunarstitch/plugin-dsh';
+import {
+  parseProjectBundle,
+  serializeProjectBundle,
+} from '../apps/studio/src/project-bundle.ts';
+import { createEmptyDraftOverrides } from '@lunarstitch/plugin-pattern-editor';
 import {
   applyHomography,
   computeAutoNestLayout,
@@ -240,6 +245,90 @@ test('ProjectorService mounts /projector/** in VFS, tracks scars & calibration, 
   await runtime.togglePlugin('projector', true);
   assert.ok(runtime.projector);
   assert.equal(await runtime.vfs.exists('/projector/calibration.json'), true);
+
+  await runtime.dispose();
+});
+
+test('DSH-native projector tools inspect, configure, arrange pieces, manage scars, and round-trip in .lunarproj bundles', async () => {
+  const satchelSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'examples/leather/lunar-mini-satchel-220.lunar'),
+    'utf8',
+  );
+  const runtime = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': satchelSrc },
+    autoCompile: false,
+  });
+  await runtime.ready;
+  await runtime.lunar.compileFromVfs('/src/project.lunar');
+
+  const proposals = new GuardedProposalManager(runtime.ctx);
+  const tools = new Map(buildLunarTools(runtime.ctx, proposals).map((t) => [t.name, t]));
+  assert.ok(tools.has('lunar_inspect_projector'));
+  assert.ok(tools.has('lunar_configure_projector'));
+  assert.ok(tools.has('lunar_arrange_projector_piece'));
+  assert.ok(tools.has('lunar_manage_projector_scars'));
+
+  // 1. Configure mat to A1 + blueprint + 3.4px + hide SEW_LINE
+  await tools.get('lunar_configure_projector')!.execute({
+    presetId: 'a1-metric',
+    theme: 'blueprint-cyan',
+    lineWidthPx: 3.4,
+    layerToggles: { SEW_LINE: false, PUNCH: true },
+  });
+
+  // 2. Auto-nest and move `flap` directly onto (200, 180)
+  await tools.get('lunar_arrange_projector_piece')!.execute({ autoNest: true });
+  await tools.get('lunar_arrange_projector_piece')!.execute({
+    panel: 'flap',
+    xMm: 200,
+    yMm: 180,
+    rotationDeg: 90,
+    mirrorX: true,
+  });
+
+  // 3. Drop a leather scar right on (205, 185) and verify inspect reports overlap!
+  const scarRes = (await tools.get('lunar_manage_projector_scars')!.execute({
+    op: 'add',
+    xMm: 205,
+    yMm: 185,
+    radiusMm: 35,
+    label: 'Brand Mark',
+  })) as { ok: boolean; scar: { id: string } };
+  assert.equal(scarRes.ok, true);
+
+  const inspected = (await tools.get('lunar_inspect_projector')!.execute({})) as {
+    calibration: { presetId: string; matWidthMm: number; valid: boolean };
+    display: { theme: string; lineWidthPx: number; visibleLayers: Record<string, boolean> };
+    scars: Array<{ id: string; label?: string }>;
+    pieces: Array<{ panelName: string; overlappingScars: string[] }>;
+  };
+  assert.equal(inspected.calibration.presetId, 'a1-metric');
+  assert.equal(inspected.calibration.matWidthMm, 900);
+  assert.equal(inspected.calibration.valid, true);
+  assert.equal(inspected.display.theme, 'blueprint-cyan');
+  assert.equal(inspected.display.lineWidthPx, 3.4);
+  assert.equal(inspected.display.visibleLayers.SEW_LINE, false);
+  assert.equal(inspected.scars.length, 1);
+  const flapInfo = inspected.pieces.find((p) => p.panelName === 'flap');
+  assert.ok(flapInfo && flapInfo.overlappingScars.includes(scarRes.scar.id));
+
+  // 4. Verify projectorNest round-trips cleanly inside .lunarproj project bundles
+  const nestSnapshot = runtime.projector!.getNestState();
+  const bundleJson = serializeProjectBundle({
+    exampleId: 'lunar-mini-satchel-220',
+    projectLabel: 'Satchel with Scar Map',
+    source: satchelSrc,
+    mannequinPreset: null,
+    mannequinMeasurements: {},
+    armDisplayMode: 'off',
+    patternDraftOverrides: createEmptyDraftOverrides(),
+    projectorNest: nestSnapshot,
+  });
+  const parsed = parseProjectBundle(bundleJson);
+  assert.equal(parsed.projectorNest?.theme, 'blueprint-cyan');
+  assert.equal(parsed.projectorNest?.pieces.flap?.rotationDeg, 90);
+  assert.equal(parsed.projectorNest?.pieces.flap?.mirrorX, true);
+  assert.equal(parsed.projectorNest?.scars.length, 1);
 
   await runtime.dispose();
 });

@@ -1,11 +1,14 @@
 import type React from 'react';
 
-export type CenterViewMode = 'split' | '3d' | '2d' | 'draft' | 'project';
+export type CenterViewMode = 'split' | '3d' | '2d' | 'draft';
 export type SplitDirection = 'vertical' | 'horizontal';
 
 export interface WorkspaceLayoutState {
   leftOpen: boolean;
   leftWidth: number;
+  projectorOpen: boolean;
+  projectorWidth: number;
+  projectorExpanded: boolean;
   rightOpen: boolean;
   rightWidth: number;
   inspectorWidth: number;
@@ -18,6 +21,8 @@ export interface WorkspaceLayoutState {
 export const LAYOUT_LIMITS = {
   leftMin: 248,
   leftMax: 440,
+  projectorMin: 300,
+  projectorMax: 680,
   rightMin: 280,
   rightMax: 540,
   inspectorMin: 280,
@@ -29,6 +34,9 @@ export const LAYOUT_LIMITS = {
 export const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayoutState = {
   leftOpen: true,
   leftWidth: 292,
+  projectorOpen: false,
+  projectorWidth: 376,
+  projectorExpanded: false,
   rightOpen: true,
   rightWidth: 348,
   inspectorWidth: 360,
@@ -51,13 +59,11 @@ export function loadWorkspaceLayout(): WorkspaceLayoutState {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_WORKSPACE_LAYOUT };
     const parsed = JSON.parse(raw) as Partial<WorkspaceLayoutState>;
+    const rawView = (parsed as { centerView?: unknown }).centerView;
+    const migratedFromProject = rawView === 'project';
     const centerView: CenterViewMode =
-      parsed.centerView === '3d' ||
-      parsed.centerView === '2d' ||
-      parsed.centerView === 'split' ||
-      parsed.centerView === 'draft' ||
-      parsed.centerView === 'project'
-        ? parsed.centerView
+      rawView === '3d' || rawView === '2d' || rawView === 'split' || rawView === 'draft'
+        ? rawView
         : DEFAULT_WORKSPACE_LAYOUT.centerView;
     const splitDirection: SplitDirection =
       parsed.splitDirection === 'horizontal' || parsed.splitDirection === 'vertical'
@@ -74,6 +80,21 @@ export function loadWorkspaceLayout(): WorkspaceLayoutState {
         LAYOUT_LIMITS.leftMin,
         LAYOUT_LIMITS.leftMax,
       ),
+      projectorOpen:
+        typeof parsed.projectorOpen === 'boolean'
+          ? parsed.projectorOpen
+          : migratedFromProject || DEFAULT_WORKSPACE_LAYOUT.projectorOpen,
+      projectorWidth: clampNumber(
+        typeof parsed.projectorWidth === 'number'
+          ? parsed.projectorWidth
+          : DEFAULT_WORKSPACE_LAYOUT.projectorWidth,
+        LAYOUT_LIMITS.projectorMin,
+        LAYOUT_LIMITS.projectorMax,
+      ),
+      projectorExpanded:
+        typeof parsed.projectorExpanded === 'boolean'
+          ? parsed.projectorExpanded
+          : DEFAULT_WORKSPACE_LAYOUT.projectorExpanded,
       rightOpen:
         typeof parsed.rightOpen === 'boolean'
           ? parsed.rightOpen

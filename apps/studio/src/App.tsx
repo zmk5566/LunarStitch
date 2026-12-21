@@ -51,9 +51,12 @@ import {
   computeAutoNestLayout,
   createDefaultCalibration,
   createDefaultNestState,
+  CUTTING_MAT_PRESETS,
   parseProjectorCalibration,
+  parseProjectorNestState,
   PROJECTOR_CALIBRATION_VFS_PATH,
   type ProjectorCalibration,
+  type ProjectorContrastTheme,
   type ProjectorNestState,
 } from '@lunarstitch/plugin-projector';
 import {
@@ -127,9 +130,13 @@ import { PatternView2D } from './PatternView2D.tsx';
 import {
   extractProjectorSceneSnapshot,
   PROJECTOR_BROADCAST_CHANNEL,
+  PROJECTOR_CALIBRATION_STORAGE_KEY,
   type ProjectorSyncMessage,
 } from './projector-sync.ts';
-import { ProjectorPanel } from './ProjectorPanel.tsx';
+import {
+  ProjectorPanel,
+  type ProjectorExternalWindowsInfo,
+} from './ProjectorPanel.tsx';
 import {
   parseProjectBundle,
   serializeProjectBundle,
@@ -450,21 +457,35 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     embellishment: true,
     projector: true,
   });
-  const [projectorMode, setProjectorMode] = useState<'calibrate' | 'project'>('project');
-  const [projectorCalibration, setProjectorCalibration] = useState<ProjectorCalibration>(() =>
-    createDefaultCalibration(),
-  );
+  const [projectorCalibration, setProjectorCalibration] = useState<ProjectorCalibration>(() => {
+    try {
+      const cached = window.localStorage.getItem(PROJECTOR_CALIBRATION_STORAGE_KEY);
+      if (cached) return parseProjectorCalibration(cached);
+    } catch {
+      // Ignore storage access errors
+    }
+    return createDefaultCalibration();
+  });
+  const projectorCalibrationRef = useRef(projectorCalibration);
+  projectorCalibrationRef.current = projectorCalibration;
   const [projectorNest, setProjectorNest] = useState<ProjectorNestState>(() =>
     createDefaultNestState(),
   );
+  const projectorNestRef = useRef(projectorNest);
+  projectorNestRef.current = projectorNest;
   const [projectorRev, setProjectorRev] = useState(0);
-  const [projectorPopoutInfo, setProjectorPopoutInfo] = useState<{
-    connected: boolean;
-    viewport: { width: number; height: number } | null;
-  }>({ connected: false, viewport: null });
+  const [projectorPopoutInfo, setProjectorPopoutInfo] = useState<ProjectorExternalWindowsInfo>({
+    outputConnected: false,
+    outputViewport: null,
+    calibrateConnected: false,
+  });
+  const projectorPopoutInfoRef = useRef(projectorPopoutInfo);
+  projectorPopoutInfoRef.current = projectorPopoutInfo;
   const projectorChannelRef = useRef<BroadcastChannel | null>(null);
-  const projectorPopoutRef = useRef<Window | null>(null);
-  const projectorLastPongRef = useRef<number>(0);
+  const projectorOutputWinRef = useRef<Window | null>(null);
+  const projectorCalibrateWinRef = useRef<Window | null>(null);
+  const projectorLastOutputPongRef = useRef<number>(0);
+  const projectorLastCalibratePongRef = useRef<number>(0);
   const [mesherRev, setMesherRev] = useState(0);
   const [sceneRev, setSceneRev] = useState(0);
   const [solverMode, setSolverMode] = useState<SolverMode>('interactive');
@@ -634,7 +655,18 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           if (!disposed) {
             runtime.projector?.setCalibration(loadedCal);
             setProjectorCalibration(loadedCal);
+            try {
+              window.localStorage.setItem(
+                PROJECTOR_CALIBRATION_STORAGE_KEY,
+                JSON.stringify(loadedCal),
+              );
+            } catch {
+              // Ignore storage quota errors
+            }
           }
+        } else {
+          // Ensure Cordis service matches any localStorage cached calibration
+          runtime.projector?.setCalibration(projectorCalibrationRef.current);
         }
       } catch {
         // Ignore malformed calibration JSON
@@ -656,6 +688,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       source?: string;
       patternDraftOverrides?: PatternDraftOverrides;
       embellishments?: EmbellishmentState;
+      projectorNest?: ProjectorNestState;
       mannequinPreset?: string | null;
       mannequinMeasurements?: Partial<MannequinMeasurementsMm>;
       armDisplayMode?: MannequinArmMode;
@@ -704,6 +737,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         embellishments:
           overrides?.embellishments ??
           (runtime.embellishment?.getState() ?? createEmptyEmbellishmentState()),
+        projectorNest: overrides?.projectorNest ?? projectorNestRef.current,
         thumbnailDataUrl: nextThumb,
       };
 
@@ -1522,6 +1556,12 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     setDraftRev((r) => r + 1);
     runtime.embellishment?.setState(payload.embellishments);
     setOrnamentRev((r) => r + 1);
+    if (payload.projectorNest) {
+      const restoredNest = parseProjectorNestState(JSON.stringify(payload.projectorNest));
+      runtime.projector?.setNestState(restoredNest);
+      setProjectorNest(restoredNest);
+      setProjectorRev((r) => r + 1);
+    }
     setSelectedOrnamentId(payload.embellishments.placements[0]?.id ?? null);
     setPinOrnamentTarget(null);
     setHistoryRev((r) => r + 1);
@@ -1576,6 +1616,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     armDisplayMode: MannequinArmMode;
     patternDraftOverrides: PatternDraftOverrides;
     embellishments: EmbellishmentState;
+    projectorNest?: ProjectorNestState;
     thumbnailDataUrl?: string;
   }): Promise<GuestProjectSummary> => {
     const now = Date.now();
@@ -1611,6 +1652,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       armDisplayMode: input.armDisplayMode,
       patternDraftOverrides: input.patternDraftOverrides,
       embellishments: input.embellishments,
+      ...(input.projectorNest ? { projectorNest: input.projectorNest } : {}),
       thumbnailDataUrl: input.thumbnailDataUrl,
     };
 
@@ -1644,6 +1686,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       armDisplayMode: snap.armDisplayMode,
       patternDraftOverrides: snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
       embellishments: snap.embellishments ?? createEmptyEmbellishmentState(),
+      projectorNest: projectorNestRef.current,
       thumbnailDataUrl: thumb,
     });
     activeGuestProjectIdRef.current = summary.id;
@@ -1823,6 +1866,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         armDisplayMode: snap.armDisplayMode,
         patternDraftOverrides: snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
         embellishments: snap.embellishments ?? createEmptyEmbellishmentState(),
+        projectorNest: projectorNestRef.current,
       },
       label,
     );
@@ -1845,6 +1889,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         armDisplayMode: payload.armDisplayMode,
         patternDraftOverrides: payload.patternDraftOverrides,
         embellishments: payload.embellishments,
+        ...(payload.projectorNest ? { projectorNest: payload.projectorNest } : {}),
       },
       payload.name,
     );
@@ -1869,6 +1914,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         armDisplayMode: bundle.armDisplayMode,
         patternDraftOverrides: bundle.patternDraftOverrides,
         embellishments: bundle.embellishments ?? createEmptyEmbellishmentState(),
+        ...(bundle.projectorNest ? { projectorNest: bundle.projectorNest } : {}),
       });
       await handleOpenGuestProject(summary.id);
     } catch (error) {
@@ -2022,8 +2068,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     if (id === 'patternEditor' && !nextEnabled && layout.centerView === 'draft') {
       updateLayout({ centerView: 'split' });
     }
-    if (id === 'projector' && !nextEnabled && layout.centerView === 'project') {
-      updateLayout({ centerView: 'split' });
+    if (id === 'projector' && !nextEnabled && layout.projectorOpen) {
+      updateLayout({ projectorOpen: false, projectorExpanded: false });
     }
     if (id === 'embellishment' && !nextEnabled) {
       setPinOrnamentTarget(null);
@@ -3529,6 +3575,12 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       ) {
         updateLayout({ centerView: command.view });
       }
+      if (typeof command.projectorPanel === 'boolean' && pluginState.projector) {
+        updateLayout({
+          projectorOpen: command.projectorPanel,
+          ...(command.projectorPanel ? {} : { projectorExpanded: false }),
+        });
+      }
       if (typeof command.selectPanel === 'string' && activeIr?.panels[command.selectPanel]) {
         handleSelectPanelInteractive(command.selectPanel);
       }
@@ -3545,7 +3597,15 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       } else if (command.simulate === 'reset') {
         handleResetSim();
       }
-      return { ok: true, view: command.view ?? layout.centerView, selectedPanel: command.selectPanel ?? selectedPanel };
+      return {
+        ok: true,
+        view: command.view ?? layout.centerView,
+        projectorPanel:
+          typeof command.projectorPanel === 'boolean'
+            ? command.projectorPanel
+            : layout.projectorOpen,
+        selectedPanel: command.selectPanel ?? selectedPanel,
+      };
     }
 
     if (action === 'list_ornaments') {
@@ -3686,6 +3746,290 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         'assistant',
       );
       return { ok: true, remaining: nextState.placements.length };
+    }
+
+    if (action === 'inspect_projector') {
+      const proj = runtime.projector;
+      if (!proj) throw new Error('Projector plugin is currently disabled.');
+      const cal = projectorCalibrationRef.current;
+      const nest = projectorNestRef.current;
+      const refVp = cal.calibratedViewport ?? { width: 1920, height: 1080 };
+      const evalRes = proj.evaluateForViewport(refVp.width, refVp.height);
+      const piecesSummary = projectorScene.pieces.map((p) => {
+        const pl = nest.pieces[p.panelName] ?? null;
+        const overlappingScars =
+          pl && !pl.hidden
+            ? nest.scars
+                .filter((sc) => {
+                  const rad = (pl.rotationDeg * Math.PI) / 180;
+                  const c = Math.abs(Math.cos(rad));
+                  const s = Math.abs(Math.sin(rad));
+                  const hw = (p.widthMm * c + p.heightMm * s) * 0.5;
+                  const hh = (p.widthMm * s + p.heightMm * c) * 0.5;
+                  const dx = Math.max(0, Math.abs(sc.xMm - pl.xMm) - hw);
+                  const dy = Math.max(0, Math.abs(sc.yMm - pl.yMm) - hh);
+                  return Math.hypot(dx, dy) < sc.radiusMm;
+                })
+                .map((sc) => sc.id)
+            : [];
+        return {
+          panelName: p.panelName,
+          label: p.label,
+          widthMm: p.widthMm,
+          heightMm: p.heightMm,
+          placement: pl,
+          overlappingScars,
+        };
+      });
+      return {
+        panelOpen: layout.projectorOpen,
+        panelExpanded: layout.projectorExpanded,
+        externalWindows: projectorPopoutInfoRef.current,
+        calibration: {
+          presetId: cal.presetId,
+          matWidthMm: cal.matWidthMm,
+          matHeightMm: cal.matHeightMm,
+          unit: cal.unit,
+          calibratedAt: cal.calibratedAt,
+          valid: evalRes.quality.valid,
+        },
+        display: {
+          theme: nest.theme,
+          lineWidthPx: nest.lineWidthPx,
+          showRulerGrid: nest.showRulerGrid,
+          seamMatchColors: nest.seamMatchColors,
+          grainLock: nest.grainLock,
+          visibleLayers: nest.visibleLayers,
+        },
+        scars: nest.scars,
+        pieces: piecesSummary,
+      };
+    }
+
+    if (action === 'configure_projector') {
+      if (!runtime.projector) throw new Error('Projector plugin is currently disabled.');
+      const nextCal: ProjectorCalibration = structuredClone(projectorCalibrationRef.current);
+      let calChanged = false;
+      if (typeof command.presetId === 'string') {
+        const preset = CUTTING_MAT_PRESETS.find((p) => p.id === command.presetId);
+        if (preset) {
+          nextCal.presetId = preset.id;
+          nextCal.matWidthMm = preset.widthMm;
+          nextCal.matHeightMm = preset.heightMm;
+          nextCal.unit = preset.defaultUnit;
+          calChanged = true;
+        }
+      }
+      if (typeof command.matWidthMm === 'number' && Number.isFinite(command.matWidthMm)) {
+        nextCal.matWidthMm = Math.max(80, Math.min(3000, command.matWidthMm));
+        nextCal.presetId = 'custom';
+        calChanged = true;
+      }
+      if (typeof command.matHeightMm === 'number' && Number.isFinite(command.matHeightMm)) {
+        nextCal.matHeightMm = Math.max(80, Math.min(3000, command.matHeightMm));
+        nextCal.presetId = 'custom';
+        calChanged = true;
+      }
+      if (command.unit === 'mm' || command.unit === 'in') {
+        nextCal.unit = command.unit;
+        calChanged = true;
+      }
+      if (calChanged) {
+        handleChangeProjectorCalibration(nextCal);
+      }
+
+      const nextNest: ProjectorNestState = structuredClone(projectorNestRef.current);
+      let nestChanged = false;
+      if (
+        command.theme === 'dark-fabric' ||
+        command.theme === 'light-fabric' ||
+        command.theme === 'blueprint-cyan'
+      ) {
+        nextNest.theme = command.theme as ProjectorContrastTheme;
+        nestChanged = true;
+      }
+      if (typeof command.lineWidthPx === 'number' && Number.isFinite(command.lineWidthPx)) {
+        nextNest.lineWidthPx = Math.max(1, Math.min(6, command.lineWidthPx));
+        nestChanged = true;
+      }
+      if (typeof command.showRulerGrid === 'boolean') {
+        nextNest.showRulerGrid = command.showRulerGrid;
+        nestChanged = true;
+      }
+      if (typeof command.seamMatchColors === 'boolean') {
+        nextNest.seamMatchColors = command.seamMatchColors;
+        nestChanged = true;
+      }
+      if (typeof command.grainLock === 'boolean') {
+        nextNest.grainLock = command.grainLock;
+        nestChanged = true;
+      }
+      if (command.layerToggles && typeof command.layerToggles === 'object') {
+        for (const [k, v] of Object.entries(command.layerToggles as Record<string, unknown>)) {
+          if (typeof v === 'boolean') {
+            nextNest.visibleLayers[k] = v;
+            nestChanged = true;
+          }
+        }
+      }
+      if (nestChanged) {
+        handleChangeProjectorNest(nextNest);
+      }
+      if (typeof command.openPanel === 'boolean') {
+        updateLayout({
+          projectorOpen: command.openPanel,
+          ...(command.openPanel ? {} : { projectorExpanded: false }),
+        });
+      }
+      return {
+        ok: true,
+        calibration: calChanged ? nextCal : projectorCalibrationRef.current,
+        display: {
+          theme: nextNest.theme,
+          lineWidthPx: nextNest.lineWidthPx,
+          showRulerGrid: nextNest.showRulerGrid,
+          seamMatchColors: nextNest.seamMatchColors,
+          grainLock: nextNest.grainLock,
+        },
+        panelOpen:
+          typeof command.openPanel === 'boolean' ? command.openPanel : layout.projectorOpen,
+      };
+    }
+
+    if (action === 'arrange_projector_piece') {
+      if (!runtime.projector) throw new Error('Projector plugin is currently disabled.');
+      const cal = projectorCalibrationRef.current;
+      const nextNest: ProjectorNestState = structuredClone(projectorNestRef.current);
+
+      if (command.autoNest === true) {
+        nextNest.pieces = computeAutoNestLayout(
+          projectorScene.pieces.map((p) => ({
+            panelName: p.panelName,
+            widthMm: p.widthMm,
+            heightMm: p.heightMm,
+          })),
+          cal.matWidthMm,
+          cal.matHeightMm,
+        );
+      }
+
+      if (typeof command.panel === 'string' && command.panel.trim()) {
+        const panel = command.panel.trim();
+        const prev = nextNest.pieces[panel] ?? {
+          xMm: cal.matWidthMm * 0.5,
+          yMm: cal.matHeightMm * 0.5,
+          rotationDeg: 0,
+          mirrorX: false,
+          mirrorY: false,
+          hidden: false,
+        };
+        nextNest.pieces[panel] = {
+          ...prev,
+          ...(typeof command.xMm === 'number'
+            ? { xMm: Number(command.xMm.toFixed(1)) }
+            : typeof command.dxMm === 'number'
+              ? { xMm: Number((prev.xMm + command.dxMm).toFixed(1)) }
+              : {}),
+          ...(typeof command.yMm === 'number'
+            ? { yMm: Number(command.yMm.toFixed(1)) }
+            : typeof command.dyMm === 'number'
+              ? { yMm: Number((prev.yMm + command.dyMm).toFixed(1)) }
+              : {}),
+          ...(typeof command.rotationDeg === 'number'
+            ? { rotationDeg: ((command.rotationDeg % 360) + 360) % 360 }
+            : {}),
+          ...(typeof command.mirrorX === 'boolean' ? { mirrorX: command.mirrorX } : {}),
+          ...(typeof command.mirrorY === 'boolean' ? { mirrorY: command.mirrorY } : {}),
+          ...(typeof command.hidden === 'boolean' ? { hidden: command.hidden } : {}),
+        };
+      }
+
+      const shiftedPanels: string[] = [];
+      if (command.avoidScars === true && nextNest.scars.length > 0) {
+        for (const piece of projectorScene.pieces) {
+          const pl = nextNest.pieces[piece.panelName];
+          if (!pl || pl.hidden) continue;
+          const rad = (pl.rotationDeg * Math.PI) / 180;
+          const c = Math.abs(Math.cos(rad));
+          const s = Math.abs(Math.sin(rad));
+          const hw = (piece.widthMm * c + piece.heightMm * s) * 0.5;
+          const hh = (piece.widthMm * s + piece.heightMm * c) * 0.5;
+          let moved = false;
+          for (const scar of nextNest.scars) {
+            const dx = Math.max(0, Math.abs(scar.xMm - pl.xMm) - hw);
+            const dy = Math.max(0, Math.abs(scar.yMm - pl.yMm) - hh);
+            if (Math.hypot(dx, dy) < scar.radiusMm + 8) {
+              const dirX = pl.xMm >= scar.xMm ? 1 : -1;
+              const dirY = pl.yMm >= scar.yMm ? 1 : -1;
+              const pushX = scar.xMm + dirX * (hw + scar.radiusMm + 14);
+              const pushY = scar.yMm + dirY * (hh + scar.radiusMm + 14);
+              if (pushX - hw >= 8 && pushX + hw <= cal.matWidthMm - 8) {
+                pl.xMm = Number(pushX.toFixed(1));
+              } else if (pushY - hh >= 8 && pushY + hh <= cal.matHeightMm - 8) {
+                pl.yMm = Number(pushY.toFixed(1));
+              } else {
+                pl.xMm = Number(
+                  Math.max(hw + 8, Math.min(cal.matWidthMm - hw - 8, pushX)).toFixed(1),
+                );
+              }
+              moved = true;
+            }
+          }
+          if (moved) shiftedPanels.push(piece.panelName);
+        }
+      }
+
+      handleChangeProjectorNest(nextNest);
+      return {
+        ok: true,
+        autoNested: command.autoNest === true,
+        shiftedToAvoidScars: shiftedPanels,
+        panel: typeof command.panel === 'string' ? command.panel : undefined,
+        placement:
+          typeof command.panel === 'string' ? nextNest.pieces[command.panel.trim()] : undefined,
+      };
+    }
+
+    if (action === 'manage_projector_scars') {
+      if (!runtime.projector) throw new Error('Projector plugin is currently disabled.');
+      const op = String(command.op ?? '').trim();
+      const nextNest: ProjectorNestState = structuredClone(projectorNestRef.current);
+      if (op === 'clear') {
+        nextNest.scars = [];
+      } else if (op === 'add') {
+        const scar = {
+          id: `scar_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+          xMm: Number((typeof command.xMm === 'number' ? command.xMm : 150).toFixed(1)),
+          yMm: Number((typeof command.yMm === 'number' ? command.yMm : 150).toFixed(1)),
+          radiusMm: Math.max(8, Math.min(250, typeof command.radiusMm === 'number' ? command.radiusMm : 28)),
+          ...(typeof command.label === 'string' ? { label: command.label } : {}),
+        };
+        nextNest.scars = [...nextNest.scars, scar];
+      } else if (op === 'update') {
+        const id = String(command.id ?? '').trim();
+        if (!id) throw new Error('Scar id is required for update.');
+        nextNest.scars = nextNest.scars.map((s) =>
+          s.id === id
+            ? {
+                ...s,
+                ...(typeof command.xMm === 'number' ? { xMm: Number(command.xMm.toFixed(1)) } : {}),
+                ...(typeof command.yMm === 'number' ? { yMm: Number(command.yMm.toFixed(1)) } : {}),
+                ...(typeof command.radiusMm === 'number'
+                  ? { radiusMm: Math.max(8, Math.min(250, command.radiusMm)) }
+                  : {}),
+                ...(typeof command.label === 'string' ? { label: command.label } : {}),
+              }
+            : s,
+        );
+      } else if (op === 'remove') {
+        const id = String(command.id ?? '').trim();
+        if (!id) throw new Error('Scar id is required for remove.');
+        nextNest.scars = nextNest.scars.filter((s) => s.id !== id);
+      } else {
+        throw new Error(`Unsupported scar op '${op}'.`);
+      }
+      handleChangeProjectorNest(nextNest);
+      return { ok: true, scars: nextNest.scars };
     }
 
     if (action === 'undo_edit') {
@@ -3847,8 +4191,14 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const handleChangeProjectorCalibration = useCallback(
     (nextCal: ProjectorCalibration) => {
       setProjectorCalibration(nextCal);
+      projectorCalibrationRef.current = nextCal;
       runtime.projector?.setCalibration(nextCal);
       setProjectorRev((r) => r + 1);
+      try {
+        window.localStorage.setItem(PROJECTOR_CALIBRATION_STORAGE_KEY, JSON.stringify(nextCal));
+      } catch {
+        // Ignore storage quota errors
+      }
       if (opfsMountRef.current) {
         void runtime.vfs
           .writeText(PROJECTOR_CALIBRATION_VFS_PATH, JSON.stringify(nextCal, null, 2))
@@ -3869,10 +4219,14 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const handleChangeProjectorNest = useCallback(
     (nextNest: ProjectorNestState) => {
       setProjectorNest(nextNest);
+      projectorNestRef.current = nextNest;
       runtime.projector?.setNestState(nextNest);
       setProjectorRev((r) => r + 1);
+      if (activeGuestProjectIdRef.current) {
+        void persistActiveGuestState({ projectorNest: nextNest });
+      }
     },
-    [runtime],
+    [runtime, persistActiveGuestState],
   );
 
   const handleAutoNestProjector = useCallback(() => {
@@ -3894,36 +4248,54 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     handleChangeProjectorNest,
   ]);
 
-  const handleOpenProjectorPopout = useCallback(() => {
-    const existing = projectorPopoutRef.current;
+  const handleOpenProjectorOutput = useCallback(() => {
+    const existing = projectorOutputWinRef.current;
     if (existing && !existing.closed) {
       existing.focus();
       return;
     }
     const url = new URL(window.location.href);
     url.searchParams.set('view', 'projector');
+    url.searchParams.delete('mode');
     const win = window.open(
       url.toString(),
       'lunarstitch-projector-output',
       'popup=yes,width=1280,height=760,menubar=no,toolbar=no,location=no,status=no',
     );
     if (win) {
-      projectorPopoutRef.current = win;
+      projectorOutputWinRef.current = win;
     }
   }, []);
 
-  // Broadcast live 2D/3D edits & nesting changes instantaneously to any open 2nd-screen Projector Window
+  const handleOpenProjectorCalibrate = useCallback(() => {
+    const existing = projectorCalibrateWinRef.current;
+    if (existing && !existing.closed) {
+      existing.focus();
+      return;
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.set('view', 'projector');
+    url.searchParams.set('mode', 'calibrate');
+    const win = window.open(
+      url.toString(),
+      'lunarstitch-projector-calibrate',
+      'popup=yes,width=1280,height=760,menubar=no,toolbar=no,location=no,status=no',
+    );
+    if (win) {
+      projectorCalibrateWinRef.current = win;
+    }
+  }, []);
+
+  // Broadcast live 2D/3D/Draft edits & nesting changes to decoupled Calibrate / Output windows
   const projectorSyncPayloadRef = useRef({
     scene: projectorScene,
     calibration: projectorCalibration,
     nest: projectorNest,
-    mode: projectorMode,
   });
   projectorSyncPayloadRef.current = {
     scene: projectorScene,
     calibration: projectorCalibration,
     nest: projectorNest,
-    mode: projectorMode,
   };
 
   useEffect(() => {
@@ -3938,7 +4310,6 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         scene: cur.scene,
         calibration: cur.calibration,
         nest: cur.nest,
-        mode: cur.mode,
       } satisfies ProjectorSyncMessage);
     };
 
@@ -3948,20 +4319,53 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       if (msg.type === 'request-sync') {
         sendSync();
       } else if (msg.type === 'pong') {
-        projectorLastPongRef.current = Date.now();
-        setProjectorPopoutInfo({ connected: true, viewport: msg.viewport });
+        const now = Date.now();
+        if (msg.role === 'calibrate') {
+          projectorLastCalibratePongRef.current = now;
+          setProjectorPopoutInfo((prev) => ({ ...prev, calibrateConnected: true }));
+        } else {
+          projectorLastOutputPongRef.current = now;
+          setProjectorPopoutInfo((prev) => ({
+            ...prev,
+            outputConnected: true,
+            outputViewport: msg.viewport,
+          }));
+        }
+      } else if (msg.type === 'window-closed') {
+        if (msg.role === 'calibrate') {
+          projectorLastCalibratePongRef.current = 0;
+          setProjectorPopoutInfo((prev) => ({ ...prev, calibrateConnected: false }));
+        } else {
+          projectorLastOutputPongRef.current = 0;
+          setProjectorPopoutInfo((prev) => ({
+            ...prev,
+            outputConnected: false,
+            outputViewport: null,
+          }));
+        }
       } else if (msg.type === 'update-calibration') {
         handleChangeProjectorCalibration(msg.calibration);
       } else if (msg.type === 'update-nest') {
         handleChangeProjectorNest(msg.nest);
-      } else if (msg.type === 'update-mode') {
-        setProjectorMode(msg.mode);
       }
     };
 
     const monitor = window.setInterval(() => {
-      if (projectorLastPongRef.current > 0 && Date.now() - projectorLastPongRef.current > 6000) {
-        setProjectorPopoutInfo({ connected: false, viewport: null });
+      const now = Date.now();
+      if (projectorLastOutputPongRef.current > 0 && now - projectorLastOutputPongRef.current > 6000) {
+        projectorLastOutputPongRef.current = 0;
+        setProjectorPopoutInfo((prev) => ({
+          ...prev,
+          outputConnected: false,
+          outputViewport: null,
+        }));
+      }
+      if (
+        projectorLastCalibratePongRef.current > 0 &&
+        now - projectorLastCalibratePongRef.current > 6000
+      ) {
+        projectorLastCalibratePongRef.current = 0;
+        setProjectorPopoutInfo((prev) => ({ ...prev, calibrateConnected: false }));
       }
       ch.postMessage({ type: 'ping' } satisfies ProjectorSyncMessage);
     }, 3000);
@@ -3979,9 +4383,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       scene: projectorScene,
       calibration: projectorCalibration,
       nest: projectorNest,
-      mode: projectorMode,
     } satisfies ProjectorSyncMessage);
-  }, [projectorScene, projectorCalibration, projectorNest, projectorMode]);
+  }, [projectorScene, projectorCalibration, projectorNest]);
   const ornamentPlacements = useMemo(
     () => (embellishmentActive ? (runtime.embellishment?.listPlacements() ?? []) : []),
     [embellishmentActive, runtime, ornamentRev],
@@ -4083,6 +4486,22 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       onMove: (delta) => {
         updateLayout({
           leftWidth: clampNumber(startWidth + delta, LAYOUT_LIMITS.leftMin, LAYOUT_LIMITS.leftMax),
+        });
+      },
+    });
+  };
+
+  const handleStartProjectorResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    const startWidth = layout.projectorWidth;
+    startPaneResizeDrag(e, {
+      axis: 'x',
+      onMove: (delta) => {
+        updateLayout({
+          projectorWidth: clampNumber(
+            startWidth + delta,
+            LAYOUT_LIMITS.projectorMin,
+            LAYOUT_LIMITS.projectorMax,
+          ),
         });
       },
     });
@@ -4436,19 +4855,24 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 {hasDraftEdits ? ' •' : ''}
               </button>
             )}
-            {projectorActive && (
-              <button
-                type="button"
-                data-view-project="true"
-                className={layout.centerView === 'project' ? 'active' : ''}
-                onClick={() => setCenterView('project')}
-                title="Paperless 1:1 Cutting-Table Projection (4-point homography, hide-aware nesting & dual-screen output)"
-              >
-                {t.header.viewProject}
-                {projectorPopoutInfo.connected ? ' •' : ''}
-              </button>
-            )}
           </div>
+          {projectorActive && (
+            <button
+              type="button"
+              data-toggle-projector-panel="true"
+              className={`projector-header-toggle ${layout.projectorOpen ? 'active' : ''}`}
+              onClick={() =>
+                updateLayout({
+                  projectorOpen: !layout.projectorOpen,
+                  ...(layout.projectorOpen ? { projectorExpanded: false } : {}),
+                })
+              }
+              title="Toggle Cutting-Table Projector control & live overview panel (docked beside Material while you edit Draft or 3D)"
+            >
+              {projectorPopoutInfo.outputConnected && <span className="projector-live-dot" />}
+              ⌖ {t.header.viewProject}
+            </button>
+          )}
           {layout.centerView === 'split' && (
             <button
               type="button"
@@ -7059,6 +7483,51 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           </>
         )}
 
+        {layout.projectorOpen && projectorActive && (
+          <>
+            <aside
+              className={`projector-dock-aside ${layout.projectorExpanded ? 'is-expanded' : ''}`}
+              style={layout.projectorExpanded ? undefined : { width: layout.projectorWidth }}
+              data-projector-dock="true"
+            >
+              <ProjectorPanel
+                scene={projectorScene}
+                calibration={projectorCalibration}
+                nest={projectorNest}
+                locale={locale}
+                expanded={layout.projectorExpanded}
+                externalWindowInfo={projectorPopoutInfo}
+                onChangeCalibration={handleChangeProjectorCalibration}
+                onResetCalibration={handleResetProjectorCalibration}
+                onChangeNest={handleChangeProjectorNest}
+                onAutoNest={handleAutoNestProjector}
+                onOpenCalibrateWindow={handleOpenProjectorCalibrate}
+                onOpenOutputWindow={handleOpenProjectorOutput}
+                onToggleExpanded={() =>
+                  updateLayout({ projectorExpanded: !layout.projectorExpanded })
+                }
+                onClose={() =>
+                  updateLayout({ projectorOpen: false, projectorExpanded: false })
+                }
+              />
+            </aside>
+            {!layout.projectorExpanded && (
+              <div
+                className="resize-handle vertical"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize projector panel"
+                title="Drag to resize Projector panel · Double-click to reset"
+                onPointerDown={handleStartProjectorResize}
+                onDoubleClick={() =>
+                  updateLayout({ projectorWidth: DEFAULT_WORKSPACE_LAYOUT.projectorWidth })
+                }
+              />
+            )}
+          </>
+        )}
+
+        {!(layout.projectorOpen && layout.projectorExpanded && projectorActive) && (
         <main
           ref={centerStageRef}
           className={`center-stage ${
@@ -7067,25 +7536,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               : `split-${layout.splitDirection} view-${layout.centerView}`
           }`}
         >
-          {layout.centerView === 'project' && projectorActive ? (
-            <div className="center-pane-slot" style={{ flex: '1 1 0%' }}>
-              <ProjectorPanel
-                scene={projectorScene}
-                calibration={projectorCalibration}
-                nest={projectorNest}
-                mode={projectorMode}
-                locale={locale}
-                externalWindowInfo={projectorPopoutInfo}
-                onChangeMode={setProjectorMode}
-                onChangeCalibration={handleChangeProjectorCalibration}
-                onResetCalibration={handleResetProjectorCalibration}
-                onChangeNest={handleChangeProjectorNest}
-                onAutoNest={handleAutoNestProjector}
-                onOpenPopoutWindow={handleOpenProjectorPopout}
-                onExit={() => setCenterView('split')}
-              />
-            </div>
-          ) : layout.centerView === 'draft' && patternEditorActive ? (
+          {layout.centerView === 'draft' && patternEditorActive ? (
             <>
               <div
                 className="center-pane-slot"
@@ -7327,6 +7778,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
             </>
           )}
         </main>
+        )}
 
         {showInspector && (
           <>

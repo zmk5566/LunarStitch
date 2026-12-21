@@ -5,6 +5,7 @@ import type {
 } from '@lunarstitch/plugin-projector';
 
 export const PROJECTOR_BROADCAST_CHANNEL = 'lunarstitch-projector-sync';
+export const PROJECTOR_CALIBRATION_STORAGE_KEY = 'lunarstitch.projector.calibration.v1';
 
 export interface ProjectorSeamEdge {
   seamName: string;
@@ -36,6 +37,8 @@ export interface ProjectorSceneSnapshot {
   availableLayers: string[];
 }
 
+export type ProjectorWindowRole = 'output' | 'calibrate';
+
 export type ProjectorSyncMessage =
   | { type: 'request-sync' }
   | {
@@ -43,13 +46,17 @@ export type ProjectorSyncMessage =
       scene: ProjectorSceneSnapshot;
       calibration: ProjectorCalibration;
       nest: ProjectorNestState;
-      mode: 'calibrate' | 'project';
     }
   | { type: 'update-calibration'; calibration: ProjectorCalibration }
   | { type: 'update-nest'; nest: ProjectorNestState }
-  | { type: 'update-mode'; mode: 'calibrate' | 'project' }
   | { type: 'ping' }
-  | { type: 'pong'; viewport: { width: number; height: number }; fullscreen: boolean };
+  | {
+      type: 'pong';
+      role: ProjectorWindowRole;
+      viewport: { width: number; height: number };
+      fullscreen: boolean;
+    }
+  | { type: 'window-closed'; role: ProjectorWindowRole };
 
 const SEAM_MATCH_PALETTE = [
   '#38bdf8', // sky cyan

@@ -38,7 +38,9 @@ test('plugin-dsh loads directly into a Cordis/DSH host and registers VFS-backed 
   const toolsService = host.get('tools') as MockDshToolsService;
   const toolNames = toolsService.registered.map((t) => t.name).sort();
   assert.deepEqual(toolNames, [
+    'lunar_arrange_projector_piece',
     'lunar_auto_optimize',
+    'lunar_configure_projector',
     'lunar_diagnose_fit',
     'lunar_edit_draft_curve',
     'lunar_edit_draft_dart',
@@ -48,7 +50,9 @@ test('plugin-dsh loads directly into a Cordis/DSH host and registers VFS-backed 
     'lunar_inspect_capabilities',
     'lunar_inspect_draft',
     'lunar_inspect_mannequin',
+    'lunar_inspect_projector',
     'lunar_list_ornaments',
+    'lunar_manage_projector_scars',
     'lunar_patch_param',
     'lunar_place_ornament',
     'lunar_propose_edit',

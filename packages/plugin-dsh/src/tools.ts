@@ -11,6 +11,10 @@ import {
   setDartGeometryEdit,
   setSegmentHandlePosition,
 } from '@lunarstitch/plugin-pattern-editor';
+import {
+  CUTTING_MAT_PRESETS,
+  type ProjectorContrastTheme,
+} from '@lunarstitch/plugin-projector';
 import { VirtualComputedMount, type VfsDiffEntry, type VfsOverlayBranch } from '@lunarstitch/vfs';
 import {
   diagnoseFitAndStrain,
@@ -1404,6 +1408,253 @@ export function buildLunarTools(
         const removed = emb.removePlacement(id);
         if (!removed) throw new Error(`Unknown ornament placement '${id}'.`);
         return { ok: true, removedId: id, remaining: emb.listPlacements().length };
+      },
+    },
+    {
+      name: 'lunar_inspect_projector',
+      description:
+        'Inspect the paperless 1:1 cutting-table projector state: reference mat dimensions & preset, calibration homography validity, all nested piece coordinates/rotations/mirrors/visibility, leather hide scar avoidance markers, and any piece-scar overlap warnings.',
+      parameters: {},
+      async execute() {
+        const proj = ctx.get('projector');
+        if (!proj) throw new Error('projector plugin is not loaded.');
+        const cal = proj.getCalibration();
+        const nest = proj.getNestState();
+        const ir = ctx.lunar.getActiveIr();
+        const refVp = cal.calibratedViewport ?? { width: 1920, height: 1080 };
+        const evalRes = proj.evaluateForViewport(refVp.width, refVp.height);
+        const panels = ir
+          ? Object.entries(ir.panels).map(([panelName, p]) => {
+              const widthMm = Number(((p.width ?? 0.12) * 1000).toFixed(1));
+              const heightMm = Number(((p.height ?? 0.12) * 1000).toFixed(1));
+              const pl = nest.pieces[panelName] ?? null;
+              const overlappingScars =
+                pl && !pl.hidden
+                  ? nest.scars
+                      .filter((sc) => {
+                        const rad = (pl.rotationDeg * Math.PI) / 180;
+                        const c = Math.abs(Math.cos(rad));
+                        const s = Math.abs(Math.sin(rad));
+                        const hw = (widthMm * c + heightMm * s) * 0.5;
+                        const hh = (widthMm * s + heightMm * c) * 0.5;
+                        const dx = Math.max(0, Math.abs(sc.xMm - pl.xMm) - hw);
+                        const dy = Math.max(0, Math.abs(sc.yMm - pl.yMm) - hh);
+                        return Math.hypot(dx, dy) < sc.radiusMm;
+                      })
+                      .map((sc) => sc.id)
+                  : [];
+              return { panelName, widthMm, heightMm, placement: pl, overlappingScars };
+            })
+          : [];
+        return {
+          calibration: {
+            presetId: cal.presetId,
+            matWidthMm: cal.matWidthMm,
+            matHeightMm: cal.matHeightMm,
+            unit: cal.unit,
+            calibratedAt: cal.calibratedAt,
+            valid: evalRes.quality.valid,
+          },
+          display: {
+            theme: nest.theme,
+            lineWidthPx: nest.lineWidthPx,
+            showRulerGrid: nest.showRulerGrid,
+            seamMatchColors: nest.seamMatchColors,
+            grainLock: nest.grainLock,
+            visibleLayers: nest.visibleLayers,
+          },
+          scars: nest.scars,
+          pieces: panels,
+          vfsPaths: ['/projector/calibration.json', '/projector/nest.json', '/projector/homography.json'],
+        };
+      },
+    },
+    {
+      name: 'lunar_configure_projector',
+      description:
+        'Configure cutting-table projector reference mat size (presetId or custom matWidthMm/matHeightMm/unit), dark-room contrast theme, line thickness, grid/seam-match/grain-lock toggles, or individual craft layer visibility (CUT, PUNCH, SEW_LINE, HARDWARE, etc.).',
+      parameters: {
+        presetId: {
+          type: 'string',
+          description: 'Cutting mat preset ID: a1-metric, a2-metric, a3-metric, us-24x36, us-18x24, a4-desk.',
+        },
+        matWidthMm: { type: 'number', description: 'Custom reference mat width in mm (80..3000).' },
+        matHeightMm: { type: 'number', description: 'Custom reference mat height in mm (80..3000).' },
+        unit: { type: 'string', description: 'Display unit: "mm" or "in".' },
+        theme: { type: 'string', description: 'Contrast theme: "dark-fabric", "light-fabric", or "blueprint-cyan".' },
+        lineWidthPx: { type: 'number', description: 'Projected vector line thickness (1.0..6.0).' },
+        showRulerGrid: { type: 'boolean', description: 'Toggle physical millimeter/inch ruler grid.' },
+        seamMatchColors: { type: 'boolean', description: 'Toggle paired neon seam-match edge colors.' },
+        grainLock: { type: 'boolean', description: 'Lock rotation to 90° grain steps when true.' },
+        layerToggles: {
+          type: 'object',
+          additionalProperties: true,
+          description: 'Map of craft layer name to boolean visibility (e.g. { "PUNCH": true, "SEW_LINE": false }).',
+        },
+      },
+      async execute(args) {
+        const proj = ctx.get('projector');
+        if (!proj) throw new Error('projector plugin is not loaded.');
+        const cal = proj.getCalibration();
+        let calChanged = false;
+        if (typeof args.presetId === 'string') {
+          const preset = CUTTING_MAT_PRESETS.find((p) => p.id === args.presetId);
+          if (preset) {
+            cal.presetId = preset.id;
+            cal.matWidthMm = preset.widthMm;
+            cal.matHeightMm = preset.heightMm;
+            cal.unit = preset.defaultUnit;
+            calChanged = true;
+          }
+        }
+        if (typeof args.matWidthMm === 'number' && Number.isFinite(args.matWidthMm)) {
+          cal.matWidthMm = Math.max(80, Math.min(3000, args.matWidthMm));
+          cal.presetId = 'custom';
+          calChanged = true;
+        }
+        if (typeof args.matHeightMm === 'number' && Number.isFinite(args.matHeightMm)) {
+          cal.matHeightMm = Math.max(80, Math.min(3000, args.matHeightMm));
+          cal.presetId = 'custom';
+          calChanged = true;
+        }
+        if (args.unit === 'mm' || args.unit === 'in') {
+          cal.unit = args.unit;
+          calChanged = true;
+        }
+        if (calChanged) proj.setCalibration(cal);
+
+        const nest = proj.getNestState();
+        if (
+          args.theme === 'dark-fabric' ||
+          args.theme === 'light-fabric' ||
+          args.theme === 'blueprint-cyan'
+        ) {
+          nest.theme = args.theme as ProjectorContrastTheme;
+        }
+        if (typeof args.lineWidthPx === 'number' && Number.isFinite(args.lineWidthPx)) {
+          nest.lineWidthPx = Math.max(1, Math.min(6, args.lineWidthPx));
+        }
+        if (typeof args.showRulerGrid === 'boolean') nest.showRulerGrid = args.showRulerGrid;
+        if (typeof args.seamMatchColors === 'boolean') nest.seamMatchColors = args.seamMatchColors;
+        if (typeof args.grainLock === 'boolean') nest.grainLock = args.grainLock;
+        if (args.layerToggles && typeof args.layerToggles === 'object') {
+          for (const [k, v] of Object.entries(args.layerToggles as Record<string, unknown>)) {
+            if (typeof v === 'boolean') nest.visibleLayers[k] = v;
+          }
+        }
+        proj.setNestState(nest);
+        return { ok: true, calibration: proj.getCalibration(), nest: proj.getNestState() };
+      },
+    },
+    {
+      name: 'lunar_arrange_projector_piece',
+      description:
+        'Move, rotate, mirror, or hide/show a pattern piece on the cutting-table mat, or run autoNest (optionally nudging pieces clear of leather scar avoidance markers).',
+      parameters: {
+        panel: { type: 'string', description: 'Panel name to move/transform (omit when autoNest=true).' },
+        xMm: { type: 'number', description: 'Absolute center X coordinate on cutting mat (mm).' },
+        yMm: { type: 'number', description: 'Absolute center Y coordinate on cutting mat (mm).' },
+        dxMm: { type: 'number', description: 'Relative X shift in mm.' },
+        dyMm: { type: 'number', description: 'Relative Y shift in mm.' },
+        rotationDeg: { type: 'number', description: 'Piece rotation in degrees (0..359).' },
+        mirrorX: { type: 'boolean', description: 'Horizontal mirror (cut on reverse side / paired L-R).' },
+        mirrorY: { type: 'boolean', description: 'Vertical mirror.' },
+        hidden: { type: 'boolean', description: 'Hide or show this piece on the projector output.' },
+        autoNest: { type: 'boolean', description: 'Re-pack all pieces cleanly inside the cutting mat.' },
+      },
+      async execute(args) {
+        const proj = ctx.get('projector');
+        if (!proj) throw new Error('projector plugin is not loaded.');
+        const ir = ctx.lunar.getActiveIr();
+        if (args.autoNest === true) {
+          const pieces = ir
+            ? Object.entries(ir.panels).map(([panelName, p]) => ({
+                panelName,
+                widthMm: Math.max(20, (p.width ?? 0.12) * 1000),
+                heightMm: Math.max(20, (p.height ?? 0.12) * 1000),
+              }))
+            : [];
+          const next = proj.resetNestForPieces(pieces);
+          return { ok: true, autoNested: true, pieceCount: Object.keys(next.pieces).length };
+        }
+        const panel = String(args.panel ?? '').trim();
+        if (!panel) throw new Error('Provide panel name or set autoNest=true.');
+        const prev = proj.getNestState().pieces[panel];
+        const cal = proj.getCalibration();
+        const curX = prev?.xMm ?? cal.matWidthMm * 0.5;
+        const curY = prev?.yMm ?? cal.matHeightMm * 0.5;
+        proj.updatePiecePlacement(panel, {
+          ...(typeof args.xMm === 'number'
+            ? { xMm: args.xMm }
+            : typeof args.dxMm === 'number'
+              ? { xMm: Number((curX + args.dxMm).toFixed(1)) }
+              : {}),
+          ...(typeof args.yMm === 'number'
+            ? { yMm: args.yMm }
+            : typeof args.dyMm === 'number'
+              ? { yMm: Number((curY + args.dyMm).toFixed(1)) }
+              : {}),
+          ...(typeof args.rotationDeg === 'number'
+            ? { rotationDeg: ((args.rotationDeg % 360) + 360) % 360 }
+            : {}),
+          ...(typeof args.mirrorX === 'boolean' ? { mirrorX: args.mirrorX } : {}),
+          ...(typeof args.mirrorY === 'boolean' ? { mirrorY: args.mirrorY } : {}),
+          ...(typeof args.hidden === 'boolean' ? { hidden: args.hidden } : {}),
+        });
+        return { ok: true, panel, placement: proj.getNestState().pieces[panel] };
+      },
+    },
+    {
+      name: 'lunar_manage_projector_scars',
+      description:
+        'Add, update, remove, or clear hide-aware leather scar / fabric defect avoidance circles on the cutting mat.',
+      parameters: {
+        op: { type: 'string', required: true, description: '"add", "update", "remove", or "clear".' },
+        id: { type: 'string', description: 'Scar marker ID (for update/remove).' },
+        xMm: { type: 'number', description: 'Scar center X on cutting mat in mm.' },
+        yMm: { type: 'number', description: 'Scar center Y on cutting mat in mm.' },
+        radiusMm: { type: 'number', description: 'Avoidance radius in mm (8..250, default 28).' },
+        label: { type: 'string', description: 'Optional scar label (e.g. "Brand Mark", "Scratch").' },
+      },
+      async execute(args) {
+        const proj = ctx.get('projector');
+        if (!proj) throw new Error('projector plugin is not loaded.');
+        const op = String(args.op ?? '').trim();
+        if (op === 'clear') {
+          const nest = proj.getNestState();
+          proj.setNestState({ ...nest, scars: [] });
+          return { ok: true, scars: [] };
+        }
+        if (op === 'add') {
+          const xMm = typeof args.xMm === 'number' ? args.xMm : 150;
+          const yMm = typeof args.yMm === 'number' ? args.yMm : 150;
+          const radiusMm = typeof args.radiusMm === 'number' ? args.radiusMm : 28;
+          const scar = proj.addScarMarker(
+            xMm,
+            yMm,
+            radiusMm,
+            typeof args.label === 'string' ? args.label : undefined,
+          );
+          return { ok: true, scar, scars: proj.getNestState().scars };
+        }
+        if (op === 'update') {
+          const id = String(args.id ?? '').trim();
+          if (!id) throw new Error('Scar id is required for update.');
+          proj.updateScarMarker(id, {
+            ...(typeof args.xMm === 'number' ? { xMm: args.xMm } : {}),
+            ...(typeof args.yMm === 'number' ? { yMm: args.yMm } : {}),
+            ...(typeof args.radiusMm === 'number' ? { radiusMm: args.radiusMm } : {}),
+            ...(typeof args.label === 'string' ? { label: args.label } : {}),
+          });
+          return { ok: true, scars: proj.getNestState().scars };
+        }
+        if (op === 'remove') {
+          const id = String(args.id ?? '').trim();
+          if (!id) throw new Error('Scar id is required for remove.');
+          proj.removeScarMarker(id);
+          return { ok: true, scars: proj.getNestState().scars };
+        }
+        throw new Error(`Unsupported scar op '${op}'. Expected add, update, remove, or clear.`);
       },
     },
   ];

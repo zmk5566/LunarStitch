@@ -10,6 +10,11 @@ import {
   createEmptyDraftOverrides,
   type PatternDraftOverrides,
 } from '@lunarstitch/plugin-pattern-editor';
+import {
+  parseProjectorNestState,
+  PROJECTOR_NEST_SCHEMA,
+  type ProjectorNestState,
+} from '@lunarstitch/plugin-projector';
 
 export interface LunarProjectBundle {
   schemaVersion: 'lunarstitch.project-bundle/1';
@@ -22,6 +27,7 @@ export interface LunarProjectBundle {
   armDisplayMode: MannequinArmMode;
   patternDraftOverrides: PatternDraftOverrides;
   embellishments?: EmbellishmentState;
+  projectorNest?: ProjectorNestState;
 }
 
 export function serializeProjectBundle(input: Omit<LunarProjectBundle, 'schemaVersion' | 'savedAt'>): string {
@@ -79,6 +85,14 @@ export function parseProjectBundle(rawText: string): LunarProjectBundle {
         }
       : createEmptyEmbellishmentState();
 
+  const rawProj = obj.projectorNest;
+  const projectorNest: ProjectorNestState | undefined =
+    rawProj &&
+    typeof rawProj === 'object' &&
+    rawProj.schemaVersion === PROJECTOR_NEST_SCHEMA
+      ? parseProjectorNestState(JSON.stringify(rawProj))
+      : undefined;
+
   return {
     schemaVersion: 'lunarstitch.project-bundle/1',
     savedAt: typeof obj.savedAt === 'string' ? obj.savedAt : new Date().toISOString(),
@@ -96,5 +110,6 @@ export function parseProjectBundle(rawText: string): LunarProjectBundle {
     armDisplayMode,
     patternDraftOverrides,
     embellishments,
+    ...(projectorNest ? { projectorNest } : {}),
   };
 }

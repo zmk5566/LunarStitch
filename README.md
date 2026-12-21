@@ -28,10 +28,10 @@ LunarStitch v2 is built on **Cordis** (`@deepseek-ai/cordis`), a Plan-9-style **
 | ![Unified Draft Table](docs/media/draft-shiba-bandana.webp) | ![Structured Leathercraft](docs/media/studio-leather.webp) |
 | *All pieces on one drafting sheet with Bézier handles, live `Walk Seam` auditing, and 1:1 craft marks.* | *Accordion V-pleated gussets, `#5` antique-brass zipper, 6-DOF dynamic payload, and saddle-stitch layers.* |
 
-| Paperless 1:1 Cutting-Table Projector (`4-Pt Homography`) | Live Dual-Screen Output & Hide-Aware Scar Avoidance |
+| Docked Projector Panel + Live Draft & 3D | Decoupled 1:1 Projector Output & Scar Avoidance |
 | :---: | :---: |
-| ![Projector 4-Point Calibration](docs/media/projector-calibrate.webp) | ![Projector 2nd Screen Output](docs/media/projector-output.webp) |
-| *Drag `TL/TR/BR/BL` onto any cutting mat or A4 sheet with a `100×100mm` ruler check square & `matrix3d` warp.* | *Pure-black `?view=projector` dual-screen window synced live via `BroadcastChannel` with red scar-overlap alerts.* |
+| ![Docked Projector Control Panel](docs/media/projector-calibrate.webp) | ![Projector 2nd Screen Output](docs/media/projector-output.webp) |
+| *Dockable `⌖ Projector` panel right beside `Material` & `Draft` with inline `W×H` mat sizing and live overview.* | *Pure-black `?view=projector` dual-screen window synced live via `BroadcastChannel` with independent 4-pt calibration.* |
 
 ---
 
@@ -92,7 +92,7 @@ docker run -d --name lunarstitch \
 #### Configuring AI Co-Designer (DeepSeek, OpenAI-Compatible, Anthropic-Compatible & Ollama)
 
 LunarStitch supports multiple LLM runtimes in **`✦ Co-Designer` → `⚙`**:
-- **DeepSeek Harness (`DSH`, Full 25 Studio Tools)**: Server-proxied (no browser CORS), uses the **Anthropic-Messages** protocol and works with DeepSeek (`https://api.deepseek.com/anthropic`), official Anthropic (`https://api.anthropic.com`), or any Anthropic-compatible gateway via `Base URL`.
+- **DeepSeek Harness (`DSH`, Full 29 Studio Tools)**: Server-proxied (no browser CORS), uses the **Anthropic-Messages** protocol and works with DeepSeek (`https://api.deepseek.com/anthropic`), official Anthropic (`https://api.anthropic.com`), or any Anthropic-compatible gateway via `Base URL`.
 - **OpenAI-Compatible**: `Direct DeepSeek API`, `OpenAI (Vision)`, `Local Ollama (Vision)`, or `Custom OpenAI-Compatible` (`/chat/completions` — OpenRouter, Qwen, SiliconFlow, vLLM, LM Studio).
 - **Anthropic / Claude-Compatible**: Direct Messages API (`/v1/messages`) with vision attachment support.
 - **Built-In Studio (Zero Key)**: Lightweight local pattern & color helper with no external API calls.
@@ -123,7 +123,7 @@ npm test            # Run full unit & physics integration test suite
 - **3D Surface Ornaments & Custom `.STL`**: Pin procedural 3D embellishments (Sculpted Rosette, Ribbon Bow, Wax Seal Star, Shiba Medallion) or upload custom `.STL` meshes with physical mass coupling and 2D placement registration marks.
 - **Read-Only Templates & Guest Local Workspace**: Official Starter Examples stay pristine and never get overwritten; save editable copies into your browser's local OPFS workspace (no sign-in, optional 120-hour shared-lab auto-clean, `★` pin, one-click `.lunarproj` portable bundle export).
 - **4-Language Interface (`i18n`)**: Live switching between **English**, **简体中文**, **한국어**, and **Bahasa Melayu** across onboarding, project showcase, and core Studio controls.
-- **Paperless 1:1 Cutting-Table Projector (`Project`)**: Project true-scale pattern lines, pricking holes (`PUNCH`), paired color-coded `Seam Match` edges, and hardware marks directly onto fabric or leather hides in the browser — featuring exact 4-point DLT homography (`matrix3d`), `A1/A2/A3/A4/Imperial` cutting-mat presets with `100×100mm` ruler check, per-piece drag/rotate/mirror nesting, **Hide-Aware Scar Avoidance Markers** with live overlap warnings, dark-room contrast themes, Screen Wake Lock fullscreen (`F`), and a live `BroadcastChannel`-synced **`2nd Screen ↗`** (`?view=projector`) output window.
+- **Paperless 1:1 Cutting-Table Projector (`⌖ Projector` Dock + DSH Native)**: Collapsible, resizable control & flat millimeter overview panel docked right beside `Material` while you edit `Draft` or `3D + 2D` live — with always-visible reference mat sizing (`A1/A2/A3/A4/Imperial/Custom W×H`), decoupled **`Calibrate ⌖`** (closeable once saved to OPFS) and **`Output ↗`** (`?view=projector`) pop-out windows synced via `BroadcastChannel`, **Hide-Aware Scar Avoidance Markers**, dark-room themes, per-project state persistence (`.lunarproj` & Guest workspace), and 4 native **DSH** tools (`inspect_projector`, `configure_projector`, `arrange_projector_piece`, `manage_projector_scars`).
 - **1:1 Fabrication Exports & DXF Import**: Download tiled **A4 / A0 1:1 PDFs** with a `50mm × 50mm` calibration square, laser-ready layered **SVG**, and **AAMA / R12 DXF** (plus 1-click DXF → `.lunar` import).
 
 ---
