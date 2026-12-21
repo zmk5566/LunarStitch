@@ -995,7 +995,46 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
-  max-width: 680px;
+  max-width: 720px;
+}
+
+.onb-head-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.onb-api-ready-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(52, 211, 153, 0.13);
+  border: 1px solid rgba(52, 211, 153, 0.36);
+  color: #6ee7b7;
+}
+
+.onb-api-hint-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 13px;
+  border-radius: 10px;
+  background: rgba(216, 164, 99, 0.08);
+  border: 1px solid rgba(216, 164, 99, 0.28);
+}
+
+.onb-api-hint-title {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: #f3c88e;
+}
+
+.onb-api-hint-body {
+  font-size: 11px;
+  line-height: 1.48;
+  color: #c5ccd8;
 }
 
 .onb-eyebrow {

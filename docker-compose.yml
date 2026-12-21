@@ -1,0 +1,22 @@
+services:
+  lunarstitch:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: lunarstitch:2.0.0-beta.1
+    container_name: lunarstitch-studio
+    ports:
+      - "${LUNARSTITCH_PORT:-4178}:4178"
+    environment:
+      LUNAR_NETWORK: "1"
+      PORT: "4178"
+      # Optional: pre-configure DeepSeek API key for AI Co-Designer (leave empty for key-free 2D/3D studio)
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      LUNARSTITCH_MODEL: "${LUNARSTITCH_MODEL:-deepseek-chat}"
+      DEEPSEEK_BASE_URL: "${DEEPSEEK_BASE_URL:-}"
+    volumes:
+      - lunarstitch-data:/data
+    restart: unless-stopped
+
+volumes:
+  lunarstitch-data:

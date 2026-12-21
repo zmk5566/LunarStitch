@@ -1,68 +1,179 @@
-# LunarStitch v2
+# LunarStitch (`v2.0.0-beta.1`)
 
-**Everything is a Plugin… including soft-structure, leathercraft, apparel prototyping, 2D CDT meshing, thin-shell AVBD physics, and Cybernetic Human-AI Co-Design.**
+**A community-oriented, plugin-extensible prototyping studio for fabrication-linked soft-structure authoring — unifying parametric 2D drafting, real-time 3D cloth & leather physics, tactile craft materiality, and 1:1 printable sewing layouts from a single source of truth.**
 
-LunarStitch v2 is a clean-slate architectural reboot built directly on **Cordis** (`@deepseek-ai/cordis`), a Plan-9-style **Virtual File System (VFS)** with **Browser OPFS** persistence, and native **DeepSeek Harness (`dsh`)** loadability (inspired by [ShallowGroove](../ShallowGroove/README.md) and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)).
+[![Version](https://img.shields.io/badge/release-v2.0.0--beta.1-d8a463?style=flat-square)](#quick-start)
+[![License: MIT](https://img.shields.io/badge/license-MIT-34d399?style=flat-square)](LICENSE)
+[![ACM SIGGRAPH Asia '26](https://img.shields.io/badge/ACM%20DL-10.1145%2F3829333.3847909-5b8def?style=flat-square)](https://dl.acm.org/doi/10.1145/3829333.3847909)
+[![Docker Ready](https://img.shields.io/badge/docker-ready-2496ed?style=flat-square)](#run-with-docker-recommended)
+[![Languages](https://img.shields.io/badge/i18n-EN%20%7C%20%E4%B8%AD%E6%96%87%20%7C%20%ED%95%9C%EA%B5%AD%EC%96%B4%20%7C%20BM-939ba8?style=flat-square)](#features)
 
-## Architectural Highlights
+<p align="center">
+  <img src="docs/media/studio-apparel.webp" alt="LunarStitch Studio — 3D + 2D split workspace with Tailored Short-Sleeve Top, sculpted rosette ornament, and Atelier Co-Designer" width="100%" />
+</p>
 
-1. **Domain-Neutral Cordis Microkernel (`@lunarstitch/core`)**
-   - Zero hardcoded craft logic or per-artifact physics hacks.
-   - Panel shapes (including arbitrary CAD `polygon` with `seam_allowance`), path kinds, material profiles, PBR surfaces, custom `.lunar` blocks, seam planners, fixtures, fabrication layers, 2D CDT meshers, **`ArrangementStrategy` plugins**, and physics solvers all register via Cordis `ctx.effect()` and unwind cleanly on hot-unload.
-2. **Unified Plan-9 VFS + Browser OPFS Persistence (`@lunarstitch/vfs`)**
-   - Every project lives under one mountable POSIX namespace:
-     - `/src/**` — editable `.lunar` sources & configs
-     - `/workspace/**` — persistent Browser OPFS mount (`BrowserOpfsMount`, with `localStorage` fallback) preserving designer edits and DIS decision traces across reloads
-     - `/compiled/**` — reactive read-only virtual IR, BOM, panels, seams, and diagnostics
-     - `/mesher/**` — authoritative 2D Constrained Delaunay Triangulation (`@lunarstitch/plugin-mesher`)
-     - `/scene/**` — reactive 3D scene mount (`arrangement.json`, `placements.json`, `solver-ir.json`, `collision-audit.json`, `strain-audit.json`, `fit-audit.json`, `seam-audit.json`, `mannequins/*`, `forms/*`)
-     - `/out/**` — reactive fabrication outputs (`project.svg`, `project.dxf`, **`project-a4.pdf`**, **`project-a0.pdf`**, `bom.json`, per-material job bundle)
-     - `/physics/**` & `/cybernetic/**` — live AVBD solver telemetry, `pro-bridge/job.json`, multi-view renders, and reflective `decision-trace.json`
-   - **Copy-on-Write VFS Overlay Branches** (`ctx.vfs.fork()`) natively implement Guarded Agent editing, unified diff inspection, What-If physics sandboxing, stale-revision rejection, and explicit human Apply.
-3. **First-Class Craft, Fabrication & Physics Plugins (Strict 2D ↔ 3D Single Source of Truth)**
-   - **`@lunarstitch/plugin-leather`**: Leather profiles, vendored Poly Haven CC0 leather PBR textures, Salpa/Bontex reinforcements, hole planning, slanted saddle seams, first-class **`zipper`** seams (`#5` brass teeth + puller + tape bridge), **`gusset_fold = accordion`** inward V-pleated side gussets (`FOLD` layer), **`d_ring`** cast-brass strap force anchors, `PUNCH`/`FOLD`/`ZIPPER`/`HARDWARE` layers, 6-DOF dynamic interior payloads, and first-class closures (hidden ultra-thin flat `magnetic_snap` + mechanical `tuck_lock`).
-   - **`@lunarstitch/plugin-apparel`**: Curved Bézier garment slopers (`bodice_front`, split **`bodice_front_left` / `bodice_front_right`** button-front shirt halves, `bodice_back`, `skirt_panel`, `sleeve_panel` with split `cap_right`/`cap_left` for eased set-in sleeves), darts, notches, grainlines, seam allowances, first-class **`edge_finish`** craft (`rolled_hem`, `turned_hem`, `bias_bound`, `overlock_hem` → 2D `EDGE_FINISH` + 3D hem/binding stitches), woven/knit PBR fabrics, and apparel seams (`lockstitch`, `overlock`, `french`, `flat_felled`).
-   - **`@lunarstitch/plugin-mannequin`**: Parametric dressform with full ASTM **Female (`XS–XL`) & Male (`S–XL`)** anatomical sculpting, 3D toolbar **Body Type · Size · Arm Form (`No Arms` / `Half Arm` / `Full + Hand`) + default reset (`↺`)**, sculpted **Stockman Paris warm-wood articulated hands** (ball wrist joint + contoured palm/fingers + opposing thumb for long-sleeve cuff-break inspection), landmarks, pluggable Cordis `ArrangementStrategy` registry (`capelet-shoulder-drape@1`, `mannequin-wrap@1`, `seam-graph-bag-fold@1`, `flat-tabletop@1`), `/scene/arrangement.json` import/export, and `.STL`/`.GLB` hooks.
-   - **`@lunarstitch/plugin-fabrication`**: Layered SVG, R12 DXF, **true 1:1 physical-mm tiled vector PDF (A4/A0 + 50mm calibration square)**, and **AAMA/ASTM & R12 DXF → `.lunar` importer**.
-   - **`@lunarstitch/plugin-physics`**: Unified SIGGRAPH 2024/2025 **AVBD Thin-Shell Continuum Solver** supporting 60fps Interactive, Pro deterministic equilibrium, **off-main-thread Web Worker streaming** (`AvbdWorkerClient`), coupled V-T self/inter-layer barriers with **sequential multi-layer stacking (`layer_order`)**, and external **`lunarstitch.pro-bridge@1`** HTTP solving (reference differentiable Python server in `backends/pro-bridge-python/server.py`).
-   - **`@lunarstitch/plugin-dsh`**: Directly loadable into DeepSeek Harness (`dsh --patch packages/plugin-dsh/lunarstitch.patch.yml`), providing 6 cybernetic tools (`lunar_diagnose_fit`, `lunar_patch_param`, `lunar_evaluate_proposal`, `lunar_render_views`, `lunar_grade_audit`, `lunar_auto_optimize`) with `Before → After` visual strain diffs, plus a **Live DSH HTTP/SSE Bridge** (`@lunarstitch/plugin-dsh/bridge`).
+LunarStitch v2 is built on **Cordis** (`@deepseek-ai/cordis`), a Plan-9-style **Virtual File System (VFS)** with **Browser OPFS** persistence, a unified 2D CDT mesher & **SIGGRAPH AVBD thin-shell continuum solver**, and optional native **DeepSeek Harness (`dsh`)** AI co-design tooling.
 
-## Showcase Projects (10 Dedicated Single-Focus Demos)
+---
 
-- **Apparel + Mannequin (7)**:
-  - `Tailored Linen Bodice Block` — curved slopers, waist darts, notches, turned-hem finish
-  - `Tailored Short-Sleeve Top` — **set-in sleeves & ~9–13% sleeve-cap ease** over anatomical mannequin arms (`arms = true`)
-  - `Men's Short-Sleeve Work Shirt` — **native ASTM `Male M` 5-panel button-front menswear shirt** (`bodice_front_right` + `bodice_front_left` with `placket_overlap = 16mm`, 5 first-class toggleable `closure { kind = button; }` fasteners passing through stitched keyhole buttonholes with live `Buttons: Closed / Open`, utility chest pocket bartacks, flat-felled twill seams, eased set-in sleeves)
-  - `Layered Shirt & Vest Ensemble` — **sequential multi-layer garment stacking** (`layer_order = 0` ivory poplin base shirt + `layer_order = 1` bias-bound deep-forest wool-twill over-vest)
-  - `DIS Fit-Study Studio Vest` — Cybernetic DIS Co-Design showcase (`Diagnose → Auto-Refine → Before/After Visual Diff → Trace JSON`)
-  - `Draped Circular Capelet` — couture half-annulus silk-crepe capelet (`shape = polygon`, `edge_finish = rolled_hem`, custom Cordis `capelet-shoulder-drape@1` strategy)
-  - `A-Line Denim Skirt` — swept hem, curved waist, French seams, denim twin topstitching
-- **Leathercraft (3)**:
-  - `MacBook 13 Leather Sleeve` — classic two-panel envelope sleeve around rigid laptop payload
-  - `Lunar Mini Satchel 220` — six-panel structured satchel with salpa stiffeners, 6-DOF dynamic payload, and hidden centered flat magnetic disc (switchable to mechanical `tuck_lock`)
-  - `Lunar Accordion Zip Camera Bag` — **accordion V-pleated side gussets**, **top recessed `#5` brass zipper gusset strips**, **twin cast-brass D-ring force anchors**, and 520g dynamic camera insert
+## Visual Tour
+
+| First-Time Visual Onboarding (`EN · 中文 · 한국어 · BM`) | Visual Project Showcase (3D Studio ↔ 2D Pattern) |
+| :---: | :---: |
+| ![Welcome Onboarding](docs/media/welcome-onboarding.webp) | ![Visual Project Showcase](docs/media/showcase-pets.webp) |
+| *4-step interactive guide introducing 2D⇄3D sync, tactile drafting, AI setup, and starter selection.* | *Split showcase spotlighting 3D studio renders alongside swappable 2D architectural pattern blueprints.* |
+
+| Unified 2D Millimeter Draft Table & Pet Apparel | Structured Leathercraft & Hardware Simulation |
+| :---: | :---: |
+| ![Unified Draft Table](docs/media/draft-shiba-bandana.webp) | ![Structured Leathercraft](docs/media/studio-leather.webp) |
+| *All pieces on one drafting sheet with Bézier handles, live `Walk Seam` auditing, and 1:1 craft marks.* | *Accordion V-pleated gussets, `#5` antique-brass zipper, 6-DOF dynamic payload, and saddle-stitch layers.* |
+
+---
+
+## Publication & Citation
+
+LunarStitch was presented at **SIGGRAPH Asia 2026 Posters**. If you use LunarStitch in your research, teaching, or studio workflow, please cite:
+
+> Zhengyang Kenny Ma and Xuetong Wang. 2026. **LunarStitch: A Community-Oriented Prototyping System for Fabrication-Linked Soft-Structure Authoring.** In *SIGGRAPH Asia 2026 Posters (SA Posters '26)*. ACM, New York, NY, USA, 1–2. https://dl.acm.org/doi/10.1145/3829333.3847909
+
+```bibtex
+@inproceedings{ma2026lunarstitch,
+  title     = {LunarStitch: A Community-Oriented Prototyping System for Fabrication-Linked Soft-Structure Authoring},
+  author    = {Ma, Zhengyang Kenny and Wang, Xuetong},
+  booktitle = {SIGGRAPH Asia 2026 Posters (SA Posters '26)},
+  year      = {2026},
+  pages     = {1--2},
+  publisher = {ACM},
+  doi       = {10.1145/3829333.3847909},
+  url       = {https://dl.acm.org/doi/10.1145/3829333.3847909}
+}
+```
+
+---
 
 ## Quick Start
 
+> **No account or API key required.** All 2D pattern drafting, 3D cloth/leather physics, 3D ornaments, and 1:1 PDF/SVG/DXF exports run locally in your browser out of the box. DeepSeek API configuration is completely optional and only needed for the **AI Co-Designer** sidebar.
+
+### Run with Docker (Recommended)
+
+#### Option 1 — Docker Compose
+
+```sh
+git clone https://github.com/zmk5566/LunarStitch.git
+cd LunarStitch
+
+# Start Studio without an AI key (full 2D/3D studio + optional key setup inside the UI)
+docker compose up -d --build
+
+# Or pre-configure DeepSeek API for classroom / team hosting:
+DEEPSEEK_API_KEY=sk-your-key docker compose up -d --build
+```
+
+Open **http://localhost:4178/** in your browser.
+
+#### Option 2 — Direct `docker run`
+
+```sh
+docker build -t lunarstitch:2.0.0-beta.1 .
+
+docker run -d --name lunarstitch \
+  -p 4178:4178 \
+  -e DEEPSEEK_API_KEY="sk-your-key" \
+  -v lunarstitch-data:/data \
+  lunarstitch:2.0.0-beta.1
+```
+
+#### Configuring DeepSeek AI Co-Designer
+
+You can connect DeepSeek AI in **either** of two ways:
+1. **In the browser UI (session-only)**: click **`✦ Co-Designer` → `⚙`** in the top-right corner and paste your DeepSeek API key (never written to disk; also supports custom OpenAI-compatible endpoints or local Ollama).
+2. **At container / server startup**: pass `-e DEEPSEEK_API_KEY=sk-...` (Docker) or copy [`apps/studio/.env.example`](apps/studio/.env.example) to `apps/studio/.env.local` (local source dev).
+
+---
+
+### Run from Source (Node.js ≥ 22.12)
+
 ```sh
 npm install
-npm test            # Run all unit & integration tests (including Phase 4, Python pro-bridge & live DSH bridge)
-npm run typecheck
 npm run dev         # Launch Studio at http://127.0.0.1:5178/
 npm run build       # Typecheck + production Studio bundle
+npm test            # Run full unit & physics integration test suite
 ```
 
-### Optional External Differentiable Pro Bridge (Python)
+---
 
-```sh
-python3 backends/pro-bridge-python/server.py --host 127.0.0.1 --port 8765
+## Features
+
+- **Strict 2D ↔ 3D Single Source of Truth**: Every panel contour, dart, seam, `edge_finish`, `closure`, `zipper`, `hardware` mount, and 3D `.STL` ornament is compiled from one `.lunar` model and synchronized across 2D blueprints, 3D meshes, BOM, and fabrication files.
+- **Unified Millimeter 2D Drafting Table (`Draft`)**: Edit all pattern pieces together on one drafting sheet — drag anchor nodes, cubic Bézier curves, and darts with real-time **`Walk Seam`** partner-edge length verification and full 1:1 craft overlays (`CUT`, `SEW_LINE`, `STITCH_MARK`, `EDGE_FINISH`, `FOLD_LINES`, `ZIPPER`, `PUNCH`, `NOTCH`, `GRAINLINE`, `HARDWARE`, `EMBELLISH`).
+- **Real-Time & Pro AVBD Thin-Shell Physics**: Off-main-thread Web Worker **Interactive (`Live`)** cloth grabbing and deterministic **Pro (`Settle`)** quasi-static equilibrium with strain **Fit Map**, sequential multi-layer garment stacking (`layer_order`), 6-DOF rigid bag payloads, and interactive toggleable fasteners (buttons, Tri-Glide sliders, magnetic snaps, tuck-locks).
+- **True-Scale Parametric Forms**: Switch ASTM Female (`XS–XL`), Male (`S–XL`), sculpted Stockman Paris wooden arms (`No Arms / Half Arm / Full + Hand`), or parametric **Shiba Inu** quadruped forms without distorting 2D pattern measurements — 3D honestly reveals fit ease and tension.
+- **3D Surface Ornaments & Custom `.STL`**: Pin procedural 3D embellishments (Sculpted Rosette, Ribbon Bow, Wax Seal Star, Shiba Medallion) or upload custom `.STL` meshes with physical mass coupling and 2D placement registration marks.
+- **Read-Only Templates & Guest Local Workspace**: Official Starter Examples stay pristine and never get overwritten; save editable copies into your browser's local OPFS workspace (no sign-in, optional 120-hour shared-lab auto-clean, `★` pin, one-click `.lunarproj` portable bundle export).
+- **4-Language Interface (`i18n`)**: Live switching between **English**, **简体中文**, **한국어**, and **Bahasa Melayu** across onboarding, project showcase, and core Studio controls.
+- **1:1 Fabrication Exports & DXF Import**: Download tiled **A4 / A0 1:1 PDFs** with a `50mm × 50mm` calibration square, laser-ready layered **SVG**, and **AAMA / R12 DXF** (plus 1-click DXF → `.lunar` import).
+
+---
+
+## Built-In Starter Examples (12 Demos)
+
+| Category | Example | Craft & Simulation Highlights |
+| :--- | :--- | :--- |
+| **Apparel (7)** | `Tailored Linen Bodice Block` | Two-piece curved sloper with twin waist darts & turned-hem topstitching |
+| | `Tailored Short-Sleeve Top` | Eased set-in sleeves over sculpted half-arms + pre-styled 3D camellia rosette |
+| | `Men's Short-Sleeve Work Shirt` | ASTM Male M split-front overlapping button placket, 5 toggleable buttons & flat-felled seams |
+| | `Layered Shirt & Vest Ensemble` | Sequential two-garment stacking (`layer_order`) with ivory poplin & bias-bound twill vest |
+| | `Tailored Studio Waistcoat` | Intentional negative-ease benchmark block for Fit Map strain inspection & refinement |
+| | `Draped Circular Capelet` | Half-annulus circular silk-crepe capelet with baby rolled hems & shoulder drape |
+| | `A-Line Denim Skirt` | 12oz indigo twill denim with shaped waist darts, hip notches & contrast topstitching |
+| **Pets (2)** | `Atelier Shiba Bandana` | True 152×152mm 2D square folding along its diagonal into a 2-ply triangle on a single-clasp neck cord |
+| | `Atelier Shiba Dog Coat` | Barbour-style waxed-twill saddle coat on parametric Shiba Inu form with dual Tri-Glide straps & badge |
+| **Leathercraft (3)** | `MacBook 13 Leather Sleeve` | Vegetable-tanned envelope sleeve with slanted French saddle stitching around rigid laptop payload |
+| | `Lunar Mini Satchel 220` | Six-panel structured crossbody satchel with salpa stiffeners, magnetic/tuck-lock clasp & hanging strap |
+| | `Lunar Accordion Zip Camera Bag` | Inward V-pleated accordion side gussets, recessed `#5` brass zipper, cast D-rings & 520g camera insert |
+
+---
+
+## Architecture Overview
+
+```text
+LunarStitch
+├── packages/
+│   ├── core/                  # Domain-neutral Cordis microkernel & reversible plugin registries
+│   ├── vfs/                   # Plan-9 VFS, CoW overlay branches, Browser OPFS & Node FS mounts
+│   ├── plugin-dsl-lunar/      # Extensible .lunar DSL compiler (/compiled)
+│   ├── plugin-apparel/        # Garment slopers, darts, edge finishes, woven/knit PBR fabrics
+│   ├── plugin-leather/        # Veg-tan PBR maps, gussets, zippers, saddle stitches, hardware
+│   ├── plugin-mannequin/      # ASTM Female/Male forms, sculpted wood hands, Shiba form, strategies
+│   ├── plugin-mesher/         # Authoritative 2D CDT mesher with dart slits & seam chains (/mesher)
+│   ├── plugin-pattern-editor/ # Unified 2D Draft table model, cubic Béziers, Walk Seam audit
+│   ├── plugin-embellishment/  # Procedural 3D ornaments, binary/ASCII .STL import/export, anchoring
+│   ├── plugin-fabrication/    # Layered SVG, AAMA/R12 DXF import/export, 1:1 tiled A4/A0 PDF (/out)
+│   ├── plugin-physics/        # Unified AVBD thin-shell solver + Web Worker client + pro-bridge
+│   └── plugin-dsh/            # DeepSeek Harness (dsh) plugin, CLI & cybernetic fit/grading tools
+├── apps/studio/               # React + Three.js Atelier Studio & DSH server middleware
+├── backends/pro-bridge-python/# Optional external differentiable Python solver reference server
+└── examples/                  # 12 canonical .lunar projects (Apparel, Pets, Leathercraft)
 ```
 
-### CLI & DeepSeek Harness (`dsh`)
+### CLI & Optional External Solvers
 
 ```sh
+# Inspect registered plugin capabilities or compile a .lunar project from CLI
 npm run cli -- capabilities
-npm run cli -- vfs-tree examples/apparel/tailored-short-sleeve-top.lunar
 npm run cli -- compile examples/leather/lunar-accordion-zip-bag.lunar --out dist/camera-bag
+
+# Optional external differentiable Python Pro Bridge
+python3 backends/pro-bridge-python/server.py --host 127.0.0.1 --port 8765
+
+# Load directly into DeepSeek Harness (dsh)
 dsh --patch packages/plugin-dsh/lunarstitch.patch.yml
 ```
+
+---
+
+## Third-Party Assets & License
+
+- Leather PBR textures (`brown_leather_*_1k.jpg`) are vendored from Poly Haven under **CC0** — see [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md).
+- LunarStitch source code is released under the **MIT License** — see [LICENSE](LICENSE).

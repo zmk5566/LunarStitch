@@ -23,7 +23,8 @@ export default defineConfig(({ mode }) => {
     ],
     server: {
       host: network ? '0.0.0.0' : '127.0.0.1',
-      port: 5178,
+      port: Number(env.PORT) || 5178,
+      allowedHosts: network ? true : undefined,
       fs: {
         allow: [repoRoot],
         deny: ['.env', '.env.*', '*.{crt,pem,key,p12,pfx,cer,der}', '**/.git/**'],
@@ -31,7 +32,8 @@ export default defineConfig(({ mode }) => {
     },
     preview: {
       host: network ? '0.0.0.0' : '127.0.0.1',
-      port: 4178,
+      port: Number(env.PORT) || 4178,
+      allowedHosts: network ? true : undefined,
     },
     resolve: {
       alias: {

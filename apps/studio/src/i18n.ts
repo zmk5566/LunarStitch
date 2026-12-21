@@ -149,6 +149,9 @@ export interface StudioStrings {
       card3Title: string;
       card3Desc: string;
       card3Badge: string;
+      apiReadyBadge: string;
+      apiSetupTitle: string;
+      apiSetupBody: string;
     };
     step4Header: string;
   };
@@ -307,6 +310,9 @@ export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
         card3Title: '1:1 Fabrication Export',
         card3Desc: 'Download tiled A4 / A0 PDFs with a 50mm calibration square, laser-ready SVG, or industry AAMA DXF with full craft layers.',
         card3Badge: 'A4/A0 · SVG · DXF',
+        apiReadyBadge: 'DeepSeek AI Ready',
+        apiSetupTitle: 'Optional: Enable AI Co-Designer',
+        apiSetupBody: 'Open ✦ Co-Designer → ⚙ to paste your DeepSeek API key (session-only), or pass -e DEEPSEEK_API_KEY=sk-... in Docker. All 2D drafting, 3D physics & 1:1 export work fully without a key.',
       },
       step4Header: 'Pick a Starter Example to begin',
     },
@@ -463,6 +469,9 @@ export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
         card3Title: '1:1 实体制作导出',
         card3Desc: '一键导出带 50mm 校准块的 A4 / A0 拼接打印 PDF、激光切割 SVG 与标准 AAMA DXF 工业版型。',
         card3Badge: 'A4/A0 · SVG · DXF',
+        apiReadyBadge: 'DeepSeek AI 已就绪',
+        apiSetupTitle: '可选：接入 DeepSeek AI 协同',
+        apiSetupBody: '进入画布后点右上角 ✦ AI 协同 → ⚙ 填入 DeepSeek API Key（仅存当前会话），或在 Docker 启动时传入 -e DEEPSEEK_API_KEY=sk-...。不配密钥也可完整使用全部 2D 制版、3D 试穿与 1:1 导出。',
       },
       step4Header: '挑选一件作品，立刻开始体验',
     },
@@ -619,6 +628,9 @@ export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
         card3Title: '1:1 실물 제작 내보내기',
         card3Desc: '50mm 검정 사각형이 포함된 분할 A4/A0 PDF, 레이저 커팅용 SVG, 산업 표준 AAMA DXF를 즉시 내려받을 수 있습니다.',
         card3Badge: 'A4/A0 · SVG · DXF',
+        apiReadyBadge: 'DeepSeek AI 준비됨',
+        apiSetupTitle: '선택 사항: DeepSeek AI 연결',
+        apiSetupBody: '우측 상단 ✦ AI 코디자이너 → ⚙에서 DeepSeek API 키를 입력하거나 Docker 실행 시 -e DEEPSEEK_API_KEY=sk-...를 전달하세요. 키 없이도 모든 2D 제도·3D 피팅·1:1 출력이 정상 동작합니다.',
       },
       step4Header: '시작할 템플릿을 선택하세요',
     },
@@ -775,6 +787,9 @@ export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
         card3Title: 'Eksport Fabrikasi 1:1',
         card3Desc: 'Muat turun PDF A4 / A0 berjubin dengan petak kalibrasi 50mm, vektor SVG potongan laser atau DXF AAMA industri.',
         card3Badge: 'A4/A0 · SVG · DXF',
+        apiReadyBadge: 'DeepSeek AI Sedia',
+        apiSetupTitle: 'Pilihan: Aktifkan DeepSeek AI',
+        apiSetupBody: 'Buka ✦ Reka Bersama AI → ⚙ untuk masukkan kunci API DeepSeek (sesi semasa), atau jalankan Docker dengan -e DEEPSEEK_API_KEY=sk-.... Semua draf 2D, fizik 3D & eksport 1:1 berfungsi penuh tanpa kunci.',
       },
       step4Header: 'Pilih Templat Permulaan untuk bermula',
     },

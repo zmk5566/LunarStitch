@@ -3,13 +3,14 @@ import { STUDIO_STRINGS, type StudioLocale } from './i18n.ts';
 interface OnboardingSlidesProps {
   step: 0 | 1 | 2;
   locale: StudioLocale;
+  assistantConfigured?: boolean | null;
 }
 
 /**
  * Bespoke architectural vector diagrams + real 3D/2D studio visuals for the
  * 3-step first-time interactive onboarding guide (before Step 4 B2 Project Picker).
  */
-export function OnboardingSlides({ step, locale }: OnboardingSlidesProps) {
+export function OnboardingSlides({ step, locale, assistantConfigured }: OnboardingSlidesProps) {
   const ob = STUDIO_STRINGS[locale].onboarding;
 
   if (step === 0) {
@@ -293,7 +294,12 @@ export function OnboardingSlides({ step, locale }: OnboardingSlidesProps) {
   return (
     <div className="onb-slide" key="slide-2">
       <div className="onb-head">
-        <span className="onb-eyebrow">{s.eyebrow}</span>
+        <div className="onb-head-row">
+          <span className="onb-eyebrow">{s.eyebrow}</span>
+          {assistantConfigured === true && (
+            <span className="onb-api-ready-pill">● {s.apiReadyBadge}</span>
+          )}
+        </div>
         <h2 className="onb-title">{s.title}</h2>
         <p className="onb-desc">{s.desc}</p>
       </div>
@@ -408,6 +414,13 @@ export function OnboardingSlides({ step, locale }: OnboardingSlidesProps) {
           <p>{s.card3Desc}</p>
         </div>
       </div>
+
+      {assistantConfigured !== true && (
+        <div className="onb-api-hint-bar" data-onb-api-hint="true">
+          <span className="onb-api-hint-title">✦ {s.apiSetupTitle}</span>
+          <span className="onb-api-hint-body">{s.apiSetupBody}</span>
+        </div>
+      )}
     </div>
   );
 }

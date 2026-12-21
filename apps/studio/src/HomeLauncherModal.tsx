@@ -27,6 +27,7 @@ interface HomeLauncherModalProps {
   activeGuestProjectId: string | null;
   templateModified: boolean;
   expiredNoticeCount: number;
+  assistantConfigured?: boolean | null;
   onChangeLocale: (locale: StudioLocale) => void;
   onChangeMode: (mode: HomeLauncherMode) => void;
   onCompleteOnboarding: () => void;
@@ -83,6 +84,7 @@ export function HomeLauncherModal({
   activeGuestProjectId,
   templateModified,
   expiredNoticeCount,
+  assistantConfigured,
   onChangeLocale,
   onChangeMode,
   onCompleteOnboarding,
@@ -455,7 +457,11 @@ export function HomeLauncherModal({
         {showingGuideSlides ? (
           <div className="onb-container">
             <div className="onb-body">
-              <OnboardingSlides step={onboardingStep as 0 | 1 | 2} locale={locale} />
+              <OnboardingSlides
+                step={onboardingStep as 0 | 1 | 2}
+                locale={locale}
+                assistantConfigured={assistantConfigured}
+              />
             </div>
 
             <div className="onb-footer">

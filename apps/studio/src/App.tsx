@@ -278,6 +278,25 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       !loadHasCompletedOnboarding(),
   );
   const [resumePromptProjectId, setResumePromptProjectId] = useState<string | null>(null);
+  const [assistantConfigured, setAssistantConfigured] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    if (!homeOpen || homeMode !== 'onboarding') return;
+    let cancelled = false;
+    void fetch('/api/assistant/status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { configured?: boolean } | null) => {
+        if (!cancelled && data && typeof data.configured === 'boolean') {
+          setAssistantConfigured(data.configured);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAssistantConfigured(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [homeOpen, homeMode]);
 
   const handleChangeLocale = useCallback((nextLocale: StudioLocale) => {
     setLocale(nextLocale);
@@ -7193,6 +7212,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         activeGuestProjectId={activeGuestProjectId}
         templateModified={templateModified}
         expiredNoticeCount={expiredNoticeCount}
+        assistantConfigured={assistantConfigured}
         onChangeLocale={handleChangeLocale}
         onChangeMode={setHomeMode}
         onCompleteOnboarding={handleCompleteOnboarding}
