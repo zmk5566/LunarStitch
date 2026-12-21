@@ -39,15 +39,17 @@ body,
 }
 
 .studio-header {
+  position: relative;
+  z-index: 35;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 12px;
+  padding: 0 10px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .header-left,
@@ -55,12 +57,12 @@ body,
 .header-controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
 .header-left {
-  flex: 1 1 0;
+  flex: 1 1 auto;
 }
 
 .header-center {
@@ -68,16 +70,46 @@ body,
 }
 
 .header-controls {
-  flex: 1 1 0;
+  flex: 0 0 auto;
   justify-content: flex-end;
 }
 
 .project-select {
-  max-width: 240px;
-  min-width: 112px;
+  flex: 0 1 210px;
+  max-width: 220px;
+  min-width: 88px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@media (max-width: 1180px) {
+  .studio-header {
+    gap: 5px;
+    padding: 0 8px;
+  }
+
+  .header-left,
+  .header-center,
+  .header-controls {
+    gap: 4px;
+  }
+
+  .header-session-pill.template {
+    display: none;
+  }
+
+  .brand-home-btn > span:not(.brand-home-icon) {
+    display: none;
+  }
+
+  .history-trigger-btn {
+    padding: 4px 6px;
+  }
+
+  .view-switcher button {
+    padding: 4px 7px;
+  }
 }
 
 .icon-toggle-btn,
@@ -150,7 +182,7 @@ body,
   position: absolute;
   top: calc(100% + 6px);
   min-width: 218px;
-  z-index: 40;
+  z-index: 75;
   background: #1b1f27;
   border: 1px solid var(--border);
   border-radius: 9px;

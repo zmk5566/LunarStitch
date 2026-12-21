@@ -3990,6 +3990,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 setInfoOpen((v) => !v);
                 setHistoryOpen(false);
                 setExportMenuOpen(false);
+                setLocaleMenuOpen(false);
               }}
               aria-expanded={infoOpen}
               aria-label="Project overview and craft notes"
@@ -4070,6 +4071,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 setHistoryOpen((v) => !v);
                 setInfoOpen(false);
                 setExportMenuOpen(false);
+                setLocaleMenuOpen(false);
               }}
               aria-expanded={historyOpen}
               aria-label="Edit history"
@@ -4287,8 +4289,14 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
             <button
               type="button"
               className={exportMenuOpen ? 'primary' : ''}
-              onClick={() => setExportMenuOpen((v) => !v)}
+              onClick={() => {
+                setExportMenuOpen((v) => !v);
+                setLocaleMenuOpen(false);
+                setInfoOpen(false);
+                setHistoryOpen(false);
+              }}
               aria-expanded={exportMenuOpen}
+              data-header-export-trigger="true"
             >
               {t.header.exportBtn}
             </button>
