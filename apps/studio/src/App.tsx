@@ -44,6 +44,7 @@ import {
   setAnchorNodePosition,
   setDartGeometryEdit,
   setSegmentHandlePosition,
+  type PanelDraftContour,
   type PatternDraftOverrides,
 } from '@lunarstitch/plugin-pattern-editor';
 import {
@@ -3226,14 +3227,25 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const draftOverrides =
     runtime.patternEditor?.getOverrides() ?? createEmptyDraftOverrides();
   const hasDraftEdits = hasAnyDraftOverrides(draftOverrides);
+  const draftAllContours = useMemo(() => {
+    void draftRev;
+    if (!patternEditorActive || !runtime.patternEditor || !ir) return {} as Record<string, PanelDraftContour>;
+    const out: Record<string, PanelDraftContour> = {};
+    for (const pName of Object.keys(ir.panels)) {
+      const c = runtime.patternEditor.getEditableContour(pName);
+      if (c) out[pName] = c;
+    }
+    return out;
+  }, [patternEditorActive, runtime, ir, draftRev]);
   const draftBaseContour =
     patternEditorActive && activePanelName
       ? (runtime.patternEditor?.getBaseContour(activePanelName) ?? null)
       : null;
   const draftActiveContour =
-    patternEditorActive && activePanelName
+    (activePanelName ? draftAllContours[activePanelName] : null) ??
+    (patternEditorActive && activePanelName
       ? (runtime.patternEditor?.getEditableContour(activePanelName) ?? null)
-      : null;
+      : null);
   const seamWalkAudit = patternEditorActive
     ? (runtime.patternEditor?.getSeamWalkAudit() ?? null)
     : null;
@@ -6178,6 +6190,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                   ir={ir}
                   panelNames={panelNames}
                   activePanelName={activePanelName}
+                  allContours={draftAllContours}
                   baseContour={draftBaseContour}
                   activeContour={draftActiveContour}
                   overrides={draftOverrides}

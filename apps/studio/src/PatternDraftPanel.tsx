@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { LunarIr, Point2D } from '@lunarstitch/core';
+import type { CompiledPanel, LunarIr, Point2D } from '@lunarstitch/core';
 import {
   cloneDraftOverrides,
   setAnchorNodePosition,
   setDartGeometryEdit,
   setSegmentHandlePosition,
+  type DraftAnchorNode,
   type DraftCurveSegment,
   type PanelDraftContour,
   type PatternDraftOverrides,
@@ -15,6 +16,7 @@ interface PatternDraftPanelProps {
   ir: LunarIr | null;
   panelNames: string[];
   activePanelName: string | null;
+  allContours: Record<string, PanelDraftContour>;
   baseContour: PanelDraftContour | null;
   activeContour: PanelDraftContour | null;
   overrides: PatternDraftOverrides;
@@ -36,6 +38,13 @@ type DragTarget =
   | { kind: 'dart_apex'; dartName: string }
   | { kind: 'dart_width'; dartName: string; sign: 1 | -1 }
   | { kind: 'pan'; startClientX: number; startClientY: number; startCx: number; startCy: number };
+
+interface Bounds2D {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
 
 function humanize(raw: string): string {
   return raw
@@ -72,12 +81,7 @@ function cubicMidpointAndNormal(
   return { mid, outwardNormal: { x: ty / len, y: -tx / len } };
 }
 
-function computePanelBounds(contour: PanelDraftContour): {
-  minX: number;
-  minY: number;
-  maxX: number;
-  maxY: number;
-} {
+function computePanelLocalBounds(contour: PanelDraftContour): Bounds2D {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -102,16 +106,99 @@ function computePanelBounds(contour: PanelDraftContour): {
   return { minX, minY, maxX, maxY };
 }
 
+function computeContourWorldBounds(contour: PanelDraftContour): Bounds2D {
+  const b = computePanelLocalBounds(contour);
+  const sa = Math.max(0, contour.seamAllowanceMm);
+  return {
+    minX: contour.originX + b.minX - sa,
+    minY: contour.originY + b.minY - sa,
+    maxX: contour.originX + b.maxX + sa,
+    maxY: contour.originY + b.maxY + sa,
+  };
+}
+
+function computeSheetBounds(contours: PanelDraftContour[]): Bounds2D | null {
+  if (contours.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const c of contours) {
+    const b = computeContourWorldBounds(c);
+    if (b.minX < minX) minX = b.minX;
+    if (b.minY < minY) minY = b.minY;
+    if (b.maxX > maxX) maxX = b.maxX;
+    if (b.maxY > maxY) maxY = b.maxY;
+  }
+  if (!Number.isFinite(minX)) return null;
+  return { minX, minY, maxX, maxY };
+}
+
+function buildSegmentPathD(
+  seg: DraftCurveSegment,
+  nodeMap: Map<string, DraftAnchorNode>,
+): string | null {
+  const s = nodeMap.get(seg.startNodeId);
+  const e = nodeMap.get(seg.endNodeId);
+  if (!s || !e) return null;
+  return seg.curved
+    ? `M ${s.x.toFixed(2)} ${(-s.y).toFixed(2)} C ${seg.c1.x.toFixed(2)} ${(-seg.c1.y).toFixed(2)}, ${seg.c2.x.toFixed(2)} ${(-seg.c2.y).toFixed(2)}, ${e.x.toFixed(2)} ${(-e.y).toFixed(2)}`
+    : `M ${s.x.toFixed(2)} ${(-s.y).toFixed(2)} L ${e.x.toFixed(2)} ${(-e.y).toFixed(2)}`;
+}
+
+function buildNetContourPathD(contour: PanelDraftContour): string {
+  if (contour.segments.length === 0) return '';
+  const nMap = new Map(contour.nodes.map((n) => [n.id, n]));
+  const parts: string[] = [];
+  contour.segments.forEach((seg, idx) => {
+    const s = nMap.get(seg.startNodeId);
+    const e = nMap.get(seg.endNodeId);
+    if (!s || !e) return;
+    if (idx === 0) parts.push(`M ${s.x.toFixed(2)} ${(-s.y).toFixed(2)}`);
+    if (seg.curved) {
+      parts.push(
+        `C ${seg.c1.x.toFixed(2)} ${(-seg.c1.y).toFixed(2)}, ${seg.c2.x.toFixed(2)} ${(-seg.c2.y).toFixed(2)}, ${e.x.toFixed(2)} ${(-e.y).toFixed(2)}`,
+      );
+    } else {
+      parts.push(`L ${e.x.toFixed(2)} ${(-e.y).toFixed(2)}`);
+    }
+  });
+  parts.push('Z');
+  return parts.join(' ');
+}
+
+function buildCutOutlinePathD(
+  panel: CompiledPanel | undefined,
+  contour: PanelDraftContour,
+): string | null {
+  if (!panel || contour.seamAllowanceMm <= 0 || panel.outline.length < 3) return null;
+  const ox = contour.originX;
+  const oy = contour.originY;
+  return (
+    panel.outline
+      .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${(pt.x - ox).toFixed(2)} ${(-(pt.y - oy)).toFixed(2)}`)
+      .join(' ') + ' Z'
+  );
+}
+
+function seamStatusColor(status: 'matched' | 'ease' | 'mismatch'): string {
+  if (status === 'matched') return '#10b981';
+  if (status === 'ease') return '#f59e0b';
+  return '#ef4444';
+}
+
 /**
- * Dedicated 2D Pattern Drafting Table powered by `@lunarstitch/plugin-pattern-editor`.
- * Supports true point-based + cubic Bézier curve handle sculpting, dart apex/intake
- * editing, horizontal L/R mirror symmetry, zoom/pan mm drafting mat, and live Walk-Seam
- * length differential feedback.
+ * Unified 2D Pattern Drafting Sheet powered by `@lunarstitch/plugin-pattern-editor`.
+ * Displays ALL pattern pieces together on one continuous millimeter drafting table
+ * (matching the 2D Pattern layout 1:1 as an interactive view toggle): click any piece
+ * directly on the paper to sculpt its anchor points, cubic Bézier curve handles, and
+ * darts while inspecting cross-piece Walk-Seam partner edges live.
  */
 export function PatternDraftPanel({
   ir,
   panelNames,
   activePanelName,
+  allContours,
   baseContour,
   activeContour,
   overrides,
@@ -125,7 +212,7 @@ export function PatternDraftPanel({
 }: PatternDraftPanelProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageSize, setStageSize] = useState({ width: 720, height: 520 });
-  const [camera, setCamera] = useState({ cx: 200, cy: 200, zoom: 1.0 });
+  const [camera, setCamera] = useState({ cx: 200, cy: 200, zoom: 0.85 });
   const [mirrorSymmetry, setMirrorSymmetry] = useState(true);
   const [showGrid, setShowGrid] = useState(true);
   const [showSA, setShowSA] = useState(true);
@@ -134,6 +221,8 @@ export function PatternDraftPanel({
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [hoveredSegmentId, setHoveredSegmentId] = useState<string | null>(null);
+  const [hoveredSiblingPanel, setHoveredSiblingPanel] = useState<string | null>(null);
+  const [hoveredSeamName, setHoveredSeamName] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const cameraRef = useRef(camera);
@@ -141,14 +230,64 @@ export function PatternDraftPanel({
   const stageSizeRef = useRef(stageSize);
   stageSizeRef.current = stageSize;
 
-  // Measure drafting canvas container
+  const activeOriginRef = useRef({
+    x: activeContour?.originX ?? 0,
+    y: activeContour?.originY ?? 0,
+  });
+  activeOriginRef.current = {
+    x: activeContour?.originX ?? 0,
+    y: activeContour?.originY ?? 0,
+  };
+
+  // Ordered list of all contours on the unified drafting sheet (siblings first, active on top!)
+  const orderedContours = useMemo(() => {
+    const list: PanelDraftContour[] = [];
+    for (const pName of panelNames) {
+      const c = allContours[pName];
+      if (c) list.push(c);
+    }
+    if (activeContour && !list.some((c) => c.panelName === activeContour.panelName)) {
+      list.push(activeContour);
+    }
+    return list;
+  }, [panelNames, allContours, activeContour]);
+
+  const siblingContours = useMemo(
+    () => orderedContours.filter((c) => c.panelName !== activeContour?.panelName),
+    [orderedContours, activeContour],
+  );
+
+  // Measure drafting canvas container and refine initial sheet fit once real pixel dimensions arrive
+  const hasMeasuredRef = useRef(false);
+  const orderedContoursRef = useRef(orderedContours);
+  orderedContoursRef.current = orderedContours;
+
   useEffect(() => {
     const el = stageRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const update = () => {
       const rect = el.getBoundingClientRect();
       if (rect.width > 20 && rect.height > 20) {
+        const wasMeasured = hasMeasuredRef.current;
+        stageSizeRef.current = { width: rect.width, height: rect.height };
         setStageSize({ width: rect.width, height: rect.height });
+        if (!wasMeasured && orderedContoursRef.current.length > 0) {
+          hasMeasuredRef.current = true;
+          const b = computeSheetBounds(orderedContoursRef.current);
+          if (b) {
+            const spanW = Math.max(80, b.maxX - b.minX + 96);
+            const spanH = Math.max(80, b.maxY - b.minY + 96);
+            const zoom = Math.max(
+              0.18,
+              Math.min(4.0, Math.min(rect.width / spanW, rect.height / spanH) * 0.92),
+            );
+            setCamera({
+              cx: (b.minX + b.maxX) * 0.5,
+              cy: (b.minY + b.maxY) * 0.5,
+              zoom,
+            });
+          }
+        }
       }
     };
     update();
@@ -157,37 +296,61 @@ export function PatternDraftPanel({
     return () => ro.disconnect();
   }, []);
 
-  const fitToContour = useCallback(
-    (contour: PanelDraftContour | null) => {
-      if (!contour) return;
-      const b = computePanelBounds(contour);
-      const pad = Math.max(45, contour.seamAllowanceMm + 35);
-      const spanW = Math.max(80, b.maxX - b.minX + pad * 2);
-      const spanH = Math.max(80, b.maxY - b.minY + pad * 2);
-      const { width, height } = stageSizeRef.current;
-      const zoom = Math.max(0.25, Math.min(4.0, Math.min(width / spanW, height / spanH) * 0.92));
-      setCamera({
-        cx: (b.minX + b.maxX) * 0.5,
-        cy: (b.minY + b.maxY) * 0.5,
-        zoom,
-      });
+  const fitToBounds = useCallback((bounds: Bounds2D | null, padMm: number) => {
+    if (!bounds) return;
+    const spanW = Math.max(80, bounds.maxX - bounds.minX + padMm * 2);
+    const spanH = Math.max(80, bounds.maxY - bounds.minY + padMm * 2);
+    const { width, height } = stageSizeRef.current;
+    const zoom = Math.max(0.18, Math.min(4.0, Math.min(width / spanW, height / spanH) * 0.92));
+    setCamera({
+      cx: (bounds.minX + bounds.maxX) * 0.5,
+      cy: (bounds.minY + bounds.maxY) * 0.5,
+      zoom,
+    });
+  }, []);
+
+  const fitToSheet = useCallback(
+    (contours: PanelDraftContour[]) => {
+      const bounds = computeSheetBounds(contours);
+      fitToBounds(bounds, 48);
     },
-    [],
+    [fitToBounds],
   );
 
-  // Auto-fit when switching active panel or project
-  const lastFittedKeyRef = useRef<string>('');
+  const fitToActivePiece = useCallback(
+    (contour: PanelDraftContour | null) => {
+      if (!contour) return;
+      fitToBounds(computeContourWorldBounds(contour), Math.max(40, contour.seamAllowanceMm + 30));
+    },
+    [fitToBounds],
+  );
+
+  // Auto-fit entire big sheet ONLY when project changes (or first entering Draft);
+  // switching active piece on the sheet keeps the camera calm without jarring jumps!
+  const lastFittedProjectRef = useRef<string>('');
   useEffect(() => {
-    if (!activeContour || !ir) return;
-    const key = `${ir.project}:${activeContour.panelName}`;
-    if (lastFittedKeyRef.current !== key) {
-      lastFittedKeyRef.current = key;
+    if (!ir || orderedContours.length === 0) return;
+    const projectKey = `${ir.project.name}:${panelNames.join(',')}`;
+    if (lastFittedProjectRef.current !== projectKey) {
+      lastFittedProjectRef.current = projectKey;
       setSelectedNodeId(null);
       setSelectedSegmentId(null);
       setStatusMessage(null);
-      fitToContour(activeContour);
+      fitToSheet(orderedContours);
     }
-  }, [activeContour, ir, fitToContour]);
+  }, [ir, panelNames, orderedContours, fitToSheet]);
+
+  // Clear per-piece node/segment selection when switching active piece on the sheet
+  const prevActivePanelRef = useRef<string | null>(activePanelName);
+  useEffect(() => {
+    if (prevActivePanelRef.current !== activePanelName) {
+      prevActivePanelRef.current = activePanelName;
+      setSelectedNodeId(null);
+      setSelectedSegmentId(null);
+      setHoveredSegmentId(null);
+      setStatusMessage(null);
+    }
+  }, [activePanelName]);
 
   const panel = activePanelName && ir ? ir.panels[activePanelName] : null;
   const nodeMap = useMemo(
@@ -195,8 +358,8 @@ export function PatternDraftPanel({
     [activeContour],
   );
 
-  // Convert client pointer coordinates -> panel-local mm coordinates (Y upward)
-  const clientToLocalMm = useCallback((clientX: number, clientY: number): Point2D => {
+  // Convert client pointer -> global sheet mm coordinates (Y upward)
+  const clientToWorldMm = useCallback((clientX: number, clientY: number): Point2D => {
     const el = stageRef.current;
     if (!el) return { x: 0, y: 0 };
     const rect = el.getBoundingClientRect();
@@ -208,7 +371,19 @@ export function PatternDraftPanel({
     return { x, y };
   }, []);
 
-  // SVG viewBox mapped directly from camera { cx, cy, zoom } where SVG Y = -localY
+  // Convert client pointer -> active panel-local mm coordinates (Y upward)
+  const clientToLocalMm = useCallback(
+    (clientX: number, clientY: number): Point2D => {
+      const world = clientToWorldMm(clientX, clientY);
+      return {
+        x: world.x - activeOriginRef.current.x,
+        y: world.y - activeOriginRef.current.y,
+      };
+    },
+    [clientToWorldMm],
+  );
+
+  // SVG viewBox mapped directly from global sheet camera { cx, cy, zoom } where SVG Y = -worldY
   const viewBox = useMemo(() => {
     const vw = stageSize.width / camera.zoom;
     const vh = stageSize.height / camera.zoom;
@@ -217,7 +392,7 @@ export function PatternDraftPanel({
     return { minX, minY, width: vw, height: vh };
   }, [stageSize, camera]);
 
-  const invZoom = 1 / Math.max(0.2, camera.zoom);
+  const invZoom = 1 / Math.max(0.18, camera.zoom);
 
   // Start interactive drag for anchor nodes, cubic Bézier handles, dart apex/width, or canvas pan
   const startDrag = useCallback(
@@ -256,7 +431,6 @@ export function PatternDraftPanel({
 
       if (!baseContour || !activeContour) return;
       const startOverrides = cloneDraftOverrides(overrides);
-      const startLocal = clientToLocalMm(e.clientX, e.clientY);
       const startNode =
         target.kind === 'node' ? activeContour.nodes.find((n) => n.id === target.nodeId) : null;
       const startDart =
@@ -277,7 +451,9 @@ export function PatternDraftPanel({
       document.body.style.cursor = 'crosshair';
       document.body.style.userSelect = 'none';
 
-      const computeNext = (ev: PointerEvent): { next: PatternDraftOverrides; label: string; status: string } | null => {
+      const computeNext = (
+        ev: PointerEvent,
+      ): { next: PatternDraftOverrides; label: string; status: string } | null => {
         const cur = clientToLocalMm(ev.clientX, ev.clientY);
         const effMirror = mirrorSymmetry && activeContour.symmetric;
 
@@ -288,7 +464,14 @@ export function PatternDraftPanel({
             if (Math.abs(cur.x - startNode.x) >= Math.abs(cur.y - startNode.y)) ny = startNode.y;
             else nx = startNode.x;
           }
-          const next = setAnchorNodePosition(baseContour, startOverrides, target.nodeId, nx, ny, effMirror);
+          const next = setAnchorNodePosition(
+            baseContour,
+            startOverrides,
+            target.nodeId,
+            nx,
+            ny,
+            effMirror,
+          );
           const dx = nx - startNode.baseX;
           const dy = ny - startNode.baseY;
           return {
@@ -352,7 +535,6 @@ export function PatternDraftPanel({
           };
         }
 
-        void startLocal;
         return null;
       };
 
@@ -391,7 +573,7 @@ export function PatternDraftPanel({
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    const before = clientToLocalMm(e.clientX, e.clientY);
+    const before = clientToWorldMm(e.clientX, e.clientY);
     const el = stageRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -399,7 +581,7 @@ export function PatternDraftPanel({
     const sy = e.clientY - rect.top;
 
     setCamera((prev) => {
-      const nextZoom = Math.max(0.22, Math.min(6.0, prev.zoom * factor));
+      const nextZoom = Math.max(0.18, Math.min(6.0, prev.zoom * factor));
       const nextCx = before.x - (sx - rect.width * 0.5) / nextZoom;
       const nextCy = before.y + (sy - rect.height * 0.5) / nextZoom;
       return { cx: nextCx, cy: nextCy, zoom: nextZoom };
@@ -429,7 +611,6 @@ export function PatternDraftPanel({
     const startOv = pOv.nodes[seg.startNodeId] ?? { dx: 0, dy: 0 };
     const endOv = pOv.nodes[seg.endNodeId] ?? { dx: 0, dy: 0 };
 
-    // Set straight 1/3 - 2/3 handles (or slight outward bow if already straight)
     const wantStraight = seg.curved;
     const tC1: Point2D = {
       x: start.x + (end.x - start.x) / 3,
@@ -464,7 +645,7 @@ export function PatternDraftPanel({
     });
   };
 
-  // Seams touching this active panel for live Walk-Seam readout
+  // Seams touching this active panel for live Walk-Seam readout & cross-piece edge highlighting
   const panelSeams = useMemo(() => {
     if (!seamWalk || !activePanelName) return [];
     return seamWalk.seams.filter(
@@ -472,52 +653,74 @@ export function PatternDraftPanel({
     );
   }, [seamWalk, activePanelName]);
 
-  // Build seam-allowance outer cut polygon path in local drafting coords (svgY = -localY)
+  // Resolve currently highlighted seam (either hovered Walk Seam chip or hovered edge belonging to a seam)
+  const highlightedSeam = useMemo(() => {
+    if (!seamWalk) return null;
+    if (hoveredSeamName) {
+      return seamWalk.seams.find((s) => s.seamName === hoveredSeamName) ?? null;
+    }
+    if (hoveredSegmentId && activeContour) {
+      const seg = activeContour.segments.find((s) => s.id === hoveredSegmentId);
+      if (seg?.edgeName) {
+        return (
+          panelSeams.find(
+            (s) =>
+              (s.panelA === activeContour.panelName && s.edgeA === seg.edgeName) ||
+              (s.panelB === activeContour.panelName && s.edgeB === seg.edgeName),
+          ) ?? null
+        );
+      }
+    }
+    return null;
+  }, [seamWalk, hoveredSeamName, hoveredSegmentId, activeContour, panelSeams]);
+
   const cutOutlinePathD = useMemo(() => {
-    if (!panel || !activeContour || !showSA || activeContour.seamAllowanceMm <= 0) return null;
-    const ox = activeContour.originX;
-    const oy = activeContour.originY;
-    if (panel.outline.length < 3) return null;
-    return (
-      panel.outline
-        .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${(pt.x - ox).toFixed(2)} ${(-(pt.y - oy)).toFixed(2)}`)
-        .join(' ') + ' Z'
-    );
+    if (!panel || !activeContour || !showSA) return null;
+    return buildCutOutlinePathD(panel, activeContour);
   }, [panel, activeContour, showSA]);
 
-  // Build filled net contour path
-  const netContourPathD = useMemo(() => {
-    if (!activeContour || activeContour.segments.length === 0) return '';
-    const parts: string[] = [];
-    activeContour.segments.forEach((seg, idx) => {
-      const s = nodeMap.get(seg.startNodeId);
-      const e = nodeMap.get(seg.endNodeId);
-      if (!s || !e) return;
-      if (idx === 0) parts.push(`M ${s.x.toFixed(2)} ${(-s.y).toFixed(2)}`);
-      if (seg.curved) {
-        parts.push(
-          `C ${seg.c1.x.toFixed(2)} ${(-seg.c1.y).toFixed(2)}, ${seg.c2.x.toFixed(2)} ${(-seg.c2.y).toFixed(2)}, ${e.x.toFixed(2)} ${(-e.y).toFixed(2)}`,
-        );
-      } else {
-        parts.push(`L ${e.x.toFixed(2)} ${(-e.y).toFixed(2)}`);
-      }
-    });
-    parts.push('Z');
-    return parts.join(' ');
-  }, [activeContour, nodeMap]);
+  const netContourPathD = useMemo(
+    () => (activeContour ? buildNetContourPathD(activeContour) : ''),
+    [activeContour],
+  );
 
   const selectedSegment: DraftCurveSegment | null =
     activeContour?.segments.find((s) => s.id === selectedSegmentId) ?? null;
+
+  const renderPanelFoldLine = (p: CompiledPanel | undefined, contour: PanelDraftContour) => {
+    const foldPts = p?.namedEdges?.fold_line;
+    if (!foldPts || foldPts.length < 2) return null;
+    const ox = contour.originX;
+    const oy = contour.originY;
+    const d = foldPts
+      .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${(pt.x - ox).toFixed(2)} ${(-(pt.y - oy)).toFixed(2)}`)
+      .join(' ');
+    return (
+      <path
+        d={d}
+        fill="none"
+        stroke="#2563eb"
+        strokeWidth={1.3 * invZoom}
+        strokeDasharray={`${6 * invZoom} ${4 * invZoom}`}
+        strokeOpacity={0.75}
+        pointerEvents="none"
+      />
+    );
+  };
 
   return (
     <div className="draft-panel">
       {/* Top solid drafting toolbar */}
       <div className="draft-toolbar">
         <div className="draft-toolbar-group">
-          <span className="draft-plugin-badge" title="Powered by @lunarstitch/plugin-pattern-editor">
-            ✎ Pattern Draft
+          <span className="draft-plugin-badge" title="Unified 2D Pattern Drafting Sheet">
+            ✎ Draft Sheet
           </span>
-          <div className="draft-piece-tabs" role="tablist" aria-label="Select pattern piece to draft">
+          <div
+            className="draft-piece-tabs"
+            role="tablist"
+            aria-label="Select active pattern piece on drafting sheet"
+          >
             {panelNames.map((pName) => {
               const active = pName === activePanelName;
               const mod = Boolean(
@@ -534,6 +737,8 @@ export function PatternDraftPanel({
                   aria-selected={active}
                   className={`draft-piece-tab ${active ? 'active' : ''}`}
                   onClick={() => onSelectPanel(pName)}
+                  onDoubleClick={() => fitToActivePiece(allContours[pName] ?? null)}
+                  title={`Click to edit ${humanize(pName)} on sheet · Double-click to zoom in`}
                 >
                   <span>{humanize(pName)}</span>
                   {mod && <span className="draft-piece-dot" aria-label="Modified" />}
@@ -591,7 +796,7 @@ export function PatternDraftPanel({
             <button
               type="button"
               className="draft-tool-btn"
-              onClick={() => setCamera((c) => ({ ...c, zoom: Math.max(0.22, c.zoom * 0.82) }))}
+              onClick={() => setCamera((c) => ({ ...c, zoom: Math.max(0.18, c.zoom * 0.82) }))}
               title="Zoom out"
               aria-label="Zoom out"
             >
@@ -600,11 +805,21 @@ export function PatternDraftPanel({
             <button
               type="button"
               className="draft-tool-btn"
-              onClick={() => fitToContour(activeContour)}
-              title="Fit piece to drafting table"
+              onClick={() => fitToSheet(orderedContours)}
+              title="Fit all pattern pieces on the drafting sheet"
             >
-              Fit
+              Fit All
             </button>
+            {activeContour && orderedContours.length > 1 && (
+              <button
+                type="button"
+                className="draft-tool-btn"
+                onClick={() => fitToActivePiece(activeContour)}
+                title={`Zoom closely into ${humanize(activeContour.panelName)}`}
+              >
+                Focus
+              </button>
+            )}
             <button
               type="button"
               className="draft-tool-btn"
@@ -631,7 +846,7 @@ export function PatternDraftPanel({
             type="button"
             className={`draft-tool-btn ${show3DPreview ? 'active' : ''}`}
             onClick={onToggle3DPreview}
-            title="Show live 3D garment/bag preview alongside the drafting table"
+            title="Show live 3D garment/bag preview alongside the drafting sheet"
           >
             Live 3D
           </button>
@@ -647,7 +862,7 @@ export function PatternDraftPanel({
         </div>
       </div>
 
-      {/* Main Vector Drafting Mat */}
+      {/* Main Unified Vector Drafting Sheet (ALL pattern pieces on one continuous mm paper!) */}
       <div
         ref={stageRef}
         className="draft-canvas-stage"
@@ -666,12 +881,12 @@ export function PatternDraftPanel({
           }
         }}
       >
-        {activeContour ? (
+        {orderedContours.length > 0 ? (
           <svg
             className="draft-svg"
             viewBox={`${viewBox.minX.toFixed(2)} ${viewBox.minY.toFixed(2)} ${viewBox.width.toFixed(2)} ${viewBox.height.toFixed(2)}`}
             preserveAspectRatio="xMidYMid meet"
-            aria-label={`2D Pattern Draft Canvas for ${activeContour.panelName}`}
+            aria-label={`Unified 2D Pattern Draft Sheet (${orderedContours.length} pieces)`}
           >
             <defs>
               <pattern id="draft-grid-10" width="10" height="10" patternUnits="userSpaceOnUse">
@@ -693,319 +908,502 @@ export function PatternDraftPanel({
               </pattern>
             </defs>
 
-            {/* Full-viewport drafting paper & millimeter grid */}
+            {/* Continuous full-sheet drafting paper & millimeter grid */}
             <rect
               data-draft-bg="true"
-              x={viewBox.minX - 2000}
-              y={viewBox.minY - 2000}
-              width={viewBox.width + 4000}
-              height={viewBox.height + 4000}
+              x={viewBox.minX - 4000}
+              y={viewBox.minY - 4000}
+              width={viewBox.width + 8000}
+              height={viewBox.height + 8000}
               fill={showGrid ? 'url(#draft-grid-50)' : '#faf6ef'}
             />
 
-            {/* Subtle symmetry centerline guide on symmetric pieces */}
-            {activeContour.symmetric && (() => {
-              const b = computePanelBounds(activeContour);
-              const midX = (b.minX + b.maxX) * 0.5;
-              return (
-                <line
-                  x1={midX}
-                  y1={-(b.maxY + 24)}
-                  x2={midX}
-                  y2={-(b.minY - 24)}
-                  stroke="rgba(180, 83, 9, 0.25)"
-                  strokeWidth={1 * invZoom}
-                  strokeDasharray={`${5 * invZoom} ${4 * invZoom}`}
-                  pointerEvents="none"
-                />
-              );
-            })()}
+            {/* 1. Sibling Pattern Pieces laid out at their exact global sheet positions (click any to edit!) */}
+            {siblingContours.map((sib) => {
+              const sibPanel = ir?.panels[sib.panelName];
+              const sibCutD = showSA ? buildCutOutlinePathD(sibPanel, sib) : null;
+              const sibNetD = buildNetContourPathD(sib);
+              const sibBounds = computePanelLocalBounds(sib);
+              const sibMidX = (sibBounds.minX + sibBounds.maxX) * 0.5;
+              const sibMidY = (sibBounds.minY + sibBounds.maxY) * 0.5;
+              const isHoverSib = hoveredSiblingPanel === sib.panelName;
+              const sibNodeMap = new Map(sib.nodes.map((n) => [n.id, n]));
 
-            {/* Outer cut contour (seam allowance) */}
-            {cutOutlinePathD && (
-              <path
-                d={cutOutlinePathD}
-                fill="rgba(255, 255, 255, 0.52)"
-                stroke="#64748b"
-                strokeWidth={1.2 * invZoom}
-                strokeDasharray={`${5 * invZoom} ${3.5 * invZoom}`}
-                pointerEvents="none"
-              />
-            )}
+              // Check if highlighted Walk-Seam targets an edge on this sibling piece!
+              const partnerEdgeName =
+                highlightedSeam && highlightedSeam.panelA === sib.panelName
+                  ? highlightedSeam.edgeA
+                  : highlightedSeam && highlightedSeam.panelB === sib.panelName
+                    ? highlightedSeam.edgeB
+                    : null;
+              const partnerColor = highlightedSeam ? seamStatusColor(highlightedSeam.status) : null;
 
-            {/* Net sew interior fill */}
-            <path
-              d={netContourPathD}
-              fill="rgba(216, 164, 99, 0.10)"
-              stroke="none"
-              pointerEvents="none"
-            />
-
-            {/* Clickable & hoverable individual Bézier / line edges */}
-            {activeContour.segments.map((seg) => {
-              const s = nodeMap.get(seg.startNodeId);
-              const e = nodeMap.get(seg.endNodeId);
-              if (!s || !e) return null;
-              const d = seg.curved
-                ? `M ${s.x.toFixed(2)} ${(-s.y).toFixed(2)} C ${seg.c1.x.toFixed(2)} ${(-seg.c1.y).toFixed(2)}, ${seg.c2.x.toFixed(2)} ${(-seg.c2.y).toFixed(2)}, ${e.x.toFixed(2)} ${(-e.y).toFixed(2)}`
-                : `M ${s.x.toFixed(2)} ${(-s.y).toFixed(2)} L ${e.x.toFixed(2)} ${(-e.y).toFixed(2)}`;
-              const isSelected = selectedSegmentId === seg.id;
-              const isHovered = hoveredSegmentId === seg.id;
-              const { mid, outwardNormal } = cubicMidpointAndNormal(s, seg.c1, seg.c2, e, seg.curved);
-              const labelDist = (showSA ? activeContour.seamAllowanceMm : 0) + 15 * invZoom;
-
-              return (
-                <g key={seg.id}>
-                  {/* Wide transparent hit area for clicking edges */}
-                  <path
-                    data-draft-edge={seg.id}
-                    d={d}
-                    fill="none"
-                    stroke="transparent"
-                    strokeWidth={14 * invZoom}
-                    style={{ cursor: 'pointer' }}
-                    onMouseEnter={() => setHoveredSegmentId(seg.id)}
-                    onMouseLeave={() => setHoveredSegmentId((cur) => (cur === seg.id ? null : cur))}
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      setSelectedSegmentId(seg.id);
-                      setStatusMessage(`${seg.label} · ${seg.lengthMm.toFixed(1)}mm${seg.curved ? ' (Bézier curve)' : ' (Straight — drag ○ handles to curve)'}`);
-                    }}
-                  />
-                  {/* Visible edge stroke */}
-                  <path
-                    d={d}
-                    fill="none"
-                    stroke={isSelected ? '#d97706' : isHovered ? '#0284c7' : '#0f172a'}
-                    strokeWidth={(isSelected || isHovered ? 2.5 : 1.75) * invZoom}
-                    strokeLinecap="round"
-                    pointerEvents="none"
-                  />
-                  {/* Millimeter length badge */}
-                  {showLengths && seg.lengthMm >= 18 && (
-                    <text
-                      x={mid.x + outwardNormal.x * labelDist}
-                      y={-(mid.y + outwardNormal.y * labelDist)}
-                      textAnchor="middle"
-                      dominantBaseline="central"
-                      fontSize={10.5 * invZoom}
-                      fontFamily="var(--mono)"
-                      fontWeight={isSelected ? 700 : 500}
-                      fill={isSelected ? '#b45309' : '#475569'}
-                      pointerEvents="none"
-                    >
-                      {seg.lengthMm.toFixed(0)}mm
-                    </text>
-                  )}
-                </g>
-              );
-            })}
-
-            {/* Editable Darts (V-legs + draggable magenta apex & width handles) */}
-            {activeContour.darts.map((dart) => {
-              const perpX = -Math.sin(dart.angleRad);
-              const perpY = Math.cos(dart.angleRad);
-              const halfW = dart.widthMm * 0.5;
-              const legLx = dart.baseX + perpX * halfW;
-              const legLy = dart.baseY + perpY * halfW;
-              const legRx = dart.baseX - perpX * halfW;
-              const legRy = dart.baseY - perpY * halfW;
-              const apexR = 6.2 * invZoom;
-              const legR = 4.6 * invZoom;
-
-              return (
-                <g key={dart.name} data-draft-dart={dart.name}>
-                  {/* Dart fold centerline */}
-                  <line
-                    x1={dart.baseX}
-                    y1={-dart.baseY}
-                    x2={dart.apexX}
-                    y2={-dart.apexY}
-                    stroke="#c026d3"
-                    strokeWidth={1.1 * invZoom}
-                    strokeDasharray={`${4 * invZoom} ${3 * invZoom}`}
-                    pointerEvents="none"
-                  />
-                  {/* Dart stitching legs */}
-                  <path
-                    d={`M ${legLx.toFixed(2)} ${(-legLy).toFixed(2)} L ${dart.apexX.toFixed(2)} ${(-dart.apexY).toFixed(2)} L ${legRx.toFixed(2)} ${(-legRy).toFixed(2)}`}
-                    fill="rgba(192, 38, 211, 0.10)"
-                    stroke="#c026d3"
-                    strokeWidth={1.8 * invZoom}
-                    pointerEvents="none"
-                  />
-                  {/* Left/Right intake width handles */}
-                  <circle
-                    data-draft-dart-width={`${dart.name}:left`}
-                    cx={legLx}
-                    cy={-legLy}
-                    r={legR}
-                    fill="#ffffff"
-                    stroke="#c026d3"
-                    strokeWidth={1.6 * invZoom}
-                    style={{ cursor: 'ew-resize' }}
-                    onPointerDown={(e) =>
-                      startDrag(e, { kind: 'dart_width', dartName: dart.name, sign: 1 })
-                    }
-                  >
-                    <title>Drag to widen/narrow dart {dart.name} ({dart.widthMm.toFixed(1)}mm)</title>
-                  </circle>
-                  <circle
-                    data-draft-dart-width={`${dart.name}:right`}
-                    cx={legRx}
-                    cy={-legRy}
-                    r={legR}
-                    fill="#ffffff"
-                    stroke="#c026d3"
-                    strokeWidth={1.6 * invZoom}
-                    style={{ cursor: 'ew-resize' }}
-                    onPointerDown={(e) =>
-                      startDrag(e, { kind: 'dart_width', dartName: dart.name, sign: -1 })
-                    }
-                  >
-                    <title>Drag to widen/narrow dart {dart.name} ({dart.widthMm.toFixed(1)}mm)</title>
-                  </circle>
-                  {/* Draggable Dart Apex Diamond */}
-                  <polygon
-                    data-draft-dart-apex={dart.name}
-                    points={`${dart.apexX},${-dart.apexY - apexR} ${dart.apexX + apexR},${-dart.apexY} ${dart.apexX},${-dart.apexY + apexR} ${dart.apexX - apexR},${-dart.apexY}`}
-                    fill="#d946ef"
-                    stroke="#ffffff"
-                    strokeWidth={1.5 * invZoom}
-                    style={{ cursor: 'move' }}
-                    onPointerDown={(e) =>
-                      startDrag(e, { kind: 'dart_apex', dartName: dart.name })
-                    }
-                  >
-                    <title>Drag dart apex {dart.name} (length {dart.lengthMm.toFixed(0)}mm)</title>
-                  </polygon>
-                </g>
-              );
-            })}
-
-            {/* Cubic Bézier Tangent Arms & Draggable Curve Handles (○) */}
-            {activeContour.segments.map((seg) => {
-              const showForThis =
-                selectedSegmentId === seg.id || (showAllHandles && seg.curved);
-              if (!showForThis) return null;
-              const s = nodeMap.get(seg.startNodeId);
-              const e = nodeMap.get(seg.endNodeId);
-              if (!s || !e) return null;
-              const hr = 4.8 * invZoom;
-              const hitR = 11 * invZoom;
-
-              return (
-                <g key={`bez-${seg.id}`} data-draft-bezier={seg.id}>
-                  <line
-                    x1={s.x}
-                    y1={-s.y}
-                    x2={seg.c1.x}
-                    y2={-seg.c1.y}
-                    stroke="#0284c7"
-                    strokeWidth={1.15 * invZoom}
-                    strokeOpacity={0.75}
-                    pointerEvents="none"
-                  />
-                  <line
-                    x1={e.x}
-                    y1={-e.y}
-                    x2={seg.c2.x}
-                    y2={-seg.c2.y}
-                    stroke="#0284c7"
-                    strokeWidth={1.15 * invZoom}
-                    strokeOpacity={0.75}
-                    pointerEvents="none"
-                  />
-                  {/* Handle C1 */}
-                  <g
-                    data-draft-handle={`${seg.id}:c1`}
-                    style={{ cursor: 'grab' }}
-                    onPointerDown={(ev) =>
-                      startDrag(ev, {
-                        kind: 'handle',
-                        segmentId: seg.id,
-                        slot: 'c1',
-                        label: seg.label,
-                      })
-                    }
-                  >
-                    <title>Drag Bézier handle C1 for {seg.label}</title>
-                    <circle cx={seg.c1.x} cy={-seg.c1.y} r={hitR} fill="transparent" />
-                    <circle
-                      cx={seg.c1.x}
-                      cy={-seg.c1.y}
-                      r={hr}
-                      fill="#ffffff"
-                      stroke="#0284c7"
-                      strokeWidth={1.7 * invZoom}
-                    />
-                  </g>
-                  {/* Handle C2 */}
-                  <g
-                    data-draft-handle={`${seg.id}:c2`}
-                    style={{ cursor: 'grab' }}
-                    onPointerDown={(ev) =>
-                      startDrag(ev, {
-                        kind: 'handle',
-                        segmentId: seg.id,
-                        slot: 'c2',
-                        label: seg.label,
-                      })
-                    }
-                  >
-                    <title>Drag Bézier handle C2 for {seg.label}</title>
-                    <circle cx={seg.c2.x} cy={-seg.c2.y} r={hitR} fill="transparent" />
-                    <circle
-                      cx={seg.c2.x}
-                      cy={-seg.c2.y}
-                      r={hr}
-                      fill="#ffffff"
-                      stroke="#0284c7"
-                      strokeWidth={1.7 * invZoom}
-                    />
-                  </g>
-                </g>
-              );
-            })}
-
-            {/* Draggable Anchor Vertices (□) */}
-            {activeContour.nodes.map((node) => {
-              const isSelected = selectedNodeId === node.id;
-              const half = (isSelected ? 5.8 : 4.8) * invZoom;
-              const hitHalf = 11 * invZoom;
               return (
                 <g
-                  key={node.id}
-                  data-draft-node={node.id}
-                  style={{ cursor: 'move' }}
-                  onPointerDown={(ev) =>
-                    startDrag(ev, { kind: 'node', nodeId: node.id, label: node.label })
+                  key={sib.panelName}
+                  data-draft-sibling={sib.panelName}
+                  transform={`translate(${sib.originX.toFixed(2)}, ${(-sib.originY).toFixed(2)})`}
+                  style={{ cursor: 'pointer' }}
+                  onMouseEnter={() => setHoveredSiblingPanel(sib.panelName)}
+                  onMouseLeave={() =>
+                    setHoveredSiblingPanel((cur) => (cur === sib.panelName ? null : cur))
                   }
+                  onPointerDown={(ev) => {
+                    if (ev.button !== 0) return;
+                    ev.stopPropagation();
+                    onSelectPanel(sib.panelName);
+                  }}
                 >
-                  <title>
-                    {node.label} ({node.x.toFixed(1)}, {node.y.toFixed(1)}mm) — Drag to move point
-                    (hold Shift to lock axis)
-                  </title>
-                  <rect
-                    x={node.x - hitHalf}
-                    y={-node.y - hitHalf}
-                    width={hitHalf * 2}
-                    height={hitHalf * 2}
-                    fill="transparent"
+                  <title>Click to edit {humanize(sib.panelName)} on this sheet</title>
+
+                  {/* Seam allowance outer cut contour */}
+                  {sibCutD && (
+                    <path
+                      d={sibCutD}
+                      fill="rgba(255, 255, 255, 0.36)"
+                      stroke="#94a3b8"
+                      strokeWidth={1.0 * invZoom}
+                      strokeDasharray={`${5 * invZoom} ${3.5 * invZoom}`}
+                    />
+                  )}
+
+                  {/* Net sew contour */}
+                  <path
+                    d={sibNetD}
+                    fill={isHoverSib ? 'rgba(2, 132, 199, 0.08)' : 'rgba(255, 255, 255, 0.68)'}
+                    stroke={isHoverSib ? '#0284c7' : '#64748b'}
+                    strokeWidth={(isHoverSib ? 1.85 : 1.35) * invZoom}
+                    strokeLinejoin="round"
                   />
-                  <rect
-                    x={node.x - half}
-                    y={-node.y - half}
-                    width={half * 2}
-                    height={half * 2}
-                    rx={1.5 * invZoom}
-                    fill={isSelected ? '#f59e0b' : '#ffffff'}
-                    stroke={isSelected ? '#78350f' : '#b45309'}
-                    strokeWidth={1.8 * invZoom}
-                  />
+
+                  {/* Diagonal fold guide on folded pieces */}
+                  {renderPanelFoldLine(sibPanel, sib)}
+
+                  {/* Subtle sibling darts */}
+                  {sib.darts.map((dart) => {
+                    const perpX = -Math.sin(dart.angleRad);
+                    const perpY = Math.cos(dart.angleRad);
+                    const halfW = dart.widthMm * 0.5;
+                    const legLx = dart.baseX + perpX * halfW;
+                    const legLy = dart.baseY + perpY * halfW;
+                    const legRx = dart.baseX - perpX * halfW;
+                    const legRy = dart.baseY - perpY * halfW;
+                    return (
+                      <path
+                        key={dart.name}
+                        d={`M ${legLx.toFixed(2)} ${(-legLy).toFixed(2)} L ${dart.apexX.toFixed(2)} ${(-dart.apexY).toFixed(2)} L ${legRx.toFixed(2)} ${(-legRy).toFixed(2)}`}
+                        fill="rgba(192, 38, 211, 0.06)"
+                        stroke="rgba(192, 38, 211, 0.45)"
+                        strokeWidth={1.2 * invZoom}
+                        pointerEvents="none"
+                      />
+                    );
+                  })}
+
+                  {/* Cross-piece Walk-Seam partner edge highlight! */}
+                  {partnerEdgeName &&
+                    partnerColor &&
+                    sib.segments
+                      .filter((seg) => seg.edgeName === partnerEdgeName)
+                      .map((seg) => {
+                        const segD = buildSegmentPathD(seg, sibNodeMap);
+                        if (!segD) return null;
+                        return (
+                          <path
+                            key={`partner-${seg.id}`}
+                            d={segD}
+                            fill="none"
+                            stroke={partnerColor}
+                            strokeWidth={3.4 * invZoom}
+                            strokeLinecap="round"
+                            pointerEvents="none"
+                          />
+                        );
+                      })}
+
+                  {/* Centered piece label */}
+                  <text
+                    x={sibMidX}
+                    y={-sibMidY}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize={11 * invZoom}
+                    fontWeight={isHoverSib ? 700 : 600}
+                    fill={isHoverSib ? '#0369a1' : '#64748b'}
+                    pointerEvents="none"
+                  >
+                    {humanize(sib.panelName)}
+                    {sib.modified ? ' •' : ''}
+                  </text>
                 </g>
               );
             })}
+
+            {/* 2. Active Editable Pattern Piece rendered ON TOP at its exact global sheet position */}
+            {activeContour && (
+              <g
+                data-draft-active-piece={activeContour.panelName}
+                transform={`translate(${activeContour.originX.toFixed(2)}, ${(-activeContour.originY).toFixed(2)})`}
+              >
+                {/* Subtle symmetry centerline guide on symmetric pieces */}
+                {activeContour.symmetric &&
+                  (() => {
+                    const b = computePanelLocalBounds(activeContour);
+                    const midX = (b.minX + b.maxX) * 0.5;
+                    return (
+                      <line
+                        x1={midX}
+                        y1={-(b.maxY + 20)}
+                        x2={midX}
+                        y2={-(b.minY - 20)}
+                        stroke="rgba(180, 83, 9, 0.25)"
+                        strokeWidth={1 * invZoom}
+                        strokeDasharray={`${5 * invZoom} ${4 * invZoom}`}
+                        pointerEvents="none"
+                      />
+                    );
+                  })()}
+
+                {/* Outer cut contour (seam allowance) */}
+                {cutOutlinePathD && (
+                  <path
+                    d={cutOutlinePathD}
+                    fill="rgba(255, 255, 255, 0.58)"
+                    stroke="#64748b"
+                    strokeWidth={1.2 * invZoom}
+                    strokeDasharray={`${5 * invZoom} ${3.5 * invZoom}`}
+                    pointerEvents="none"
+                  />
+                )}
+
+                {/* Net sew interior fill */}
+                <path
+                  d={netContourPathD}
+                  fill="rgba(216, 164, 99, 0.13)"
+                  stroke="none"
+                  pointerEvents="none"
+                />
+
+                {/* Diagonal fold guide on folded pieces */}
+                {renderPanelFoldLine(panel ?? undefined, activeContour)}
+
+                {/* Subtle active piece title watermark centered inside piece */}
+                {(() => {
+                  const b = computePanelLocalBounds(activeContour);
+                  if (b.maxY - b.minY < 32) return null;
+                  return (
+                    <text
+                      x={(b.minX + b.maxX) * 0.5}
+                      y={-((b.minY + b.maxY) * 0.5)}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fontSize={11.5 * invZoom}
+                      fontWeight={700}
+                      fill="rgba(120, 53, 15, 0.34)"
+                      pointerEvents="none"
+                    >
+                      {humanize(activeContour.panelName)}
+                    </text>
+                  );
+                })()}
+
+                {/* Clickable & hoverable individual Bézier / line edges */}
+                {activeContour.segments.map((seg) => {
+                  const s = nodeMap.get(seg.startNodeId);
+                  const e = nodeMap.get(seg.endNodeId);
+                  const d = buildSegmentPathD(seg, nodeMap);
+                  if (!s || !e || !d) return null;
+                  const isSelected = selectedSegmentId === seg.id;
+                  const isHovered = hoveredSegmentId === seg.id;
+                  const isWalkHighlighted =
+                    Boolean(highlightedSeam) &&
+                    ((highlightedSeam!.panelA === activeContour.panelName &&
+                      highlightedSeam!.edgeA === seg.edgeName) ||
+                      (highlightedSeam!.panelB === activeContour.panelName &&
+                        highlightedSeam!.edgeB === seg.edgeName));
+                  const { mid, outwardNormal } = cubicMidpointAndNormal(
+                    s,
+                    seg.c1,
+                    seg.c2,
+                    e,
+                    seg.curved,
+                  );
+                  const labelDist = (showSA ? activeContour.seamAllowanceMm : 0) + 15 * invZoom;
+
+                  const strokeColor = isWalkHighlighted
+                    ? seamStatusColor(highlightedSeam!.status)
+                    : isSelected
+                      ? '#d97706'
+                      : isHovered
+                        ? '#0284c7'
+                        : '#0f172a';
+
+                  return (
+                    <g key={seg.id}>
+                      {/* Wide transparent hit area for clicking edges */}
+                      <path
+                        data-draft-edge={seg.id}
+                        d={d}
+                        fill="none"
+                        stroke="transparent"
+                        strokeWidth={14 * invZoom}
+                        style={{ cursor: 'pointer' }}
+                        onMouseEnter={() => setHoveredSegmentId(seg.id)}
+                        onMouseLeave={() =>
+                          setHoveredSegmentId((cur) => (cur === seg.id ? null : cur))
+                        }
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setSelectedSegmentId(seg.id);
+                          setStatusMessage(
+                            `${seg.label} · ${seg.lengthMm.toFixed(1)}mm${seg.curved ? ' (Bézier curve)' : ' (Straight — drag ○ handles to curve)'}`,
+                          );
+                        }}
+                      />
+                      {/* Visible edge stroke */}
+                      <path
+                        d={d}
+                        fill="none"
+                        stroke={strokeColor}
+                        strokeWidth={
+                          (isWalkHighlighted ? 3.2 : isSelected || isHovered ? 2.5 : 1.75) * invZoom
+                        }
+                        strokeLinecap="round"
+                        pointerEvents="none"
+                      />
+                      {/* Millimeter length badge */}
+                      {showLengths && seg.lengthMm >= 18 && (
+                        <text
+                          x={mid.x + outwardNormal.x * labelDist}
+                          y={-(mid.y + outwardNormal.y * labelDist)}
+                          textAnchor="middle"
+                          dominantBaseline="central"
+                          fontSize={10.5 * invZoom}
+                          fontFamily="var(--mono)"
+                          fontWeight={isSelected || isWalkHighlighted ? 700 : 500}
+                          fill={
+                            isWalkHighlighted
+                              ? seamStatusColor(highlightedSeam!.status)
+                              : isSelected
+                                ? '#b45309'
+                                : '#475569'
+                          }
+                          pointerEvents="none"
+                        >
+                          {seg.lengthMm.toFixed(0)}mm
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
+
+                {/* Editable Darts (V-legs + draggable magenta apex & width handles) */}
+                {activeContour.darts.map((dart) => {
+                  const perpX = -Math.sin(dart.angleRad);
+                  const perpY = Math.cos(dart.angleRad);
+                  const halfW = dart.widthMm * 0.5;
+                  const legLx = dart.baseX + perpX * halfW;
+                  const legLy = dart.baseY + perpY * halfW;
+                  const legRx = dart.baseX - perpX * halfW;
+                  const legRy = dart.baseY - perpY * halfW;
+                  const apexR = 6.2 * invZoom;
+                  const legR = 4.6 * invZoom;
+
+                  return (
+                    <g key={dart.name} data-draft-dart={dart.name}>
+                      <line
+                        x1={dart.baseX}
+                        y1={-dart.baseY}
+                        x2={dart.apexX}
+                        y2={-dart.apexY}
+                        stroke="#c026d3"
+                        strokeWidth={1.1 * invZoom}
+                        strokeDasharray={`${4 * invZoom} ${3 * invZoom}`}
+                        pointerEvents="none"
+                      />
+                      <path
+                        d={`M ${legLx.toFixed(2)} ${(-legLy).toFixed(2)} L ${dart.apexX.toFixed(2)} ${(-dart.apexY).toFixed(2)} L ${legRx.toFixed(2)} ${(-legRy).toFixed(2)}`}
+                        fill="rgba(192, 38, 211, 0.10)"
+                        stroke="#c026d3"
+                        strokeWidth={1.8 * invZoom}
+                        pointerEvents="none"
+                      />
+                      <circle
+                        data-draft-dart-width={`${dart.name}:left`}
+                        cx={legLx}
+                        cy={-legLy}
+                        r={legR}
+                        fill="#ffffff"
+                        stroke="#c026d3"
+                        strokeWidth={1.6 * invZoom}
+                        style={{ cursor: 'ew-resize' }}
+                        onPointerDown={(e) =>
+                          startDrag(e, { kind: 'dart_width', dartName: dart.name, sign: 1 })
+                        }
+                      >
+                        <title>
+                          Drag to widen/narrow dart {dart.name} ({dart.widthMm.toFixed(1)}mm)
+                        </title>
+                      </circle>
+                      <circle
+                        data-draft-dart-width={`${dart.name}:right`}
+                        cx={legRx}
+                        cy={-legRy}
+                        r={legR}
+                        fill="#ffffff"
+                        stroke="#c026d3"
+                        strokeWidth={1.6 * invZoom}
+                        style={{ cursor: 'ew-resize' }}
+                        onPointerDown={(e) =>
+                          startDrag(e, { kind: 'dart_width', dartName: dart.name, sign: -1 })
+                        }
+                      >
+                        <title>
+                          Drag to widen/narrow dart {dart.name} ({dart.widthMm.toFixed(1)}mm)
+                        </title>
+                      </circle>
+                      <polygon
+                        data-draft-dart-apex={dart.name}
+                        points={`${dart.apexX},${-dart.apexY - apexR} ${dart.apexX + apexR},${-dart.apexY} ${dart.apexX},${-dart.apexY + apexR} ${dart.apexX - apexR},${-dart.apexY}`}
+                        fill="#d946ef"
+                        stroke="#ffffff"
+                        strokeWidth={1.5 * invZoom}
+                        style={{ cursor: 'move' }}
+                        onPointerDown={(e) =>
+                          startDrag(e, { kind: 'dart_apex', dartName: dart.name })
+                        }
+                      >
+                        <title>
+                          Drag dart apex {dart.name} (length {dart.lengthMm.toFixed(0)}mm)
+                        </title>
+                      </polygon>
+                    </g>
+                  );
+                })}
+
+                {/* Cubic Bézier Tangent Arms & Draggable Curve Handles (○) */}
+                {activeContour.segments.map((seg) => {
+                  const showForThis =
+                    selectedSegmentId === seg.id || (showAllHandles && seg.curved);
+                  if (!showForThis) return null;
+                  const s = nodeMap.get(seg.startNodeId);
+                  const e = nodeMap.get(seg.endNodeId);
+                  if (!s || !e) return null;
+                  const hr = 4.8 * invZoom;
+                  const hitR = 11 * invZoom;
+
+                  return (
+                    <g key={`bez-${seg.id}`} data-draft-bezier={seg.id}>
+                      <line
+                        x1={s.x}
+                        y1={-s.y}
+                        x2={seg.c1.x}
+                        y2={-seg.c1.y}
+                        stroke="#0284c7"
+                        strokeWidth={1.15 * invZoom}
+                        strokeOpacity={0.75}
+                        pointerEvents="none"
+                      />
+                      <line
+                        x1={e.x}
+                        y1={-e.y}
+                        x2={seg.c2.x}
+                        y2={-seg.c2.y}
+                        stroke="#0284c7"
+                        strokeWidth={1.15 * invZoom}
+                        strokeOpacity={0.75}
+                        pointerEvents="none"
+                      />
+                      <g
+                        data-draft-handle={`${seg.id}:c1`}
+                        style={{ cursor: 'grab' }}
+                        onPointerDown={(ev) =>
+                          startDrag(ev, {
+                            kind: 'handle',
+                            segmentId: seg.id,
+                            slot: 'c1',
+                            label: seg.label,
+                          })
+                        }
+                      >
+                        <title>Drag Bézier handle C1 for {seg.label}</title>
+                        <circle cx={seg.c1.x} cy={-seg.c1.y} r={hitR} fill="transparent" />
+                        <circle
+                          cx={seg.c1.x}
+                          cy={-seg.c1.y}
+                          r={hr}
+                          fill="#ffffff"
+                          stroke="#0284c7"
+                          strokeWidth={1.7 * invZoom}
+                        />
+                      </g>
+                      <g
+                        data-draft-handle={`${seg.id}:c2`}
+                        style={{ cursor: 'grab' }}
+                        onPointerDown={(ev) =>
+                          startDrag(ev, {
+                            kind: 'handle',
+                            segmentId: seg.id,
+                            slot: 'c2',
+                            label: seg.label,
+                          })
+                        }
+                      >
+                        <title>Drag Bézier handle C2 for {seg.label}</title>
+                        <circle cx={seg.c2.x} cy={-seg.c2.y} r={hitR} fill="transparent" />
+                        <circle
+                          cx={seg.c2.x}
+                          cy={-seg.c2.y}
+                          r={hr}
+                          fill="#ffffff"
+                          stroke="#0284c7"
+                          strokeWidth={1.7 * invZoom}
+                        />
+                      </g>
+                    </g>
+                  );
+                })}
+
+                {/* Draggable Anchor Vertices (□) */}
+                {activeContour.nodes.map((node) => {
+                  const isSelected = selectedNodeId === node.id;
+                  const half = (isSelected ? 5.8 : 4.8) * invZoom;
+                  const hitHalf = 11 * invZoom;
+                  return (
+                    <g
+                      key={node.id}
+                      data-draft-node={node.id}
+                      style={{ cursor: 'move' }}
+                      onPointerDown={(ev) =>
+                        startDrag(ev, { kind: 'node', nodeId: node.id, label: node.label })
+                      }
+                    >
+                      <title>
+                        {node.label} ({node.x.toFixed(1)}, {node.y.toFixed(1)}mm) — Drag to move
+                        point (hold Shift to lock axis)
+                      </title>
+                      <rect
+                        x={node.x - hitHalf}
+                        y={-node.y - hitHalf}
+                        width={hitHalf * 2}
+                        height={hitHalf * 2}
+                        fill="transparent"
+                      />
+                      <rect
+                        x={node.x - half}
+                        y={-node.y - half}
+                        width={half * 2}
+                        height={half * 2}
+                        rx={1.5 * invZoom}
+                        fill={isSelected ? '#f59e0b' : '#ffffff'}
+                        stroke={isSelected ? '#78350f' : '#b45309'}
+                        strokeWidth={1.8 * invZoom}
+                      />
+                    </g>
+                  );
+                })}
+              </g>
+            )}
           </svg>
         ) : (
           <div className="draft-empty">Select a pattern piece to start drafting.</div>
@@ -1017,7 +1415,7 @@ export function PatternDraftPanel({
         <div className="draft-status-row">
           <span className="draft-status-text">
             {statusMessage ??
-              'Drag □ points, ○ Bézier curve handles, or ◆ dart apex · Click any edge to inspect/curve · Scroll to zoom'}
+              'All pieces shown on one drafting sheet · Click any piece to edit □ points, ○ Bézier curves & ◆ darts · Scroll to zoom'}
           </span>
           {selectedSegment && (
             <button
@@ -1054,7 +1452,15 @@ export function PatternDraftPanel({
                   <div
                     key={s.seamName}
                     className={`walk-seam-chip status-${s.status}`}
-                    title={`${s.panelA}.${s.edgeA} (${s.lengthAMm}mm) ↔ ${s.panelB}.${s.edgeB} (${s.lengthBMm}mm)`}
+                    style={{ cursor: 'pointer' }}
+                    onMouseEnter={() => setHoveredSeamName(s.seamName)}
+                    onMouseLeave={() =>
+                      setHoveredSeamName((cur) => (cur === s.seamName ? null : cur))
+                    }
+                    onClick={() => {
+                      if (partnerPanel !== activePanelName) onSelectPanel(partnerPanel);
+                    }}
+                    title={`${s.panelA}.${s.edgeA} (${s.lengthAMm}mm) ↔ ${s.panelB}.${s.edgeB} (${s.lengthBMm}mm) · Hover to highlight both edges · Click to jump to ${humanize(partnerPanel)}`}
                   >
                     <span className="walk-seam-name">
                       {humanize(myEdge)} ↔ {humanize(partnerPanel)}
