@@ -84,11 +84,17 @@ docker run -d --name lunarstitch \
   lunarstitch:2.0.0-beta.1
 ```
 
-#### Configuring DeepSeek AI Co-Designer
+#### Configuring AI Co-Designer (DeepSeek, OpenAI-Compatible, Anthropic-Compatible & Ollama)
 
-You can connect DeepSeek AI in **either** of two ways:
-1. **In the browser UI (session-only)**: click **`✦ Co-Designer` → `⚙`** in the top-right corner and paste your DeepSeek API key (never written to disk; also supports custom OpenAI-compatible endpoints or local Ollama).
-2. **At container / server startup**: pass `-e DEEPSEEK_API_KEY=sk-...` (Docker) or copy [`apps/studio/.env.example`](apps/studio/.env.example) to `apps/studio/.env.local` (local source dev).
+LunarStitch supports multiple LLM runtimes in **`✦ Co-Designer` → `⚙`**:
+- **DeepSeek Harness (`DSH`, Full 25 Studio Tools)**: Server-proxied (no browser CORS), uses the **Anthropic-Messages** protocol and works with DeepSeek (`https://api.deepseek.com/anthropic`), official Anthropic (`https://api.anthropic.com`), or any Anthropic-compatible gateway via `Base URL`.
+- **OpenAI-Compatible**: `Direct DeepSeek API`, `OpenAI (Vision)`, `Local Ollama (Vision)`, or `Custom OpenAI-Compatible` (`/chat/completions` — OpenRouter, Qwen, SiliconFlow, vLLM, LM Studio).
+- **Anthropic / Claude-Compatible**: Direct Messages API (`/v1/messages`) with vision attachment support.
+- **Built-In Studio (Zero Key)**: Lightweight local pattern & color helper with no external API calls.
+
+You can configure keys in **either** of two ways:
+1. **In the browser UI**: click **`✦ Co-Designer` → `⚙`**, choose your runtime, and enter your endpoint/model/key.
+2. **At container / server startup**: pass `-e DEEPSEEK_API_KEY=sk-...` (or `-e ANTHROPIC_API_KEY=sk-...` + `-e ANTHROPIC_BASE_URL=...`) in Docker, or copy [`apps/studio/.env.example`](apps/studio/.env.example) to `apps/studio/.env.local`.
 
 ---
 

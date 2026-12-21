@@ -10,10 +10,13 @@ services:
     environment:
       LUNAR_NETWORK: "1"
       PORT: "4178"
-      # Optional: pre-configure DeepSeek API key for AI Co-Designer (leave empty for key-free 2D/3D studio)
+      # Optional: pre-configure DeepSeek or any Anthropic-compatible endpoint for full 25-tool DSH
+      # (Leave empty for key-free 2D/3D studio; users can also pick OpenAI/Anthropic/Ollama in the UI)
       DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
       LUNARSTITCH_MODEL: "${LUNARSTITCH_MODEL:-deepseek-chat}"
       DEEPSEEK_BASE_URL: "${DEEPSEEK_BASE_URL:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      ANTHROPIC_BASE_URL: "${ANTHROPIC_BASE_URL:-}"
     volumes:
       - lunarstitch-data:/data
     restart: unless-stopped

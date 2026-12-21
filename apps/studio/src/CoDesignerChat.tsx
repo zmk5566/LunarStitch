@@ -49,7 +49,27 @@ export interface ChatMessage {
   toolsUsed?: Array<{ action: string; error: string | null }>;
 }
 
-export type LlmProviderPreset = 'dsh' | 'builtin' | 'deepseek' | 'openai' | 'ollama' | 'custom';
+export type LlmProviderPreset =
+  | 'dsh'
+  | 'builtin'
+  | 'deepseek'
+  | 'openai'
+  | 'anthropic'
+  | 'ollama'
+  | 'custom';
+
+export function resolveOpenAiChatEndpoint(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  if (/\/chat\/completions$/i.test(trimmed)) return trimmed;
+  return `${trimmed}/chat/completions`;
+}
+
+export function resolveAnthropicMessagesEndpoint(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  if (/\/messages$/i.test(trimmed)) return trimmed;
+  if (/\/v1$/i.test(trimmed)) return `${trimmed}/messages`;
+  return `${trimmed}/v1/messages`;
+}
 
 export interface LlmConnectionSettings {
   provider: LlmProviderPreset;
@@ -86,6 +106,12 @@ const PROVIDER_DEFAULTS: Record<
     label: 'OpenAI',
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini',
+    requiresKey: true,
+  },
+  anthropic: {
+    label: 'Anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    model: 'claude-sonnet-4-20250514',
     requiresKey: true,
   },
   ollama: {
@@ -621,10 +647,9 @@ export function CoDesignerChat({
     userText: string,
     attachments: ChatAttachment[],
   ): Promise<ChatMessage> => {
-    const endpoint = `${settings.baseUrl.replace(/\/+$/, '')}/chat/completions`;
     const systemPrompt = [
       'You are LunarStitch Co-Designer, a calm, thoughtful atelier pattern & craft assistant speaking to a fashion or leather designer (non-technical audience).',
-      'Respond concisely in the user’s language (Chinese or English). Avoid code jargon unless asked.',
+      'Respond concisely in the user’s language (English, Chinese, Korean, or Malay). Avoid code jargon unless asked.',
       'Current live Studio state:',
       buildStudioContextSummary(),
       '',
@@ -635,90 +660,191 @@ export function CoDesignerChat({
       'Allowed action types: "propose_param" (paramName, value, summary), "patch_material" (materialName, prop, value), "diagnose_fit", "auto_optimize", "toggle_closures".',
     ].join('\n');
 
-    const apiMessages: Array<{
-      role: 'system' | 'user' | 'assistant';
-      content:
-        | string
-        | Array<
-            | { type: 'text'; text: string }
-            | { type: 'image_url'; image_url: { url: string } }
-          >;
-    }> = [{ role: 'system', content: systemPrompt }];
+    let rawReply = 'No response received.';
 
-    for (const msg of history.slice(-8)) {
-      if (msg.role === 'assistant') {
-        apiMessages.push({ role: 'assistant', content: msg.text });
-      } else {
-        const parts: Array<
-          | { type: 'text'; text: string }
-          | { type: 'image_url'; image_url: { url: string } }
-        > = [];
-        const fileNotes = (msg.attachments ?? [])
-          .filter((a) => a.kind !== 'image')
-          .map((a) => `[Attached ${a.name} (${formatBytes(a.sizeBytes)})${a.textPreview ? `:\n${a.textPreview.slice(0, 1200)}` : ''}]`)
-          .join('\n');
-        const combinedText = [msg.text, fileNotes].filter(Boolean).join('\n\n');
-        if (combinedText) parts.push({ type: 'text', text: combinedText });
-        for (const att of msg.attachments ?? []) {
-          if (att.kind === 'image' && att.dataUrl) {
-            parts.push({ type: 'image_url', image_url: { url: att.dataUrl } });
+    if (settings.provider === 'anthropic') {
+      const endpoint = resolveAnthropicMessagesEndpoint(settings.baseUrl);
+      type AnthropicBlock =
+        | { type: 'text'; text: string }
+        | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } };
+      const parseImageDataUrl = (dataUrl: string): AnthropicBlock | null => {
+        const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(dataUrl);
+        if (!m) return null;
+        return {
+          type: 'image',
+          source: { type: 'base64', media_type: m[1], data: m[2] },
+        };
+      };
+
+      const anthropicMessages: Array<{ role: 'user' | 'assistant'; content: string | AnthropicBlock[] }> = [];
+      for (const msg of history.slice(-8)) {
+        if (msg.role === 'assistant') {
+          anthropicMessages.push({ role: 'assistant', content: msg.text });
+        } else {
+          const blocks: AnthropicBlock[] = [];
+          const fileNotes = (msg.attachments ?? [])
+            .filter((a) => a.kind !== 'image')
+            .map((a) => `[Attached ${a.name} (${formatBytes(a.sizeBytes)})${a.textPreview ? `:\n${a.textPreview.slice(0, 1200)}` : ''}]`)
+            .join('\n');
+          const combinedText = [msg.text, fileNotes].filter(Boolean).join('\n\n');
+          if (combinedText) blocks.push({ type: 'text', text: combinedText });
+          for (const att of msg.attachments ?? []) {
+            if (att.kind === 'image' && att.dataUrl) {
+              const imgBlock = parseImageDataUrl(att.dataUrl);
+              if (imgBlock) blocks.push(imgBlock);
+            }
+          }
+          if (blocks.length > 0) {
+            anthropicMessages.push({
+              role: 'user',
+              content: blocks.length === 1 && blocks[0].type === 'text' ? blocks[0].text : blocks,
+            });
           }
         }
-        apiMessages.push({
-          role: 'user',
-          content: parts.length === 1 && parts[0].type === 'text' ? parts[0].text : parts,
-        });
       }
-    }
 
-    // Current user turn
-    const currentParts: Array<
-      | { type: 'text'; text: string }
-      | { type: 'image_url'; image_url: { url: string } }
-    > = [];
-    const currentFileNotes = attachments
-      .filter((a) => a.kind !== 'image')
-      .map((a) => `[Attached ${a.name} (${formatBytes(a.sizeBytes)})${a.textPreview ? `:\n${a.textPreview.slice(0, 1800)}` : ''}]`)
-      .join('\n');
-    const currentCombined = [userText, currentFileNotes].filter(Boolean).join('\n\n');
-    if (currentCombined) currentParts.push({ type: 'text', text: currentCombined });
-    for (const att of attachments) {
-      if (att.kind === 'image' && att.dataUrl) {
-        currentParts.push({ type: 'image_url', image_url: { url: att.dataUrl } });
+      const currentBlocks: AnthropicBlock[] = [];
+      const currentFileNotes = attachments
+        .filter((a) => a.kind !== 'image')
+        .map((a) => `[Attached ${a.name} (${formatBytes(a.sizeBytes)})${a.textPreview ? `:\n${a.textPreview.slice(0, 1800)}` : ''}]`)
+        .join('\n');
+      const currentCombined = [userText, currentFileNotes].filter(Boolean).join('\n\n');
+      if (currentCombined) currentBlocks.push({ type: 'text', text: currentCombined });
+      for (const att of attachments) {
+        if (att.kind === 'image' && att.dataUrl) {
+          const imgBlock = parseImageDataUrl(att.dataUrl);
+          if (imgBlock) currentBlocks.push(imgBlock);
+        }
       }
+      anthropicMessages.push({
+        role: 'user',
+        content:
+          currentBlocks.length === 1 && currentBlocks[0].type === 'text'
+            ? currentBlocks[0].text
+            : currentBlocks,
+      });
+
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true',
+      };
+      if (settings.apiKey.trim()) {
+        headers['x-api-key'] = settings.apiKey.trim();
+      }
+
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: settings.model,
+          max_tokens: 2048,
+          temperature: 0.45,
+          system: systemPrompt,
+          messages: anthropicMessages,
+        }),
+      });
+
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '');
+        throw new Error(`HTTP ${response.status}: ${errBody.slice(0, 160) || response.statusText}`);
+      }
+
+      const data = (await response.json()) as {
+        content?: Array<{ type?: string; text?: string }>;
+      };
+      rawReply =
+        (data.content ?? [])
+          .filter((c) => c.type === 'text' && typeof c.text === 'string')
+          .map((c) => c.text)
+          .join('\n')
+          .trim() || 'No response received.';
+    } else {
+      const endpoint = resolveOpenAiChatEndpoint(settings.baseUrl);
+      const apiMessages: Array<{
+        role: 'system' | 'user' | 'assistant';
+        content:
+          | string
+          | Array<
+              | { type: 'text'; text: string }
+              | { type: 'image_url'; image_url: { url: string } }
+            >;
+      }> = [{ role: 'system', content: systemPrompt }];
+
+      for (const msg of history.slice(-8)) {
+        if (msg.role === 'assistant') {
+          apiMessages.push({ role: 'assistant', content: msg.text });
+        } else {
+          const parts: Array<
+            | { type: 'text'; text: string }
+            | { type: 'image_url'; image_url: { url: string } }
+          > = [];
+          const fileNotes = (msg.attachments ?? [])
+            .filter((a) => a.kind !== 'image')
+            .map((a) => `[Attached ${a.name} (${formatBytes(a.sizeBytes)})${a.textPreview ? `:\n${a.textPreview.slice(0, 1200)}` : ''}]`)
+            .join('\n');
+          const combinedText = [msg.text, fileNotes].filter(Boolean).join('\n\n');
+          if (combinedText) parts.push({ type: 'text', text: combinedText });
+          for (const att of msg.attachments ?? []) {
+            if (att.kind === 'image' && att.dataUrl) {
+              parts.push({ type: 'image_url', image_url: { url: att.dataUrl } });
+            }
+          }
+          apiMessages.push({
+            role: 'user',
+            content: parts.length === 1 && parts[0].type === 'text' ? parts[0].text : parts,
+          });
+        }
+      }
+
+      const currentParts: Array<
+        | { type: 'text'; text: string }
+        | { type: 'image_url'; image_url: { url: string } }
+      > = [];
+      const currentFileNotes = attachments
+        .filter((a) => a.kind !== 'image')
+        .map((a) => `[Attached ${a.name} (${formatBytes(a.sizeBytes)})${a.textPreview ? `:\n${a.textPreview.slice(0, 1800)}` : ''}]`)
+        .join('\n');
+      const currentCombined = [userText, currentFileNotes].filter(Boolean).join('\n\n');
+      if (currentCombined) currentParts.push({ type: 'text', text: currentCombined });
+      for (const att of attachments) {
+        if (att.kind === 'image' && att.dataUrl) {
+          currentParts.push({ type: 'image_url', image_url: { url: att.dataUrl } });
+        }
+      }
+      apiMessages.push({
+        role: 'user',
+        content:
+          currentParts.length === 1 && currentParts[0].type === 'text'
+            ? currentParts[0].text
+            : currentParts,
+      });
+
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (settings.apiKey.trim()) {
+        headers.Authorization = `Bearer ${settings.apiKey.trim()}`;
+      }
+
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: settings.model,
+          messages: apiMessages,
+          temperature: 0.45,
+        }),
+      });
+
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '');
+        throw new Error(`HTTP ${response.status}: ${errBody.slice(0, 160) || response.statusText}`);
+      }
+
+      const data = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      rawReply = data.choices?.[0]?.message?.content?.trim() || 'No response received.';
     }
-    apiMessages.push({
-      role: 'user',
-      content:
-        currentParts.length === 1 && currentParts[0].type === 'text'
-          ? currentParts[0].text
-          : currentParts,
-    });
-
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (settings.apiKey.trim()) {
-      headers.Authorization = `Bearer ${settings.apiKey.trim()}`;
-    }
-
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model: settings.model,
-        messages: apiMessages,
-        temperature: 0.45,
-      }),
-    });
-
-    if (!response.ok) {
-      const errBody = await response.text().catch(() => '');
-      throw new Error(`HTTP ${response.status}: ${errBody.slice(0, 160) || response.statusText}`);
-    }
-
-    const data = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const rawReply = data.choices?.[0]?.message?.content?.trim() || 'No response received.';
     const { cleanText, actions } = extractActionBlocks(rawReply);
 
     let proposalId: string | undefined;
@@ -1357,11 +1483,12 @@ export function CoDesignerChat({
               value={settings.provider}
               onChange={(e) => handleSelectProvider(e.target.value as LlmProviderPreset)}
             >
-              <option value="dsh">DeepSeek Harness (DSH · Full Tools)</option>
+              <option value="dsh">DeepSeek Harness (DSH · Full 25 Tools)</option>
               <option value="builtin">Built-In Studio (Zero Key)</option>
-              <option value="deepseek">Direct DeepSeek API (Browser)</option>
-              <option value="openai">OpenAI (Vision)</option>
-              <option value="ollama">Local Ollama (Vision)</option>
+              <option value="deepseek">Direct DeepSeek API (OpenAI-Compatible)</option>
+              <option value="openai">OpenAI (Vision · OpenAI-Compatible)</option>
+              <option value="anthropic">Anthropic / Claude-Compatible (Messages API)</option>
+              <option value="ollama">Local Ollama (Vision · OpenAI-Compatible)</option>
               <option value="custom">Custom OpenAI-Compatible</option>
             </select>
           </div>
@@ -1380,14 +1507,22 @@ export function CoDesignerChat({
                 </div>
                 {dshStatus && (
                   <p className="chat-settings-hint" style={{ marginTop: 4 }}>
-                    Key source: <code>{dshStatus.keySource}</code>. For classroom hosting, put{' '}
-                    <code>DEEPSEEK_API_KEY</code> in <code>apps/studio/.env.local</code> so students
-                    never need a key.
+                    Key source: <code>{dshStatus.keySource}</code>. Accepts DeepSeek or any{' '}
+                    <strong>Anthropic-compatible</strong> endpoint via server proxy (no CORS).
                   </p>
                 )}
               </div>
               {dshStatus && (
                 <>
+                  <div className="control-stack">
+                    <label htmlFor="dsh-base-url">Base URL (Anthropic-Compatible)</label>
+                    <input
+                      id="dsh-base-url"
+                      value={settings.baseUrl}
+                      onChange={(e) => updateSettings({ baseUrl: e.target.value })}
+                      placeholder="https://api.deepseek.com/anthropic"
+                    />
+                  </div>
                   <div className="control-stack">
                     <label htmlFor="dsh-model">DSH Model</label>
                     <input
@@ -1399,7 +1534,7 @@ export function CoDesignerChat({
                   </div>
                   <div className="control-stack">
                     <label htmlFor="dsh-server-key">
-                      Session DeepSeek API Key (sent only to local DSH server)
+                      Session API Key (sent only to local Studio server)
                     </label>
                     <input
                       id="dsh-server-key"
@@ -1426,12 +1561,20 @@ export function CoDesignerChat({
           {settings.provider !== 'builtin' && settings.provider !== 'dsh' && (
             <>
               <div className="control-stack">
-                <label htmlFor="llm-base-url">Base URL</label>
+                <label htmlFor="llm-base-url">
+                  {settings.provider === 'anthropic'
+                    ? 'Base URL (Anthropic Messages API)'
+                    : 'Base URL (OpenAI-Compatible)'}
+                </label>
                 <input
                   id="llm-base-url"
                   value={settings.baseUrl}
                   onChange={(e) => updateSettings({ baseUrl: e.target.value })}
-                  placeholder="https://api.deepseek.com/v1"
+                  placeholder={
+                    settings.provider === 'anthropic'
+                      ? 'https://api.anthropic.com'
+                      : 'https://api.deepseek.com/v1'
+                  }
                 />
               </div>
               <div className="control-stack">
@@ -1440,7 +1583,11 @@ export function CoDesignerChat({
                   id="llm-model"
                   value={settings.model}
                   onChange={(e) => updateSettings({ model: e.target.value })}
-                  placeholder="deepseek-chat / gpt-4o-mini"
+                  placeholder={
+                    settings.provider === 'anthropic'
+                      ? 'claude-sonnet-4-20250514'
+                      : 'deepseek-chat / gpt-4o-mini'
+                  }
                 />
               </div>
               <div className="control-stack">

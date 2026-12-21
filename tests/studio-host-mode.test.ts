@@ -471,18 +471,24 @@ test('Studio DSH server plugin defines 25 valid tools and assistant middleware s
     });
     assert.equal(badRes.status, 403);
 
-    // Accept valid token
+    // Accept valid token + custom Anthropic-compatible baseUrl
     const okRes = await fetch(`${baseUrl}/api/assistant/config`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-lunar-token': status.token,
       },
-      body: JSON.stringify({ apiKey: 'sk-test-session', model: 'deepseek-chat' }),
+      body: JSON.stringify({
+        apiKey: 'sk-test-session',
+        model: 'claude-sonnet-4-20250514',
+        baseUrl: 'https://api.anthropic.com',
+      }),
     });
     assert.equal(okRes.status, 200);
-    const updated = (await okRes.json()) as { configured: boolean };
+    const updated = (await okRes.json()) as { configured: boolean; model: string; baseUrl: string };
     assert.equal(updated.configured, true);
+    assert.equal(updated.model, 'claude-sonnet-4-20250514');
+    assert.equal(updated.baseUrl, 'https://api.anthropic.com');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

@@ -75,7 +75,9 @@ export function buildHarnessOptions({
     env: {
       ...childEnv,
       DEEPSEEK_API_KEY: apiKey,
-      DEEPSEEK_BASE_URL: normalizeDeepSeekBaseUrl(baseURL || env.DEEPSEEK_BASE_URL),
+      DEEPSEEK_BASE_URL: normalizeDeepSeekBaseUrl(baseURL || env.DEEPSEEK_BASE_URL || env.ANTHROPIC_BASE_URL),
+      ANTHROPIC_API_KEY: apiKey,
+      ANTHROPIC_BASE_URL: normalizeDeepSeekBaseUrl(baseURL || env.DEEPSEEK_BASE_URL || env.ANTHROPIC_BASE_URL),
       DSH_SYSTEM_PROMPT: LUNAR_PERSONA,
       LUNAR_BRIDGE_TOKEN: bridgeToken,
       LUNAR_BRIDGE_URL: bridgeURL,
@@ -110,9 +112,19 @@ export function lunarAssistantPlugin(baseEnv = {}, options = {}) {
 
   const clientToken = randomBytes(32).toString('hex');
   const sessions = new Map();
-  let runtimeKey = baseEnv.DEEPSEEK_API_KEY || process.env.DEEPSEEK_API_KEY || '';
+  let runtimeKey =
+    baseEnv.DEEPSEEK_API_KEY ||
+    process.env.DEEPSEEK_API_KEY ||
+    baseEnv.ANTHROPIC_API_KEY ||
+    process.env.ANTHROPIC_API_KEY ||
+    '';
   let runtimeModel = baseEnv.LUNARSTITCH_MODEL || process.env.LUNARSTITCH_MODEL || 'deepseek-chat';
-  let runtimeBaseUrl = baseEnv.DEEPSEEK_BASE_URL || process.env.DEEPSEEK_BASE_URL || '';
+  let runtimeBaseUrl =
+    baseEnv.DEEPSEEK_BASE_URL ||
+    process.env.DEEPSEEK_BASE_URL ||
+    baseEnv.ANTHROPIC_BASE_URL ||
+    process.env.ANTHROPIC_BASE_URL ||
+    '';
   let keyRevision = 1;
   let activeHttpServer = null;
 
@@ -186,7 +198,12 @@ export function lunarAssistantPlugin(baseEnv = {}, options = {}) {
 
     try {
       if (urlPath === '/api/assistant/status' && req.method === 'GET') {
-        const hasEnvKey = Boolean(baseEnv.DEEPSEEK_API_KEY || process.env.DEEPSEEK_API_KEY);
+        const hasEnvKey = Boolean(
+          baseEnv.DEEPSEEK_API_KEY ||
+            process.env.DEEPSEEK_API_KEY ||
+            baseEnv.ANTHROPIC_API_KEY ||
+            process.env.ANTHROPIC_API_KEY,
+        );
         return sendJson(res, 200, {
           ok: true,
           protocol: 'lunarstitch.dsh-studio@1',
