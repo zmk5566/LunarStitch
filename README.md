@@ -28,6 +28,11 @@ LunarStitch v2 is built on **Cordis** (`@deepseek-ai/cordis`), a Plan-9-style **
 | ![Unified Draft Table](docs/media/draft-shiba-bandana.webp) | ![Structured Leathercraft](docs/media/studio-leather.webp) |
 | *All pieces on one drafting sheet with Bézier handles, live `Walk Seam` auditing, and 1:1 craft marks.* | *Accordion V-pleated gussets, `#5` antique-brass zipper, 6-DOF dynamic payload, and saddle-stitch layers.* |
 
+| Paperless 1:1 Cutting-Table Projector (`4-Pt Homography`) | Live Dual-Screen Output & Hide-Aware Scar Avoidance |
+| :---: | :---: |
+| ![Projector 4-Point Calibration](docs/media/projector-calibrate.webp) | ![Projector 2nd Screen Output](docs/media/projector-output.webp) |
+| *Drag `TL/TR/BR/BL` onto any cutting mat or A4 sheet with a `100×100mm` ruler check square & `matrix3d` warp.* | *Pure-black `?view=projector` dual-screen window synced live via `BroadcastChannel` with red scar-overlap alerts.* |
+
 ---
 
 ## Publication & Citation
@@ -118,6 +123,7 @@ npm test            # Run full unit & physics integration test suite
 - **3D Surface Ornaments & Custom `.STL`**: Pin procedural 3D embellishments (Sculpted Rosette, Ribbon Bow, Wax Seal Star, Shiba Medallion) or upload custom `.STL` meshes with physical mass coupling and 2D placement registration marks.
 - **Read-Only Templates & Guest Local Workspace**: Official Starter Examples stay pristine and never get overwritten; save editable copies into your browser's local OPFS workspace (no sign-in, optional 120-hour shared-lab auto-clean, `★` pin, one-click `.lunarproj` portable bundle export).
 - **4-Language Interface (`i18n`)**: Live switching between **English**, **简体中文**, **한국어**, and **Bahasa Melayu** across onboarding, project showcase, and core Studio controls.
+- **Paperless 1:1 Cutting-Table Projector (`Project`)**: Project true-scale pattern lines, pricking holes (`PUNCH`), paired color-coded `Seam Match` edges, and hardware marks directly onto fabric or leather hides in the browser — featuring exact 4-point DLT homography (`matrix3d`), `A1/A2/A3/A4/Imperial` cutting-mat presets with `100×100mm` ruler check, per-piece drag/rotate/mirror nesting, **Hide-Aware Scar Avoidance Markers** with live overlap warnings, dark-room contrast themes, Screen Wake Lock fullscreen (`F`), and a live `BroadcastChannel`-synced **`2nd Screen ↗`** (`?view=projector`) output window.
 - **1:1 Fabrication Exports & DXF Import**: Download tiled **A4 / A0 1:1 PDFs** with a `50mm × 50mm` calibration square, laser-ready layered **SVG**, and **AAMA / R12 DXF** (plus 1-click DXF → `.lunar` import).
 
 ---
@@ -156,6 +162,7 @@ LunarStitch
 │   ├── plugin-pattern-editor/ # Unified 2D Draft table model, cubic Béziers, Walk Seam audit
 │   ├── plugin-embellishment/  # Procedural 3D ornaments, binary/ASCII .STL import/export, anchoring
 │   ├── plugin-fabrication/    # Layered SVG, AAMA/R12 DXF import/export, 1:1 tiled A4/A0 PDF (/out)
+│   ├── plugin-projector/      # 4-pt DLT homography, cutting-mat calibration, nesting & scars (/projector)
 │   ├── plugin-physics/        # Unified AVBD thin-shell solver + Web Worker client + pro-bridge
 │   └── plugin-dsh/            # DeepSeek Harness (dsh) plugin, CLI & cybernetic fit/grading tools
 ├── apps/studio/               # React + Three.js Atelier Studio & DSH server middleware

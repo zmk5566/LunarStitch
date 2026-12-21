@@ -33,6 +33,7 @@ export interface StudioStrings {
     view3d: string;
     view2d: string;
     viewDraft: string;
+    viewProject: string;
     templatePill: string;
     modifiedPill: string;
     guestSavedPill: string;
@@ -174,6 +175,39 @@ export interface StudioStrings {
     daysHoursLeft: (d: number, h: number) => string;
     daysLeft: (d: number) => string;
   };
+  projector: {
+    badge: string;
+    calibrateMat: string;
+    projectNest: string;
+    flatMat: string;
+    calibratedWarp: string;
+    openPopout: string;
+    popoutConnected: string;
+    fullscreen: string;
+    exitFullscreen: string;
+    done: string;
+    calibrateHint: string;
+    resetCorners: string;
+    finishCalibrate: string;
+    themeDark: string;
+    themeLight: string;
+    themeBlueprint: string;
+    lineWidth: string;
+    rulerGrid: string;
+    seamMatch: string;
+    grainLock: string;
+    markScar: string;
+    autoNest: string;
+    layersBtn: string;
+    flipH: string;
+    flipV: string;
+    hidePiece: string;
+    scarSelected: string;
+    scarRadius: string;
+    removeScar: string;
+    scarPlaceHint: string;
+    nestHint: string;
+  };
 }
 
 export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
@@ -191,6 +225,7 @@ export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
       view3d: '3D',
       view2d: '2D',
       viewDraft: 'Draft',
+      viewProject: 'Project',
       templatePill: 'Template',
       modifiedPill: 'Modified',
       guestSavedPill: 'Guest · Saved',
@@ -335,6 +370,39 @@ export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
       daysHoursLeft: (d, h) => `${d}d ${h}h left`,
       daysLeft: (d) => `${d}d left`,
     },
+    projector: {
+      badge: 'Cutting-Table Projector',
+      calibrateMat: 'Calibrate 4-Pt',
+      projectNest: 'Project & Nest',
+      flatMat: 'Flat Mat',
+      calibratedWarp: 'Warped 1:1',
+      openPopout: '2nd Screen ↗',
+      popoutConnected: '2nd Screen Live',
+      fullscreen: 'Fullscreen',
+      exitFullscreen: 'Exit Fullscreen',
+      done: 'Done',
+      calibrateHint: 'Drag TL/TR/BR/BL onto your physical mat · Arrows 1px · Alt 0.5px',
+      resetCorners: 'Reset Corners',
+      finishCalibrate: 'Start Projecting →',
+      themeDark: 'Dark Cloth',
+      themeLight: 'Light Cloth',
+      themeBlueprint: 'Blueprint',
+      lineWidth: 'Line',
+      rulerGrid: 'Ruler Grid',
+      seamMatch: 'Seam Match',
+      grainLock: '90° Grain',
+      markScar: 'Mark Scar',
+      autoNest: 'Auto-Nest',
+      layersBtn: 'Layers ▾',
+      flipH: 'Flip H',
+      flipV: 'Flip V',
+      hidePiece: 'Hide',
+      scarSelected: 'Hide Defect / Scar Marker',
+      scarRadius: 'Radius',
+      removeScar: 'Remove',
+      scarPlaceHint: 'Click anywhere on the hide/mat to mark a scar or defect avoidance zone.',
+      nestHint: 'Drag pieces to nest around leather scars or align fabric grain · Press F for Fullscreen.',
+    },
   },
 
   zh: {
@@ -351,6 +419,7 @@ export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
       view3d: '3D',
       view2d: '2D',
       viewDraft: '制版桌',
+      viewProject: '投影台',
       templatePill: '官方模板',
       modifiedPill: '已试改',
       guestSavedPill: '本地副本 · 已保存',
@@ -494,6 +563,39 @@ export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
       daysHoursLeft: (d, h) => `剩余 ${d}天 ${h}小时`,
       daysLeft: (d) => `剩余 ${d} 天`,
     },
+    projector: {
+      badge: '1:1 投影裁剪台',
+      calibrateMat: '4点校准',
+      projectNest: '光影排料',
+      flatMat: '平面编辑',
+      calibratedWarp: '1:1 透视预览',
+      openPopout: '弹出投影副屏 ↗',
+      popoutConnected: '副屏已联动',
+      fullscreen: '全屏投射',
+      exitFullscreen: '退出全屏',
+      done: '完成',
+      calibrateHint: '拖拽四角对齐桌面切割垫 · 方向键 1px · Alt+方向键 0.5px 微调',
+      resetCorners: '重置四角',
+      finishCalibrate: '开始投射 →',
+      themeDark: '深色布料',
+      themeLight: '浅色布料',
+      themeBlueprint: '蓝图模式',
+      lineWidth: '线宽',
+      rulerGrid: '标尺网格',
+      seamMatch: '缝边配对色',
+      grainLock: '90° 丝绺锁角',
+      markScar: '标记伤疤',
+      autoNest: '自动排料',
+      layersBtn: '图层与裁片 ▾',
+      flipH: '水平镜像',
+      flipV: '垂直镜像',
+      hidePiece: '隐藏裁片',
+      scarSelected: '原皮伤疤 / 避让区',
+      scarRadius: '半径',
+      removeScar: '删除',
+      scarPlaceHint: '在投影桌面上点击任意位置，标记天然皮革伤疤或瑕疵避让圈。',
+      nestHint: '直接拖拽单块裁片完成真皮避伤排料或布料对格 · 按 F 一键全屏投射。',
+    },
   },
 
   ko: {
@@ -510,6 +612,7 @@ export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
       view3d: '3D',
       view2d: '2D',
       viewDraft: '제도 테이블',
+      viewProject: '프로젝터',
       templatePill: '템플릿',
       modifiedPill: '수정됨',
       guestSavedPill: '로컬 사본 · 저장됨',
@@ -653,6 +756,39 @@ export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
       daysHoursLeft: (d, h) => `${d}일 ${h}시간 남음`,
       daysLeft: (d) => `${d}일 남음`,
     },
+    projector: {
+      badge: '1:1 커팅 프로젝터',
+      calibrateMat: '4점 보정',
+      projectNest: '투영 및 배치',
+      flatMat: '평면 매트',
+      calibratedWarp: '1:1 왜곡 보정',
+      openPopout: '보조 화면 열기 ↗',
+      popoutConnected: '보조 화면 연결됨',
+      fullscreen: '전체 화면',
+      exitFullscreen: '전체 화면 종료',
+      done: '완료',
+      calibrateHint: '4개 모서리를 커팅매트에 맞추세요 · 방향키 1px · Alt 0.5px 미세조정',
+      resetCorners: '모서리 초기화',
+      finishCalibrate: '투영 시작 →',
+      themeDark: '어두운 원단',
+      themeLight: '밝은 원단',
+      themeBlueprint: '블루프린트',
+      lineWidth: '선 굵기',
+      rulerGrid: '눈금 격자',
+      seamMatch: '봉제선 색상 매칭',
+      grainLock: '90° 식서 고정',
+      markScar: '흠집 표시',
+      autoNest: '자동 배치',
+      layersBtn: '레이어 ▾',
+      flipH: '좌우 반전',
+      flipV: '상하 반전',
+      hidePiece: '숨기기',
+      scarSelected: '가죽 흠집 / 회피 구역',
+      scarRadius: '반경',
+      removeScar: '삭제',
+      scarPlaceHint: '가죽 원단의 흠집 위치를 클릭해 회피 원을 표시하세요.',
+      nestHint: '개별 패턴을 드래그해 흠집을 피하거나 체크 무늬를 맞추세요 · F 전체 화면.',
+    },
   },
 
   ms: {
@@ -669,6 +805,7 @@ export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
       view3d: '3D',
       view2d: '2D',
       viewDraft: 'Draf',
+      viewProject: 'Projektor',
       templatePill: 'Templat',
       modifiedPill: 'Diubahsuai',
       guestSavedPill: 'Tetamu · Disimpan',
@@ -811,6 +948,39 @@ export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
       hoursLeftExport: (h) => `${h} jam lagi · Eksport`,
       daysHoursLeft: (d, h) => `${d}h ${h}j lagi`,
       daysLeft: (d) => `${d} hari lagi`,
+    },
+    projector: {
+      badge: 'Projektor Meja Potong 1:1',
+      calibrateMat: 'Kalibrasi 4-Penjuru',
+      projectNest: 'Unjur & Susun',
+      flatMat: 'Tikar Rata',
+      calibratedWarp: 'Herotan 1:1',
+      openPopout: 'Skrin Kedua ↗',
+      popoutConnected: 'Skrin Kedua Aktif',
+      fullscreen: 'Skrin Penuh',
+      exitFullscreen: 'Keluar Skrin Penuh',
+      done: 'Selesai',
+      calibrateHint: 'Seret 4 penjuru ke tikar potong · Kekunci anak panah 1px · Alt 0.5px',
+      resetCorners: 'Set Semula',
+      finishCalibrate: 'Mula Unjuran →',
+      themeDark: 'Fabrik Gelap',
+      themeLight: 'Fabrik Cerah',
+      themeBlueprint: 'Pelan Biru',
+      lineWidth: 'Garis',
+      rulerGrid: 'Grid Pembaris',
+      seamMatch: 'Padanan Kelim',
+      grainLock: 'Kunci Ira 90°',
+      markScar: 'Tanda Parut',
+      autoNest: 'Auto-Susun',
+      layersBtn: 'Lapisan ▾',
+      flipH: 'Songsang H',
+      flipV: 'Songsang V',
+      hidePiece: 'Sembunyi',
+      scarSelected: 'Penanda Parut Kulit',
+      scarRadius: 'Jejari',
+      removeScar: 'Padam',
+      scarPlaceHint: 'Klik mana-mana pada tikar untuk menanda parut kulit yang perlu dielakkan.',
+      nestHint: 'Seret kepingan pola untuk elak parut kulit atau selaras corak · Tekan F untuk skrin penuh.',
     },
   },
 };

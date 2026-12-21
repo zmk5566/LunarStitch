@@ -1,0 +1,14 @@
+{
+  "name": "@lunarstitch/plugin-projector",
+  "version": "2.0.0-beta.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "^4.1.0",
+    "@lunarstitch/core": "2.0.0-beta.1",
+    "@lunarstitch/vfs": "2.0.0-beta.1"
+  }
+}

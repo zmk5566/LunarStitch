@@ -1,0 +1,578 @@
+/* ============================================================================
+   Paperless Cutting-Table Projector Mode (`@lunarstitch/plugin-projector`)
+   Dark-room high-contrast calibration, live 1:1 matrix3d homography,
+   per-piece nesting, hide-aware scar markers & dual-screen output window.
+   ============================================================================ */
+
+.projector-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: #0d1016;
+  color: var(--text);
+}
+
+.projector-panel:fullscreen,
+.projector-output-root:fullscreen {
+  background: #000000;
+}
+
+.projector-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.projector-toolbar-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.projector-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-dim);
+  border: 1px solid rgba(216, 164, 99, 0.35);
+  border-radius: 6px;
+  padding: 3px 8px;
+  white-space: nowrap;
+}
+
+.projector-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #141821;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.projector-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  font-size: 11.5px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.projector-tool-btn:hover {
+  color: var(--text);
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.projector-tool-btn.active {
+  background: var(--accent-dim);
+  border-color: rgba(216, 164, 99, 0.55);
+  color: #f6d5a4;
+  font-weight: 600;
+}
+
+.projector-tool-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #16130e;
+  font-weight: 650;
+}
+
+.projector-tool-btn.primary:hover {
+  background: #e3b273;
+  border-color: #e3b273;
+}
+
+.projector-tool-btn.scar-active {
+  background: rgba(248, 113, 113, 0.16);
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fca5a5;
+  font-weight: 600;
+}
+
+.projector-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.8);
+}
+
+.projector-num-input {
+  width: 68px;
+  padding: 3px 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  text-align: right;
+}
+
+.projector-select {
+  padding: 3px 7px;
+  font-size: 11.5px;
+}
+
+.projector-slider-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.projector-slider-group input[type='range'] {
+  width: 72px;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+/* ── Main Cutting-Table Stage ────────────────────────────────────────────── */
+
+.projector-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 260px;
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+}
+
+.projector-stage.theme-dark-fabric {
+  background: #000000;
+}
+
+.projector-stage.theme-light-fabric {
+  background: #ffffff;
+}
+
+.projector-stage.theme-blueprint-cyan {
+  background: #051220;
+}
+
+.projector-stage.cursor-scar {
+  cursor: crosshair;
+}
+
+.projector-mat-surface {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.projector-mat-svg {
+  display: block;
+  overflow: visible;
+}
+
+/* Theme-driven crisp dark-room vector styling (non-scaling-stroke for constant projector width) */
+
+.projector-mat-svg path,
+.projector-mat-svg circle,
+.projector-mat-svg line,
+.projector-mat-svg polyline,
+.projector-mat-svg polygon {
+  vector-effect: non-scaling-stroke;
+}
+
+/* Dark Fabric Theme (Pure Black Background + High-Lumen Vector Ink) */
+.theme-dark-fabric .proj-layer-CUT {
+  stroke: #ffffff;
+  fill: none;
+  stroke-width: var(--proj-line-w, 2.2px);
+}
+.theme-dark-fabric .proj-layer-SEW_LINE,
+.theme-dark-fabric .proj-layer-SEAM_ALLOWANCE {
+  stroke: #7dd3fc;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 0.65);
+  stroke-dasharray: 7 5;
+  opacity: 0.78;
+}
+.theme-dark-fabric .proj-layer-STITCH_MARK,
+.theme-dark-fabric .proj-layer-EDGE_FINISH {
+  stroke: #fbbf24;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 0.75);
+  stroke-dasharray: 4 3;
+}
+.theme-dark-fabric .proj-layer-PUNCH {
+  stroke: #f59e0b;
+  fill: rgba(245, 158, 11, 0.32);
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 0.85);
+}
+.theme-dark-fabric .proj-layer-FOLD_LINES,
+.theme-dark-fabric .proj-layer-DART {
+  stroke: #fb7185;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 0.85);
+  stroke-dasharray: 8 4;
+}
+.theme-dark-fabric .proj-layer-ZIPPER,
+.theme-dark-fabric .proj-layer-HARDWARE,
+.theme-dark-fabric .proj-layer-EMBELLISH {
+  stroke: #34d399;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 0.9);
+}
+.theme-dark-fabric .proj-layer-GRAINLINE {
+  stroke: #38bdf8;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 0.7);
+  opacity: 0.82;
+}
+.theme-dark-fabric .proj-layer-NOTCH {
+  stroke: #f472b6;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 1.1);
+}
+.theme-dark-fabric .proj-piece-hit {
+  fill: rgba(255, 255, 255, 0.025);
+}
+.theme-dark-fabric .proj-piece-group.selected .proj-piece-hit {
+  fill: rgba(216, 164, 99, 0.09);
+}
+.theme-dark-fabric .proj-piece-group.selected .proj-layer-CUT {
+  stroke: #fde68a;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 1.35);
+}
+.theme-dark-fabric .proj-piece-label {
+  fill: rgba(255, 255, 255, 0.74);
+}
+
+/* Light Fabric Theme (Bright White Background + Bold High-Contrast Ink) */
+.theme-light-fabric .proj-layer-CUT {
+  stroke: #090d16;
+  fill: none;
+  stroke-width: var(--proj-line-w, 2.2px);
+}
+.theme-light-fabric .proj-layer-SEW_LINE,
+.theme-light-fabric .proj-layer-SEAM_ALLOWANCE {
+  stroke: #1d4ed8;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 0.65);
+  stroke-dasharray: 7 5;
+}
+.theme-light-fabric .proj-layer-STITCH_MARK,
+.theme-light-fabric .proj-layer-EDGE_FINISH,
+.theme-light-fabric .proj-layer-PUNCH {
+  stroke: #b45309;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 0.8);
+}
+.theme-light-fabric .proj-layer-FOLD_LINES,
+.theme-light-fabric .proj-layer-DART,
+.theme-light-fabric .proj-layer-NOTCH {
+  stroke: #be123c;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 0.85);
+  stroke-dasharray: 8 4;
+}
+.theme-light-fabric .proj-layer-ZIPPER,
+.theme-light-fabric .proj-layer-HARDWARE,
+.theme-light-fabric .proj-layer-EMBELLISH {
+  stroke: #047857;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 0.9);
+}
+.theme-light-fabric .proj-layer-GRAINLINE {
+  stroke: #0369a1;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 0.7);
+}
+.theme-light-fabric .proj-piece-hit {
+  fill: rgba(15, 23, 42, 0.03);
+}
+.theme-light-fabric .proj-piece-group.selected .proj-piece-hit {
+  fill: rgba(217, 119, 6, 0.1);
+}
+.theme-light-fabric .proj-piece-group.selected .proj-layer-CUT {
+  stroke: #c2410c;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 1.35);
+}
+.theme-light-fabric .proj-piece-label {
+  fill: rgba(15, 23, 42, 0.72);
+}
+
+/* Blueprint Cyan Theme */
+.theme-blueprint-cyan .proj-layer-CUT {
+  stroke: #38bdf8;
+  fill: none;
+  stroke-width: var(--proj-line-w, 2.2px);
+}
+.theme-blueprint-cyan .proj-layer-SEW_LINE,
+.theme-blueprint-cyan .proj-layer-SEAM_ALLOWANCE {
+  stroke: #93c5fd;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 0.65);
+  stroke-dasharray: 6 4;
+  opacity: 0.75;
+}
+.theme-blueprint-cyan .proj-layer-STITCH_MARK,
+.theme-blueprint-cyan .proj-layer-EDGE_FINISH,
+.theme-blueprint-cyan .proj-layer-PUNCH {
+  stroke: #fde047;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 0.8);
+}
+.theme-blueprint-cyan .proj-layer-FOLD_LINES,
+.theme-blueprint-cyan .proj-layer-DART {
+  stroke: #f472b6;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 0.85);
+  stroke-dasharray: 8 4;
+}
+.theme-blueprint-cyan .proj-layer-ZIPPER,
+.theme-blueprint-cyan .proj-layer-HARDWARE,
+.theme-blueprint-cyan .proj-layer-EMBELLISH {
+  stroke: #4ade80;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 0.9);
+}
+.theme-blueprint-cyan .proj-layer-GRAINLINE {
+  stroke: #67e8f9;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 0.7);
+}
+.theme-blueprint-cyan .proj-layer-NOTCH {
+  stroke: #fb923c;
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 1.1);
+}
+.theme-blueprint-cyan .proj-piece-hit {
+  fill: rgba(56, 189, 248, 0.04);
+}
+.theme-blueprint-cyan .proj-piece-group.selected .proj-piece-hit {
+  fill: rgba(253, 224, 71, 0.09);
+}
+.theme-blueprint-cyan .proj-piece-group.selected .proj-layer-CUT {
+  stroke: #fef08a;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 1.35);
+}
+.theme-blueprint-cyan .proj-piece-label {
+  fill: rgba(186, 230, 253, 0.78);
+}
+
+.proj-piece-group {
+  cursor: grab;
+}
+
+.proj-piece-group:active {
+  cursor: grabbing;
+}
+
+.proj-piece-label {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  pointer-events: none;
+  user-select: none;
+}
+
+.proj-seam-match {
+  fill: none;
+  stroke-width: calc(var(--proj-line-w, 2.2px) * 1.45);
+  stroke-linecap: round;
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+/* Hide-Aware Scar / Defect Markers */
+
+.proj-scar-group {
+  cursor: move;
+}
+
+.proj-scar-circle {
+  fill: rgba(248, 113, 113, 0.14);
+  stroke: #f87171;
+  stroke-width: 2px;
+  stroke-dasharray: 6 4;
+}
+
+.proj-scar-group.selected .proj-scar-circle {
+  fill: rgba(248, 113, 113, 0.24);
+  stroke: #fde047;
+  stroke-width: 2.5px;
+}
+
+.proj-scar-group.overlap .proj-scar-circle {
+  fill: rgba(239, 68, 68, 0.32);
+  stroke: #ef4444;
+  stroke-width: 3px;
+}
+
+.proj-scar-label {
+  fill: #fca5a5;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+/* 4-Point Calibration Corner Handles (in raw screen px, crisp & undistorted) */
+
+.proj-corner-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 8;
+}
+
+.proj-corner-handle {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  margin-left: -17px;
+  margin-top: -17px;
+  border-radius: 50%;
+  border: 2.5px solid #fbbf24;
+  background: rgba(15, 18, 24, 0.65);
+  color: #fef3c7;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: move;
+  pointer-events: auto;
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.8), 0 0 16px rgba(251, 191, 36, 0.55);
+  transition: transform 0.1s ease, border-color 0.1s ease;
+}
+
+.proj-corner-handle:hover,
+.proj-corner-handle.selected {
+  border-color: #34d399;
+  background: rgba(16, 42, 34, 0.88);
+  color: #6ee7b7;
+  transform: scale(1.12);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.9), 0 0 20px rgba(52, 211, 153, 0.7);
+}
+
+.proj-corner-crosshair {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.proj-cal-warning {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  padding: 7px 14px;
+  border-radius: 9px;
+  background: rgba(127, 29, 29, 0.92);
+  border: 1px solid rgba(248, 113, 113, 0.65);
+  color: #fecaca;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Bottom Contextual Inspector Strip */
+
+.projector-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.projector-footer-hint {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+/* Auto-Hiding HUD inside Fullscreen / Dual-Screen Pop-Out Projector Window */
+
+.projector-output-root {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: #000000;
+  color: #eceef2;
+  overflow: hidden;
+}
+
+.projector-floating-hud {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: rgba(16, 19, 27, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(10px);
+  transition: opacity 0.25s ease;
+}
+
+.projector-floating-hud.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.projector-floating-meta {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: #aeb7c6;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+.projector-layers-menu {
+  min-width: 210px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.projector-layer-check {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 11.5px;
+  color: var(--text);
+}
+
+.projector-layer-check:hover {
+  background: var(--surface-2);
+}
+
+.projector-layer-check input {
+  accent-color: var(--accent);
+}

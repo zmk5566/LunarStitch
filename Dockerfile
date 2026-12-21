@@ -17,6 +17,7 @@ COPY packages/plugin-mannequin/package.json packages/plugin-mannequin/
 COPY packages/plugin-fabrication/package.json packages/plugin-fabrication/
 COPY packages/plugin-pattern-editor/package.json packages/plugin-pattern-editor/
 COPY packages/plugin-embellishment/package.json packages/plugin-embellishment/
+COPY packages/plugin-projector/package.json packages/plugin-projector/
 COPY packages/plugin-physics/package.json packages/plugin-physics/
 COPY packages/plugin-dsh/package.json packages/plugin-dsh/
 COPY apps/studio/package.json apps/studio/

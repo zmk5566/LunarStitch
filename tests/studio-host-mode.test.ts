@@ -673,6 +673,10 @@ test('Studio i18n supports EN / ZH / KO / MS locale auto-detection and complete 
   for (const loc of locales) {
     const s = STUDIO_STRINGS[loc];
     assert.ok(s.header.viewDraft.length > 0, `${loc}: viewDraft non-empty`);
+    assert.ok(s.header.viewProject.length > 0, `${loc}: viewProject non-empty`);
+    assert.ok(s.projector.badge.length > 0, `${loc}: projector badge non-empty`);
+    assert.ok(s.projector.openPopout.length > 0, `${loc}: projector popout non-empty`);
+    assert.ok(s.projector.calibrateMat.length > 0, `${loc}: projector calibrateMat non-empty`);
     assert.ok(s.onboarding.slide1.title.length > 0, `${loc}: slide1 title non-empty`);
     assert.ok(s.onboarding.slide2.card1Title.length > 0, `${loc}: slide2 card1 non-empty`);
     assert.ok(s.onboarding.slide3.card3Title.length > 0, `${loc}: slide3 card3 non-empty`);

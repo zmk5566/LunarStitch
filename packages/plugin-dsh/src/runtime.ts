@@ -16,6 +16,8 @@ import * as patternEditorPlugin from '@lunarstitch/plugin-pattern-editor';
 import type { PatternEditorService } from '@lunarstitch/plugin-pattern-editor';
 import * as physicsPlugin from '@lunarstitch/plugin-physics';
 import type { PhysicsService } from '@lunarstitch/plugin-physics';
+import * as projectorPlugin from '@lunarstitch/plugin-projector';
+import type { ProjectorService } from '@lunarstitch/plugin-projector';
 import * as vfsPlugin from '@lunarstitch/vfs';
 import type { VfsService } from '@lunarstitch/vfs';
 
@@ -28,6 +30,7 @@ export interface LunarPluginFlags {
   physics?: boolean;
   patternEditor?: boolean;
   embellishment?: boolean;
+  projector?: boolean;
 }
 
 export interface CreateLunarRuntimeOptions {
@@ -48,6 +51,7 @@ export interface LunarRuntimeHandle {
   readonly physics: PhysicsService | undefined;
   readonly patternEditor: PatternEditorService | undefined;
   readonly embellishment: EmbellishmentService | undefined;
+  readonly projector: ProjectorService | undefined;
   forks: Record<string, Fiber>;
   togglePlugin(pluginId: keyof LunarPluginFlags, enabled: boolean): Promise<boolean>;
   isPluginEnabled(pluginId: keyof LunarPluginFlags): boolean;
@@ -63,6 +67,7 @@ const OPTIONAL_PLUGINS = {
   physics: physicsPlugin,
   patternEditor: patternEditorPlugin,
   embellishment: embellishmentPlugin,
+  projector: projectorPlugin,
 } as const;
 
 /**
@@ -83,6 +88,7 @@ export function createLunarRuntime(options: CreateLunarRuntimeOptions = {}): Lun
     physics: options.plugins?.physics ?? true,
     patternEditor: options.plugins?.patternEditor ?? true,
     embellishment: options.plugins?.embellishment ?? true,
+    projector: options.plugins?.projector ?? true,
   };
 
   const forks: Record<string, Fiber> = {};
@@ -150,6 +156,9 @@ export function createLunarRuntime(options: CreateLunarRuntimeOptions = {}): Lun
     },
     get embellishment(): EmbellishmentService | undefined {
       return ctx.get('embellishment');
+    },
+    get projector(): ProjectorService | undefined {
+      return ctx.get('projector');
     },
     forks,
     togglePlugin,

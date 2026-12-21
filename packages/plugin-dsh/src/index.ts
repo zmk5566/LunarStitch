@@ -9,6 +9,7 @@ import * as mannequinPlugin from '@lunarstitch/plugin-mannequin';
 import * as mesherPlugin from '@lunarstitch/plugin-mesher';
 import * as patternEditorPlugin from '@lunarstitch/plugin-pattern-editor';
 import * as physicsPlugin from '@lunarstitch/plugin-physics';
+import * as projectorPlugin from '@lunarstitch/plugin-projector';
 import * as vfsPlugin from '@lunarstitch/vfs';
 import { buildLunarTools, GuardedProposalManager, type LunarToolSpec } from './tools.ts';
 
@@ -52,6 +53,7 @@ export async function apply(ctx: Context, config: LunarDshConfig = {}): Promise<
     await ctx.plugin(fabricationPlugin);
     await ctx.plugin(patternEditorPlugin);
     await ctx.plugin(embellishmentPlugin);
+    await ctx.plugin(projectorPlugin);
     await ctx.plugin(physicsPlugin);
   }
 
