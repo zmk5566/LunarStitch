@@ -25,6 +25,14 @@ import {
   serializeProjectBundle,
 } from '../apps/studio/src/project-bundle.ts';
 import {
+  detectInitialLocale,
+  formatLocalizedRelativeTime,
+  formatLocalizedRetention,
+  LOCALE_OPTIONS,
+  STUDIO_STRINGS,
+  type StudioLocale,
+} from '../apps/studio/src/i18n.ts';
+import {
   createEmptyGuestWorkspaceIndex,
   deleteGuestProjectPayload,
   formatRelativeTime,
@@ -634,5 +642,42 @@ test('Guest workspace 120h retention pruner, countdown formatter, and OPFS-style
       fs.statSync(path.join(previewDir, `${slug}-2d.svg`)).size > 512,
       `Missing or empty 2D blueprint SVG for ${slug}`,
     );
+  }
+});
+
+test('Studio i18n supports EN / ZH / KO / MS locale auto-detection and complete localized strings', () => {
+  assert.deepEqual(
+    LOCALE_OPTIONS.map((o) => o.code),
+    ['en', 'zh', 'ko', 'ms'],
+  );
+
+  // Navigator language auto-detection & stored override priority
+  assert.equal(detectInitialLocale({ stored: null, navigatorLanguage: 'zh-CN' }), 'zh');
+  assert.equal(detectInitialLocale({ stored: null, navigatorLanguage: 'zh-TW' }), 'zh');
+  assert.equal(detectInitialLocale({ stored: null, navigatorLanguage: 'ko-KR' }), 'ko');
+  assert.equal(detectInitialLocale({ stored: null, navigatorLanguage: 'ms-MY' }), 'ms');
+  assert.equal(detectInitialLocale({ stored: null, navigatorLanguage: 'id-ID' }), 'ms');
+  assert.equal(detectInitialLocale({ stored: null, navigatorLanguage: 'en-US' }), 'en');
+  assert.equal(detectInitialLocale({ stored: null, navigatorLanguage: 'fr-FR' }), 'en');
+  assert.equal(detectInitialLocale({ stored: 'ko', navigatorLanguage: 'zh-CN' }), 'ko');
+
+  const now = 1_750_000_000_000;
+  const hourMs = 60 * 60 * 1000;
+  const locales: StudioLocale[] = ['en', 'zh', 'ko', 'ms'];
+  for (const loc of locales) {
+    const s = STUDIO_STRINGS[loc];
+    assert.ok(s.header.viewDraft.length > 0, `${loc}: viewDraft non-empty`);
+    assert.ok(s.onboarding.slide1.title.length > 0, `${loc}: slide1 title non-empty`);
+    assert.ok(s.onboarding.slide2.card1Title.length > 0, `${loc}: slide2 card1 non-empty`);
+    assert.ok(s.onboarding.slide3.card3Title.length > 0, `${loc}: slide3 card3 non-empty`);
+    assert.ok(s.resume.prompt('Demo').includes('Demo'), `${loc}: resume prompt interpolates name`);
+    assert.ok(s.home.clearGuestData(3).includes('3'), `${loc}: clearGuestData interpolates count`);
+    assert.ok(formatLocalizedRelativeTime(now - 2 * hourMs, loc, now).length > 0);
+    const urgent = formatLocalizedRetention(now - 110 * hourMs, true, false, loc, now);
+    assert.equal(urgent.isUrgent, true);
+    assert.ok(urgent.label.length > 0);
+    const pinned = formatLocalizedRetention(now - 400 * hourMs, true, true, loc, now);
+    assert.equal(pinned.isUrgent, false);
+    assert.equal(pinned.label, s.home.keptLocally);
   }
 });

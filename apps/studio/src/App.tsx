@@ -85,7 +85,19 @@ import {
   subscribeDshHostHandshake,
   type StudioHostMode,
 } from './host-mode.ts';
-import { HomeLauncherModal } from './HomeLauncherModal.tsx';
+import { HomeLauncherModal, type HomeLauncherMode } from './HomeLauncherModal.tsx';
+import {
+  detectInitialLocale,
+  loadHasCompletedOnboarding,
+  loadLastGuestProjectId,
+  LOCALE_OPTIONS,
+  markOnboardingCompleted,
+  saveLastGuestProjectId,
+  saveStudioLocale,
+  STUDIO_STRINGS,
+  type StudioLocale,
+} from './i18n.ts';
+import { ResumeSessionPrompt } from './ResumeSessionPrompt.tsx';
 import {
   createEmptyGuestWorkspaceIndex,
   deleteGuestProjectPayload,
@@ -253,9 +265,30 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const [hostMode, setHostMode] = useState<StudioHostMode>(() =>
     detectStudioHostMode({ explicit: explicitHostMode }),
   );
-  const [homeOpen, setHomeOpen] = useState<boolean>(
-    () => detectStudioHostMode({ explicit: explicitHostMode }) === 'standalone',
+  const [locale, setLocale] = useState<StudioLocale>(() => detectInitialLocale());
+  const t = STUDIO_STRINGS[locale];
+  const [localeMenuOpen, setLocaleMenuOpen] = useState(false);
+  const localeMenuRef = useRef<HTMLDivElement | null>(null);
+  const [homeMode, setHomeMode] = useState<HomeLauncherMode>(() =>
+    loadHasCompletedOnboarding() ? 'projects' : 'onboarding',
   );
+  const [homeOpen, setHomeOpen] = useState<boolean>(
+    () =>
+      detectStudioHostMode({ explicit: explicitHostMode }) === 'standalone' &&
+      !loadHasCompletedOnboarding(),
+  );
+  const [resumePromptProjectId, setResumePromptProjectId] = useState<string | null>(null);
+
+  const handleChangeLocale = useCallback((nextLocale: StudioLocale) => {
+    setLocale(nextLocale);
+    saveStudioLocale(nextLocale);
+    setLocaleMenuOpen(false);
+  }, []);
+
+  const handleCompleteOnboarding = useCallback(() => {
+    markOnboardingCompleted();
+    setHomeMode('projects');
+  }, []);
   const [layout, setLayout] = useState<WorkspaceLayoutState>(() => loadWorkspaceLayout());
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
@@ -287,14 +320,29 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   }, []);
 
   useEffect(() => {
+    if (!localeMenuOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if (localeMenuRef.current && !localeMenuRef.current.contains(ev.target as Node)) {
+        setLocaleMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [localeMenuOpen]);
+
+  useEffect(() => {
     if (explicitHostMode) {
       setHostMode(explicitHostMode);
-      if (explicitHostMode === 'dsh-plugin') setHomeOpen(false);
+      if (explicitHostMode === 'dsh-plugin') {
+        setHomeOpen(false);
+        setResumePromptProjectId(null);
+      }
       return;
     }
     return subscribeDshHostHandshake(() => {
       setHostMode('dsh-plugin');
       setHomeOpen(false);
+      setResumePromptProjectId(null);
     });
   }, [explicitHostMode]);
 
@@ -502,6 +550,19 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           if (expiredIds.length > 0) {
             setExpiredNoticeCount(expiredIds.length);
           }
+          // Returning standalone users with saved Guest work get a calm, non-blocking resume prompt
+          if (
+            detectStudioHostMode({ explicit: explicitHostMode }) === 'standalone' &&
+            loadHasCompletedOnboarding() &&
+            index.projects.length > 0
+          ) {
+            const lastId = loadLastGuestProjectId();
+            const preferred =
+              (lastId && index.projects.find((p) => p.id === lastId)) || index.projects[0];
+            if (preferred) {
+              setResumePromptProjectId(preferred.id);
+            }
+          }
         }
       } catch {
         // Fallback silently to empty Guest index
@@ -534,6 +595,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       if (!guestId) {
         // Official Starter Examples are read-only templates: edits stay in memory until saved as a Guest copy.
         setTemplateModified(true);
+        setResumePromptProjectId(null);
         return;
       }
       if (!opfsMountRef.current) return;
@@ -1308,6 +1370,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     activeGuestProjectIdRef.current = null;
     setActiveGuestProjectId(null);
     setTemplateModified(false);
+    setResumePromptProjectId(null);
     if (!opts?.keepHomeOpen) setHomeOpen(false);
     setExampleId(nextId);
     setSelectedPanel(null);
@@ -1361,7 +1424,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     skipNextDefaultArmResetRef.current = true;
     activeGuestProjectIdRef.current = payload.id;
     setActiveGuestProjectId(payload.id);
+    saveLastGuestProjectId(payload.id);
     setTemplateModified(false);
+    setResumePromptProjectId(null);
     setHomeOpen(false);
     setExampleId(matchedEx ? matchedEx.id : STUDIO_EXAMPLES[0].id);
     setSelectedPanel(null);
@@ -1514,7 +1579,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     });
     activeGuestProjectIdRef.current = summary.id;
     setActiveGuestProjectId(summary.id);
+    saveLastGuestProjectId(summary.id);
     setTemplateModified(false);
+    setResumePromptProjectId(null);
     setHomeOpen(false);
   };
 
@@ -1622,8 +1689,14 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
     }
     if (activeGuestProjectIdRef.current === projectId) {
+      saveLastGuestProjectId(nextIndex.projects[0]?.id ?? null);
       const fallbackId = target?.sourceTemplateId ?? exampleId;
       await handleOpenOfficialExample(fallbackId, { keepHomeOpen: true });
+    } else if (loadLastGuestProjectId() === projectId) {
+      saveLastGuestProjectId(nextIndex.projects[0]?.id ?? null);
+    }
+    if (resumePromptProjectId === projectId) {
+      setResumePromptProjectId(null);
     }
   };
 
@@ -1640,6 +1713,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     };
     guestIndexRef.current = nextIndex;
     setGuestIndex(nextIndex);
+    saveLastGuestProjectId(null);
+    setResumePromptProjectId(null);
     if (opfsMountRef.current) {
       await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
     }
@@ -3850,11 +3925,14 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               setInfoOpen(false);
               setHistoryOpen(false);
               setExportMenuOpen(false);
+              setLocaleMenuOpen(false);
+              setResumePromptProjectId(null);
               void refreshActiveGuestThumbnail();
+              setHomeMode('projects');
               setHomeOpen(true);
             }}
-            title="Open Studio Home, My Projects & Starter Examples"
-            aria-label="Open LunarStitch Studio Home"
+            title={t.header.homeTooltip}
+            aria-label={t.header.homeTooltip}
           >
             <span className="brand-home-icon" aria-hidden="true">
               ⌂
@@ -3873,7 +3951,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
             onChange={(e) => handleProjectSelectChange(e.target.value)}
           >
             {guestIndex.projects.length > 0 && (
-              <optgroup label="My Projects">
+              <optgroup label={t.header.myProjectsGroup}>
                 {guestIndex.projects.map((proj) => (
                   <option key={proj.id} value={`guest:${proj.id}`}>
                     {proj.name}
@@ -3881,21 +3959,21 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 ))}
               </optgroup>
             )}
-            <optgroup label="Apparel">
+            <optgroup label={t.domains.apparel}>
               {STUDIO_EXAMPLES.filter((e) => e.domain === 'apparel').map((ex) => (
                 <option key={ex.id} value={ex.id}>
                   {ex.label}
                 </option>
               ))}
             </optgroup>
-            <optgroup label="Pets">
+            <optgroup label={t.domains.pets}>
               {STUDIO_EXAMPLES.filter((e) => e.domain === 'pets').map((ex) => (
                 <option key={ex.id} value={ex.id}>
                   {ex.label}
                 </option>
               ))}
             </optgroup>
-            <optgroup label="Leathercraft">
+            <optgroup label={t.domains.leather}>
               {STUDIO_EXAMPLES.filter((e) => e.domain === 'leather').map((ex) => (
                 <option key={ex.id} value={ex.id}>
                   {ex.label}
@@ -3997,7 +4075,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               aria-label="Edit history"
               title="View edit history and jump to earlier states"
             >
-              History
+              {t.header.history}
               {historyEntries.length > 0 && (
                 <span className="history-count-pill">
                   {historyCursor}/{historyEntries.length}
@@ -4086,7 +4164,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               onClick={() => setCenterView('split')}
               title="Show 3D drape and 2D pattern together"
             >
-              3D + 2D
+              {t.header.viewSplit}
             </button>
             <button
               type="button"
@@ -4094,7 +4172,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               onClick={() => setCenterView('3d')}
               title="Focus on 3D view only"
             >
-              3D
+              {t.header.view3d}
             </button>
             <button
               type="button"
@@ -4102,7 +4180,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               onClick={() => setCenterView('2d')}
               title="Focus on 2D pattern inspection view"
             >
-              2D
+              {t.header.view2d}
             </button>
             {patternEditorActive && (
               <button
@@ -4111,7 +4189,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 onClick={() => setCenterView('draft')}
                 title="Open dedicated 2D Pattern Drafting Table plugin (points, Bézier curves, darts & walk seam)"
               >
-                Draft{hasDraftEdits ? ' •' : ''}
+                {t.header.viewDraft}
+                {hasDraftEdits ? ' •' : ''}
               </button>
             )}
           </div>
@@ -4144,7 +4223,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 className="header-session-pill guest"
                 title="Auto-saved in local browser Guest workspace (open Home to pin or export .lunarproj)"
               >
-                Guest · Saved
+                {t.header.guestSavedPill}
               </span>
             ) : templateModified ? (
               <>
@@ -4152,7 +4231,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                   className="header-session-pill modified"
                   title="In-memory edits on a read-only Starter Example — save a Guest copy or reset anytime"
                 >
-                  Modified
+                  {t.header.modifiedPill}
                 </span>
                 <button
                   type="button"
@@ -4160,7 +4239,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                   onClick={() => void handleSaveCurrentToGuest()}
                   title="Save your edits into My Projects (Guest local workspace)"
                 >
-                  Save Copy
+                  {t.header.saveCopy}
                 </button>
                 <button
                   type="button"
@@ -4168,7 +4247,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                   onClick={() => void handleResetTemplate()}
                   title="Discard temporary edits and restore the fresh Starter Example"
                 >
-                  Reset
+                  {t.header.reset}
                 </button>
               </>
             ) : (
@@ -4176,7 +4255,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 className="header-session-pill template"
                 title="Read-only Starter Example — experiment freely; official templates never get overwritten"
               >
-                Template
+                {t.header.templatePill}
               </span>
             )}
           </div>
@@ -4211,7 +4290,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               onClick={() => setExportMenuOpen((v) => !v)}
               aria-expanded={exportMenuOpen}
             >
-              Export ▾
+              {t.header.exportBtn}
             </button>
             {exportMenuOpen && (
               <div className="dropdown-menu align-right">
@@ -4223,7 +4302,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     void handleDownloadVfsFile('/out/project-a4.pdf', `${exampleId}-a4-1to1.pdf`);
                   }}
                 >
-                  <span>Print 1:1 Pattern (A4 PDF)</span>
+                  <span>{t.header.exportA4}</span>
                   <span className="vfs-meta">Home</span>
                 </button>
                 <button
@@ -4234,7 +4313,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     void handleDownloadVfsFile('/out/project-a0.pdf', `${exampleId}-a0-1to1.pdf`);
                   }}
                 >
-                  <span>Plotter 1:1 Pattern (A0 PDF)</span>
+                  <span>{t.header.exportA0}</span>
                   <span className="vfs-meta">Shop</span>
                 </button>
                 <button
@@ -4245,7 +4324,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     void handleDownloadVfsFile('/out/project.svg', `${exampleId}.svg`);
                   }}
                 >
-                  <span>Vector Pattern (SVG)</span>
+                  <span>{t.header.exportSvg}</span>
                   <span className="vfs-meta">Laser</span>
                 </button>
                 <button
@@ -4256,7 +4335,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     void handleDownloadVfsFile('/out/project.dxf', `${exampleId}.dxf`);
                   }}
                 >
-                  <span>CAD Pattern (DXF)</span>
+                  <span>{t.header.exportDxf}</span>
                   <span className="vfs-meta">AAMA</span>
                 </button>
                 <div className="dropdown-divider" />
@@ -4268,7 +4347,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     handleSaveProjectBundle();
                   }}
                 >
-                  <span>Save Project (.lunarproj)</span>
+                  <span>{t.header.exportSaveBundle}</span>
                   <span className="vfs-meta">Bundle</span>
                 </button>
                 <button
@@ -4279,7 +4358,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     projectBundleInputRef.current?.click();
                   }}
                 >
-                  <span>Open Project (.lunarproj)…</span>
+                  <span>{t.header.exportOpenBundle}</span>
                 </button>
                 <button
                   type="button"
@@ -4289,7 +4368,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     dxfInputRef.current?.click();
                   }}
                 >
-                  <span>Import DXF Pattern…</span>
+                  <span>{t.header.exportImportDxf}</span>
                 </button>
                 {activeGuestProjectId === null && templateModified && (
                   <button
@@ -4300,12 +4379,68 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                       void handleResetTemplate();
                     }}
                   >
-                    <span>Reset Template Edits</span>
+                    <span>{t.header.exportResetTemplate}</span>
                   </button>
                 )}
               </div>
             )}
           </div>
+
+          {/* Compact 4-Language Picker & Interactive Guide Replay */}
+          <div className="popover-anchor" ref={localeMenuRef}>
+            <button
+              type="button"
+              className={`header-locale-btn ${localeMenuOpen ? 'active' : ''}`}
+              onClick={() => {
+                setLocaleMenuOpen((v) => !v);
+                setExportMenuOpen(false);
+                setInfoOpen(false);
+                setHistoryOpen(false);
+              }}
+              aria-expanded={localeMenuOpen}
+              aria-label={t.header.languageTooltip}
+              title={t.header.languageTooltip}
+              data-header-locale-trigger="true"
+            >
+              {LOCALE_OPTIONS.find((o) => o.code === locale)?.shortLabel ?? 'EN'} ▾
+            </button>
+            {localeMenuOpen && (
+              <div className="dropdown-menu align-right locale-menu" role="menu">
+                {LOCALE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={locale === opt.code}
+                    className="dropdown-item"
+                    onClick={() => handleChangeLocale(opt.code)}
+                  >
+                    <span>{opt.nativeName}</span>
+                    <span className="vfs-meta">{locale === opt.code ? '✓' : opt.shortLabel}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="icon-toggle-btn"
+            onClick={() => {
+              setInfoOpen(false);
+              setHistoryOpen(false);
+              setExportMenuOpen(false);
+              setLocaleMenuOpen(false);
+              setResumePromptProjectId(null);
+              setHomeMode('onboarding');
+              setHomeOpen(true);
+            }}
+            title={t.header.guideTooltip}
+            aria-label={t.header.guideTooltip}
+            data-header-guide-btn="true"
+          >
+            ?
+          </button>
 
           {techMode && opfsBackend && (
             <span
@@ -4339,7 +4474,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 : 'Enable Tech Mode (VFS, Plugins, Source Code & Physics Telemetry)'
             }
           >
-            {techMode ? 'Tech: On' : 'Tech'}
+            {techMode ? `${t.header.techBtn}: On` : t.header.techBtn}
           </button>
 
           {showBuiltInChat && (
@@ -4351,7 +4486,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 layout.rightOpen ? 'Collapse Co-Designer chat panel' : 'Open Co-Designer chat panel'
               }
             >
-              ✦ Co-Designer
+              ✦ {t.header.coDesignerBtn}
             </button>
           )}
         </div>
@@ -4410,7 +4545,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                       className={`tab ${calmTab === 'material' ? 'active' : ''}`}
                       onClick={() => setCalmTab('material')}
                     >
-                      Material
+                      {t.tabs.material}
                     </button>
                     {mannequin && (
                       <button
@@ -4420,7 +4555,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                         className={`tab ${calmTab === 'body' ? 'active' : ''}`}
                         onClick={() => setCalmTab('body')}
                       >
-                        Body
+                        {t.tabs.body}
                       </button>
                     )}
                     <button
@@ -4430,7 +4565,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                       className={`tab ${calmTab === 'details' ? 'active' : ''}`}
                       onClick={() => setCalmTab('details')}
                     >
-                      Details
+                      {t.tabs.details}
                     </button>
                   </div>
                   <button
@@ -7042,12 +7177,17 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       </div>
       <HomeLauncherModal
         open={homeOpen}
+        mode={homeMode}
+        locale={locale}
         examples={STUDIO_EXAMPLES}
         guestIndex={guestIndex}
         activeExampleId={exampleId}
         activeGuestProjectId={activeGuestProjectId}
         templateModified={templateModified}
         expiredNoticeCount={expiredNoticeCount}
+        onChangeLocale={handleChangeLocale}
+        onChangeMode={setHomeMode}
+        onCompleteOnboarding={handleCompleteOnboarding}
         onClose={() => setHomeOpen(false)}
         onOpenExample={(id) => void handleOpenOfficialExample(id)}
         onStartCopyFromExample={(id) => void handleStartCopyFromExample(id)}
@@ -7063,6 +7203,23 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         onImportProjectFile={() => projectBundleInputRef.current?.click()}
         onImportDxfFile={() => dxfInputRef.current?.click()}
       />
+
+      {!homeOpen && resumePromptProjectId && (
+        <ResumeSessionPrompt
+          project={
+            guestIndex.projects.find((p) => p.id === resumePromptProjectId) ?? null
+          }
+          autoClean120h={guestIndex.autoClean120h}
+          locale={locale}
+          onContinue={(id) => void handleOpenGuestProject(id)}
+          onStartFresh={() => setResumePromptProjectId(null)}
+          onBrowseAll={() => {
+            setResumePromptProjectId(null);
+            setHomeMode('projects');
+            setHomeOpen(true);
+          }}
+        />
+      )}
     </div>
   );
 }

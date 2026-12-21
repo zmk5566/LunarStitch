@@ -2,21 +2,34 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { StudioExample } from './examples.ts';
 import './home-launcher.css';
 import {
-  formatRelativeTime,
-  formatRetentionCountdown,
+  formatLocalizedRelativeTime,
+  formatLocalizedRetention,
+  LOCALE_OPTIONS,
+  STUDIO_STRINGS,
+  type StudioLocale,
+} from './i18n.ts';
+import { OnboardingSlides } from './OnboardingSlides.tsx';
+import {
   type GuestProjectDomain,
   type GuestProjectSummary,
   type GuestWorkspaceIndex,
 } from './workspace-projects.ts';
 
+export type HomeLauncherMode = 'onboarding' | 'projects';
+
 interface HomeLauncherModalProps {
   open: boolean;
+  mode: HomeLauncherMode;
+  locale: StudioLocale;
   examples: StudioExample[];
   guestIndex: GuestWorkspaceIndex;
   activeExampleId: string;
   activeGuestProjectId: string | null;
   templateModified: boolean;
   expiredNoticeCount: number;
+  onChangeLocale: (locale: StudioLocale) => void;
+  onChangeMode: (mode: HomeLauncherMode) => void;
+  onCompleteOnboarding: () => void;
   onClose: () => void;
   onOpenExample: (exampleId: string) => void;
   onStartCopyFromExample: (exampleId: string) => void;
@@ -37,12 +50,6 @@ type FilterTab = 'all' | GuestProjectDomain;
 type ShowcaseTarget = { kind: 'guest'; id: string } | { kind: 'example'; id: string };
 type StageMode = '3d' | '2d';
 
-function domainLabel(domain: GuestProjectDomain): string {
-  if (domain === 'pets') return 'Pets';
-  if (domain === 'leather') return 'Leather';
-  return 'Apparel';
-}
-
 function firstSentence(text: string): string {
   const cleaned = text.trim();
   const idx = cleaned.indexOf('. ');
@@ -59,19 +66,26 @@ function example2dPreviewUrl(id: string): string {
 }
 
 /**
- * B2 Split Showcase Home Launcher:
- * - Quiet, scannable left directory (My Projects hidden when empty + Starter Examples).
- * - Generous right editorial stage spotlighting 1 garment/project at a time with
- *   real 3D studio photography + interactive 2D architectural pattern blueprint inset.
+ * Unified Frosted-Glass Studio Modal supporting two clean modes:
+ * 1. `onboarding` (first-time visit or on-demand Guide):
+ *    Steps 1–3: Visual vector + studio preview walkthrough of key interactions.
+ *    Step 4: Seamless transition into the B2 Split Showcase to pick a starter project.
+ * 2. `projects` (normal `⌂ LunarStitch` home switcher):
+ *    Opens directly on the B2 Split Showcase (left directory + right 3D/2D visual stage).
  */
 export function HomeLauncherModal({
   open,
+  mode,
+  locale,
   examples,
   guestIndex,
   activeExampleId,
   activeGuestProjectId,
   templateModified,
   expiredNoticeCount,
+  onChangeLocale,
+  onChangeMode,
+  onCompleteOnboarding,
   onClose,
   onOpenExample,
   onStartCopyFromExample,
@@ -87,6 +101,8 @@ export function HomeLauncherModal({
   onImportProjectFile,
   onImportDxfFile,
 }: HomeLauncherModalProps) {
+  const t = STUDIO_STRINGS[locale];
+  const [onboardingStep, setOnboardingStep] = useState<0 | 1 | 2 | 3>(0);
   const [categoryFilter, setCategoryFilter] = useState<FilterTab>('all');
   const [selected, setSelected] = useState<ShowcaseTarget>(() =>
     activeGuestProjectId
@@ -103,7 +119,9 @@ export function HomeLauncherModal({
   const importWrapRef = useRef<HTMLDivElement | null>(null);
   const guestFooterRef = useRef<HTMLDivElement | null>(null);
 
-  // Sync focused item cleanly whenever the modal opens
+  const showingGuideSlides = mode === 'onboarding' && onboardingStep < 3;
+
+  // Reset step & focused item whenever modal opens or mode flips
   useEffect(() => {
     if (!open) {
       setImportMenuOpen(false);
@@ -113,12 +131,15 @@ export function HomeLauncherModal({
       return;
     }
     setStageMode('3d');
+    if (mode === 'onboarding') {
+      setOnboardingStep(0);
+    }
     if (activeGuestProjectId && guestIndex.projects.some((p) => p.id === activeGuestProjectId)) {
       setSelected({ kind: 'guest', id: activeGuestProjectId });
     } else {
       setSelected({ kind: 'example', id: activeExampleId || examples[0]?.id || '' });
     }
-  }, [open, activeGuestProjectId, activeExampleId]);
+  }, [open, mode, activeGuestProjectId, activeExampleId]);
 
   const filteredGuests = useMemo(() => {
     if (categoryFilter === 'all') return guestIndex.projects;
@@ -137,7 +158,6 @@ export function HomeLauncherModal({
     ];
   }, [filteredGuests, filteredExamples]);
 
-  // Keep selection valid if category filter changes or a Guest project is deleted
   useEffect(() => {
     if (!open || visibleItems.length === 0) return;
     const stillVisible = visibleItems.some(
@@ -148,7 +168,6 @@ export function HomeLauncherModal({
     }
   }, [open, visibleItems, selected]);
 
-  // Close popovers on outside click
   useEffect(() => {
     if (!open || (!importMenuOpen && !guestMenuOpen)) return;
     const onDown = (ev: MouseEvent) => {
@@ -165,7 +184,27 @@ export function HomeLauncherModal({
     return () => window.removeEventListener('mousedown', onDown);
   }, [open, importMenuOpen, guestMenuOpen]);
 
-  // Keyboard navigation: ↑ / ↓ browse, Enter opens, Esc dismisses popovers or modal
+  const finishAndClose = () => {
+    if (mode === 'onboarding') onCompleteOnboarding();
+    onClose();
+  };
+
+  const handleChooseExample = (exampleId: string) => {
+    if (mode === 'onboarding') onCompleteOnboarding();
+    onOpenExample(exampleId);
+  };
+
+  const handleChooseCopyFromExample = (exampleId: string) => {
+    if (mode === 'onboarding') onCompleteOnboarding();
+    onStartCopyFromExample(exampleId);
+  };
+
+  const handleChooseGuestProject = (projectId: string) => {
+    if (mode === 'onboarding') onCompleteOnboarding();
+    onOpenGuestProject(projectId);
+  };
+
+  // Keyboard navigation across both Onboarding slides (←/→) and B2 Showcase (↑/↓/Enter)
   useEffect(() => {
     if (!open) return;
     const onKey = (ev: KeyboardEvent) => {
@@ -179,7 +218,18 @@ export function HomeLauncherModal({
           setGuestMenuOpen(false);
           return;
         }
+        if (mode === 'onboarding') onCompleteOnboarding();
         onClose();
+        return;
+      }
+      if (showingGuideSlides) {
+        if (ev.key === 'ArrowRight') {
+          ev.preventDefault();
+          setOnboardingStep((s) => (s < 3 ? ((s + 1) as 0 | 1 | 2 | 3) : 3));
+        } else if (ev.key === 'ArrowLeft') {
+          ev.preventDefault();
+          setOnboardingStep((s) => (s > 0 ? ((s - 1) as 0 | 1 | 2 | 3) : 0));
+        }
         return;
       }
       if (visibleItems.length === 0) return;
@@ -196,6 +246,7 @@ export function HomeLauncherModal({
         setSelected(visibleItems[prevIdx]);
       } else if (ev.key === 'Enter' && document.activeElement?.tagName !== 'BUTTON') {
         ev.preventDefault();
+        if (mode === 'onboarding') onCompleteOnboarding();
         if (selected.kind === 'guest') onOpenGuestProject(selected.id);
         else onOpenExample(selected.id);
       }
@@ -204,12 +255,15 @@ export function HomeLauncherModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [
     open,
+    mode,
+    showingGuideSlides,
     renamingId,
     importMenuOpen,
     guestMenuOpen,
     visibleItems,
     selected,
     onClose,
+    onCompleteOnboarding,
     onOpenGuestProject,
     onOpenExample,
   ]);
@@ -250,10 +304,11 @@ export function HomeLauncherModal({
   const effectiveStageMode: StageMode = stageMode === '2d' && hero2dUrl ? '2d' : '3d';
 
   const activeRetention = selectedGuest
-    ? formatRetentionCountdown(
+    ? formatLocalizedRetention(
         Math.max(selectedGuest.lastOpenedAt, selectedGuest.updatedAt),
         guestIndex.autoClean120h,
         Boolean(selectedGuest.pinned),
+        locale,
         nowMs,
       )
     : null;
@@ -275,515 +330,639 @@ export function HomeLauncherModal({
       aria-modal="true"
       aria-label="LunarStitch Studio Showcase"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) finishAndClose();
       }}
     >
       <div className="home-launcher-shell">
-        {/* Minimal 1-Line Top Bar */}
+        {/* Minimal 1-Line Top Bar with Live 4-Language Picker */}
         <div className="home-topbar">
           <div className="home-wordmark">
             <span className="home-wordmark-dot" aria-hidden="true" />
             <span>LunarStitch</span>
-            <span className="home-wordmark-sub">Studio</span>
+            <span className="home-wordmark-sub">{t.home.studioTag}</span>
+            {mode === 'onboarding' && (
+              <span className="onb-step-pill">
+                {t.onboarding.stepLabel(onboardingStep + 1, 4)}
+              </span>
+            )}
           </div>
 
           <div className="home-topbar-actions">
-            <div className="home-popover-wrap" ref={importWrapRef}>
-              <button
-                type="button"
-                className={`home-quiet-btn ${importMenuOpen ? 'active' : ''}`}
-                onClick={() => {
-                  setImportMenuOpen((v) => !v);
-                  setGuestMenuOpen(false);
-                }}
-                aria-expanded={importMenuOpen}
-              >
-                Import ▾
-              </button>
-              {importMenuOpen && (
-                <div className="home-import-menu" role="menu">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="home-menu-item"
-                    onClick={() => {
-                      setImportMenuOpen(false);
-                      onClose();
-                      onImportProjectFile();
-                    }}
-                  >
-                    <span>Open Project…</span>
-                    <span className="home-menu-hint">.lunarproj</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="home-menu-item"
-                    onClick={() => {
-                      setImportMenuOpen(false);
-                      onClose();
-                      onImportDxfFile();
-                    }}
-                  >
-                    <span>Import Pattern…</span>
-                    <span className="home-menu-hint">.dxf</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              className="home-icon-close"
-              onClick={onClose}
-              aria-label="Return to Studio canvas"
-              title="Return to Studio canvas (Esc)"
+            {/* Compact 4-Language Switcher (EN | 中文 | 한국어 | BM) */}
+            <div
+              className="home-locale-switcher"
+              role="group"
+              aria-label={t.header.languageTooltip}
             >
-              ✕
-            </button>
-          </div>
-        </div>
-
-        {/* 2-Column Split Body */}
-        <div className="home-split-body">
-          {/* Left Column: Minimalist Scannable Directory */}
-          <aside className="home-nav-col" aria-label="Projects and starter examples">
-            <div className="home-filter-strip" role="tablist" aria-label="Filter by category">
-              {(
-                [
-                  ['all', 'All'],
-                  ['apparel', 'Apparel'],
-                  ['pets', 'Pets'],
-                  ['leather', 'Leather'],
-                ] as const
-              ).map(([key, label]) => (
+              {LOCALE_OPTIONS.map((opt) => (
                 <button
-                  key={key}
+                  key={opt.code}
                   type="button"
-                  role="tab"
-                  aria-selected={categoryFilter === key}
-                  className={`home-filter-pill ${categoryFilter === key ? 'active' : ''}`}
-                  onClick={() => setCategoryFilter(key)}
+                  data-locale-btn={opt.code}
+                  className={locale === opt.code ? 'active' : ''}
+                  onClick={() => onChangeLocale(opt.code)}
+                  title={opt.nativeName}
                 >
-                  {label}
+                  {opt.shortLabel}
                 </button>
               ))}
             </div>
 
-            <div className="home-nav-list">
-              {/* My Projects — completely hidden when empty for zero clutter */}
-              {filteredGuests.length > 0 && (
-                <div className="home-nav-group">
-                  <div className="home-nav-group-label">
-                    <span>My Projects</span>
-                    <span>{filteredGuests.length}</span>
-                  </div>
-                  {filteredGuests.map((proj) => {
-                    const isSel = selected.kind === 'guest' && selected.id === proj.id;
-                    const isLive = activeGuestProjectId === proj.id;
-                    const ret = formatRetentionCountdown(
-                      Math.max(proj.lastOpenedAt, proj.updatedAt),
-                      guestIndex.autoClean120h,
-                      Boolean(proj.pinned),
-                      nowMs,
-                    );
-                    const thumb =
-                      proj.thumbnailDataUrl ??
-                      (proj.sourceTemplateId ? example3dPreviewUrl(proj.sourceTemplateId) : null);
-
-                    return (
-                      <button
-                        key={proj.id}
-                        type="button"
-                        data-home-guest-project={proj.id}
-                        className={`home-nav-row ${isSel ? 'selected' : ''}`}
-                        onClick={() => {
-                          setSelected({ kind: 'guest', id: proj.id });
-                          setRenamingId(null);
-                        }}
-                        onDoubleClick={() => onOpenGuestProject(proj.id)}
-                      >
-                        <span className="home-nav-thumb">
-                          {thumb ? (
-                            <img src={thumb} alt="" loading="lazy" />
-                          ) : (
-                            <span className="home-nav-thumb-fallback">L</span>
-                          )}
-                        </span>
-                        <span className="home-nav-row-text">
-                          <span className="home-nav-row-title">{proj.name}</span>
-                          <span className="home-nav-row-sub">
-                            {proj.pinned ? '★ Kept' : (
-                              <span className={ret.isUrgent ? 'urgent-text' : ''}>{ret.label}</span>
-                            )}
-                          </span>
-                        </span>
-                        {isLive && <span className="home-nav-open-dot" title="Currently open" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Starter Examples */}
-              {filteredExamples.length > 0 && (
-                <div className="home-nav-group">
-                  <div className="home-nav-group-label">
-                    <span>Starter Examples</span>
-                    <span>{filteredExamples.length}</span>
-                  </div>
-                  {filteredExamples.map((ex) => {
-                    const isSel = selected.kind === 'example' && selected.id === ex.id;
-                    const isLive = activeGuestProjectId === null && activeExampleId === ex.id;
-                    return (
-                      <button
-                        key={ex.id}
-                        type="button"
-                        data-home-example={ex.id}
-                        className={`home-nav-row ${isSel ? 'selected' : ''}`}
-                        onClick={() => {
-                          setSelected({ kind: 'example', id: ex.id });
-                          setRenamingId(null);
-                        }}
-                        onDoubleClick={() => onOpenExample(ex.id)}
-                      >
-                        <span className="home-nav-thumb">
-                          <img src={example3dPreviewUrl(ex.id)} alt="" loading="lazy" />
-                        </span>
-                        <span className="home-nav-row-text">
-                          <span className="home-nav-row-title">{ex.label}</span>
-                          {categoryFilter === 'all' && (
-                            <span className="home-nav-row-sub">{domainLabel(ex.domain)}</span>
-                          )}
-                        </span>
-                        {isLive && <span className="home-nav-open-dot" title="Currently open" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Quiet Bottom-Left Guest Storage Popover Trigger */}
-            <div className="home-nav-footer" ref={guestFooterRef}>
-              <button
-                type="button"
-                className={`home-guest-status-trigger ${guestMenuOpen ? 'active' : ''}`}
-                onClick={() => {
-                  setGuestMenuOpen((v) => !v);
-                  setImportMenuOpen(false);
-                }}
-                aria-expanded={guestMenuOpen}
-                title="Local Guest workspace retention settings"
-              >
-                <span className="home-guest-status-left">
-                  <span
-                    className={`home-status-dot ${expiredNoticeCount > 0 ? 'notice' : ''}`}
-                    aria-hidden="true"
-                  />
-                  <span>
-                    {guestIndex.autoClean120h
-                      ? 'Guest · 120h auto-clean'
-                      : 'Guest · Local browser'}
-                  </span>
-                </span>
-                <span>▾</span>
-              </button>
-
-              {guestMenuOpen && (
-                <div className="home-guest-popover" role="dialog" aria-label="Guest storage settings">
-                  <p className="home-guest-pop-note">
-                    No sign-in required. Templates stay read-only; saved copies live in this
-                    browser&apos;s OPFS workspace.
-                  </p>
-                  {expiredNoticeCount > 0 && (
-                    <div className="home-guest-pop-notice">
-                      Cleaned up {expiredNoticeCount} inactive Guest{' '}
-                      {expiredNoticeCount === 1 ? 'project' : 'projects'} older than 120h.
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    className="home-guest-toggle-row"
-                    onClick={onToggleAutoClean120h}
-                  >
-                    <span>Auto-clean after 120h</span>
-                    <span className={`home-switch-pill ${guestIndex.autoClean120h ? 'on' : ''}`}>
-                      {guestIndex.autoClean120h ? 'ON' : 'OFF'}
-                    </span>
-                  </button>
-                  {guestIndex.projects.length > 0 && (
-                    <button
-                      type="button"
-                      className={`home-clear-danger-btn ${confirmClearAll ? 'confirming' : ''}`}
-                      onClick={() => {
-                        if (confirmClearAll) {
-                          onClearAllGuestProjects();
-                          setConfirmClearAll(false);
-                          setGuestMenuOpen(false);
-                        } else {
-                          setConfirmClearAll(true);
-                        }
-                      }}
-                    >
-                      {confirmClearAll
-                        ? 'Click again to delete all Guest copies'
-                        : `Clear Guest Data (${guestIndex.projects.length})`}
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          </aside>
-
-          {/* Right Column: Large Editorial 3D + 2D Visual Showcase */}
-          <section className="home-showcase-col" aria-label="Selected design preview">
-            <div className={`home-visual-stage mode-${effectiveStageMode}`}>
-              {/* Floating Top-Left Subtle Metadata */}
-              <div className="home-stage-badges">
-                {(selectedGuest || selectedExample) && (
-                  <span
-                    className={`home-stage-pill domain-${
-                      selectedGuest ? selectedGuest.domain : selectedExample!.domain
-                    }`}
-                  >
-                    {domainLabel(selectedGuest ? selectedGuest.domain : selectedExample!.domain)}
-                  </span>
-                )}
-                {selectedGuest && activeRetention && (
-                  <span
-                    className={`home-stage-pill ${
-                      selectedGuest.pinned
-                        ? 'status-live'
-                        : activeRetention.isUrgent
-                          ? 'status-urgent'
-                          : 'status-muted'
-                    }`}
-                  >
-                    {activeRetention.label}
-                  </span>
-                )}
-                {!selectedGuest && isSelectedCurrentlyOpen && (
-                  <span className="home-stage-pill status-live">
-                    {templateModified ? 'Open · Modified' : 'Open'}
-                  </span>
-                )}
-              </div>
-
-              {/* Floating Top-Right 3D / 2D Toggle */}
-              {hero3dUrl && hero2dUrl && (
-                <div className="home-stage-switcher" role="group" aria-label="Preview view mode">
-                  <button
-                    type="button"
-                    className={effectiveStageMode === '3d' ? 'active' : ''}
-                    onClick={() => setStageMode('3d')}
-                  >
-                    3D
-                  </button>
-                  <button
-                    type="button"
-                    className={effectiveStageMode === '2d' ? 'active' : ''}
-                    onClick={() => setStageMode('2d')}
-                  >
-                    2D Pattern
-                  </button>
-                </div>
-              )}
-
-              {/* Hero Image */}
-              {effectiveStageMode === '3d' && hero3dUrl ? (
-                <img
-                  key={`3d-${selected.kind}-${selected.id}`}
-                  className="home-hero-media"
-                  src={hero3dUrl}
-                  alt={
-                    selectedGuest
-                      ? `${selectedGuest.name} 3D preview`
-                      : `${selectedExample?.label ?? 'Design'} 3D studio render`
-                  }
-                />
-              ) : effectiveStageMode === '2d' && hero2dUrl ? (
-                <img
-                  key={`2d-${selected.kind}-${selected.id}`}
-                  className="home-hero-media"
-                  src={hero2dUrl}
-                  alt={
-                    selectedGuest
-                      ? `${selectedGuest.name} 2D pattern blueprint`
-                      : `${selectedExample?.label ?? 'Design'} 2D pattern blueprint`
-                  }
-                />
-              ) : (
-                <div className="home-hero-placeholder">3D preview updates on first save</div>
-              )}
-
-              {/* Tactile Floating Inset Card — click to swap 3D ↔ 2D */}
-              {hero3dUrl && hero2dUrl && (
+            {mode === 'projects' && (
+              <>
                 <button
                   type="button"
-                  className={`home-stage-inset ${
-                    effectiveStageMode === '3d' ? 'inset-2d' : 'inset-3d'
-                  }`}
-                  onClick={() => setStageMode((m) => (m === '3d' ? '2d' : '3d'))}
-                  title={
-                    effectiveStageMode === '3d'
-                      ? 'Switch to full 2D Pattern Blueprint'
-                      : 'Switch back to 3D Studio Render'
-                  }
+                  className="home-quiet-btn"
+                  onClick={() => {
+                    onChangeMode('onboarding');
+                    setOnboardingStep(0);
+                  }}
+                  title={t.header.guideTooltip}
                 >
-                  <img
-                    src={effectiveStageMode === '3d' ? hero2dUrl : hero3dUrl}
-                    alt={effectiveStageMode === '3d' ? '2D pattern inset' : '3D drape inset'}
-                  />
-                  <span className="home-inset-label">
-                    {effectiveStageMode === '3d' ? '2D Pattern' : '3D Studio'}
-                  </span>
+                  ? {t.home.guideBtn}
                 </button>
-              )}
+
+                <div className="home-popover-wrap" ref={importWrapRef}>
+                  <button
+                    type="button"
+                    className={`home-quiet-btn ${importMenuOpen ? 'active' : ''}`}
+                    onClick={() => {
+                      setImportMenuOpen((v) => !v);
+                      setGuestMenuOpen(false);
+                    }}
+                    aria-expanded={importMenuOpen}
+                  >
+                    {t.home.importBtn}
+                  </button>
+                  {importMenuOpen && (
+                    <div className="home-import-menu" role="menu">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="home-menu-item"
+                        onClick={() => {
+                          setImportMenuOpen(false);
+                          finishAndClose();
+                          onImportProjectFile();
+                        }}
+                      >
+                        <span>{t.home.openProjectFile}</span>
+                        <span className="home-menu-hint">.lunarproj</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="home-menu-item"
+                        onClick={() => {
+                          setImportMenuOpen(false);
+                          finishAndClose();
+                          onImportDxfFile();
+                        }}
+                      >
+                        <span>{t.home.importPatternFile}</span>
+                        <span className="home-menu-hint">.dxf</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            {mode === 'onboarding' ? (
+              <button
+                type="button"
+                className="home-quiet-btn"
+                onClick={finishAndClose}
+                data-onboarding-skip="true"
+              >
+                {t.onboarding.skip}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="home-icon-close"
+                onClick={finishAndClose}
+                aria-label={t.home.returnToCanvas}
+                title={t.home.returnToCanvas}
+              >
+                ✕
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Body: Either Visual Onboarding Slides (Steps 1–3) OR B2 Split Showcase (Step 4 / Projects) */}
+        {showingGuideSlides ? (
+          <div className="onb-container">
+            <div className="onb-body">
+              <OnboardingSlides step={onboardingStep as 0 | 1 | 2} locale={locale} />
             </div>
 
-            {/* Calm Editorial Title, 1-Line Caption & Actions */}
-            {selectedGuest ? (
-              <div className="home-editorial-meta">
-                <div className="home-editorial-head">
-                  {renamingId === selectedGuest.id ? (
-                    <input
-                      type="text"
-                      className="home-rename-input"
-                      value={renameDraft}
-                      autoFocus
-                      onChange={(e) => setRenameDraft(e.target.value)}
-                      onBlur={() => commitRename(selectedGuest.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') commitRename(selectedGuest.id);
-                        if (e.key === 'Escape') setRenamingId(null);
-                      }}
+            <div className="onb-footer">
+              <div className="onb-footer-left">
+                {onboardingStep > 0 && (
+                  <button
+                    type="button"
+                    className="home-cta-secondary"
+                    onClick={() =>
+                      setOnboardingStep((s) => (s > 0 ? ((s - 1) as 0 | 1 | 2 | 3) : 0))
+                    }
+                  >
+                    ← {t.onboarding.back}
+                  </button>
+                )}
+              </div>
+
+              <div className="onb-dots" role="tablist" aria-label="Onboarding steps">
+                {([0, 1, 2, 3] as const).map((idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    role="tab"
+                    aria-selected={onboardingStep === idx}
+                    aria-label={t.onboarding.stepLabel(idx + 1, 4)}
+                    className={`onb-dot ${onboardingStep === idx ? 'active' : ''}`}
+                    onClick={() => setOnboardingStep(idx)}
+                  />
+                ))}
+              </div>
+
+              <div className="onb-footer-right">
+                <button
+                  type="button"
+                  className="home-cta-primary"
+                  data-onboarding-next="true"
+                  onClick={() =>
+                    setOnboardingStep((s) => (s < 3 ? ((s + 1) as 0 | 1 | 2 | 3) : 3))
+                  }
+                >
+                  {onboardingStep === 2
+                    ? `${t.onboarding.chooseProjectCta} →`
+                    : `${t.onboarding.next} →`}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="home-split-wrap">
+            {mode === 'onboarding' && (
+              <div className="onb-step4-strip">
+                <button
+                  type="button"
+                  className="onb-back-link"
+                  onClick={() => setOnboardingStep(2)}
+                >
+                  ← {t.onboarding.back}
+                </button>
+                <span className="onb-step4-title">{t.onboarding.step4Header}</span>
+                <div className="onb-dots compact" aria-hidden="true">
+                  {([0, 1, 2, 3] as const).map((idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      className={`onb-dot ${onboardingStep === idx ? 'active' : ''}`}
+                      onClick={() => setOnboardingStep(idx)}
                     />
-                  ) : (
-                    <h2 className="home-editorial-title">{selectedGuest.name}</h2>
-                  )}
-
-                  <div className="home-guest-icon-bar">
-                    <button
-                      type="button"
-                      className={`home-mini-icon-btn ${selectedGuest.pinned ? 'active' : ''}`}
-                      title={
-                        selectedGuest.pinned
-                          ? 'Unpin (allow 120h auto-clean)'
-                          : 'Keep locally (exempt from 120h auto-clean)'
-                      }
-                      aria-label={selectedGuest.pinned ? 'Unpin project' : 'Pin project locally'}
-                      onClick={() => onTogglePinGuestProject(selectedGuest.id)}
-                    >
-                      ★
-                    </button>
-                    <button
-                      type="button"
-                      className="home-mini-icon-btn"
-                      title="Rename project"
-                      aria-label="Rename project"
-                      onClick={() => {
-                        setRenamingId(selectedGuest.id);
-                        setRenameDraft(selectedGuest.name);
-                      }}
-                    >
-                      ✎
-                    </button>
-                    <button
-                      type="button"
-                      className="home-mini-icon-btn"
-                      title="Duplicate project"
-                      aria-label="Duplicate project"
-                      onClick={() => onDuplicateGuestProject(selectedGuest.id)}
-                    >
-                      ⧉
-                    </button>
-                    <button
-                      type="button"
-                      className="home-mini-icon-btn danger"
-                      title="Delete project"
-                      aria-label="Delete project"
-                      onClick={() => onDeleteGuestProject(selectedGuest.id)}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                </div>
-
-                <p className="home-editorial-desc">
-                  Local Guest copy
-                  {baseTemplateForGuest ? ` based on ${baseTemplateForGuest.label}` : ''} · Edited{' '}
-                  {formatRelativeTime(selectedGuest.updatedAt, nowMs)}.
-                </p>
-
-                <div className="home-editorial-actions">
-                  <div className="home-editorial-btn-group">
-                    <button
-                      type="button"
-                      className="home-cta-primary"
-                      onClick={() => onOpenGuestProject(selectedGuest.id)}
-                    >
-                      {isSelectedCurrentlyOpen ? 'Continue Project' : 'Open Project'}
-                    </button>
-                    <button
-                      type="button"
-                      className="home-cta-secondary"
-                      onClick={() => onExportGuestProject(selectedGuest.id)}
-                    >
-                      Export .lunarproj
-                    </button>
-                  </div>
-                  <span className="home-kbd-hint">
-                    <kbd>↑</kbd> <kbd>↓</kbd> browse · <kbd>Esc</kbd> canvas
-                  </span>
+                  ))}
                 </div>
               </div>
-            ) : (
-              selectedExample && (
-                <div className="home-editorial-meta">
-                  <div className="home-editorial-head">
-                    <h2 className="home-editorial-title">{selectedExample.label}</h2>
-                  </div>
+            )}
 
-                  <p className="home-editorial-desc">
-                    {firstSentence(selectedExample.description)}
-                  </p>
+            <div className="home-split-body">
+              {/* Left Column: Minimalist Scannable Directory */}
+              <aside className="home-nav-col" aria-label="Projects and starter examples">
+                <div className="home-filter-strip" role="tablist" aria-label="Filter by category">
+                  {(
+                    [
+                      ['all', t.filterAll],
+                      ['apparel', t.domains.apparel],
+                      ['pets', t.domains.pets],
+                      ['leather', t.domains.leather],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      role="tab"
+                      aria-selected={categoryFilter === key}
+                      className={`home-filter-pill ${categoryFilter === key ? 'active' : ''}`}
+                      onClick={() => setCategoryFilter(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
 
-                  <div className="home-editorial-actions">
-                    <div className="home-editorial-btn-group">
+                <div className="home-nav-list">
+                  {filteredGuests.length > 0 && (
+                    <div className="home-nav-group">
+                      <div className="home-nav-group-label">
+                        <span>{t.home.myProjects}</span>
+                        <span>{filteredGuests.length}</span>
+                      </div>
+                      {filteredGuests.map((proj) => {
+                        const isSel = selected.kind === 'guest' && selected.id === proj.id;
+                        const isLive = activeGuestProjectId === proj.id;
+                        const ret = formatLocalizedRetention(
+                          Math.max(proj.lastOpenedAt, proj.updatedAt),
+                          guestIndex.autoClean120h,
+                          Boolean(proj.pinned),
+                          locale,
+                          nowMs,
+                        );
+                        const thumb =
+                          proj.thumbnailDataUrl ??
+                          (proj.sourceTemplateId ? example3dPreviewUrl(proj.sourceTemplateId) : null);
+
+                        return (
+                          <button
+                            key={proj.id}
+                            type="button"
+                            data-home-guest-project={proj.id}
+                            className={`home-nav-row ${isSel ? 'selected' : ''}`}
+                            onClick={() => {
+                              setSelected({ kind: 'guest', id: proj.id });
+                              setRenamingId(null);
+                            }}
+                            onDoubleClick={() => handleChooseGuestProject(proj.id)}
+                          >
+                            <span className="home-nav-thumb">
+                              {thumb ? (
+                                <img src={thumb} alt="" loading="lazy" />
+                              ) : (
+                                <span className="home-nav-thumb-fallback">L</span>
+                              )}
+                            </span>
+                            <span className="home-nav-row-text">
+                              <span className="home-nav-row-title">{proj.name}</span>
+                              <span className="home-nav-row-sub">
+                                {proj.pinned ? (
+                                  t.home.keptShort
+                                ) : (
+                                  <span className={ret.isUrgent ? 'urgent-text' : ''}>
+                                    {ret.label}
+                                  </span>
+                                )}
+                              </span>
+                            </span>
+                            {isLive && <span className="home-nav-open-dot" title={t.home.openBadge} />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {filteredExamples.length > 0 && (
+                    <div className="home-nav-group">
+                      <div className="home-nav-group-label">
+                        <span>{t.home.starterExamples}</span>
+                        <span>{filteredExamples.length}</span>
+                      </div>
+                      {filteredExamples.map((ex) => {
+                        const isSel = selected.kind === 'example' && selected.id === ex.id;
+                        const isLive = activeGuestProjectId === null && activeExampleId === ex.id;
+                        return (
+                          <button
+                            key={ex.id}
+                            type="button"
+                            data-home-example={ex.id}
+                            className={`home-nav-row ${isSel ? 'selected' : ''}`}
+                            onClick={() => {
+                              setSelected({ kind: 'example', id: ex.id });
+                              setRenamingId(null);
+                            }}
+                            onDoubleClick={() => handleChooseExample(ex.id)}
+                          >
+                            <span className="home-nav-thumb">
+                              <img src={example3dPreviewUrl(ex.id)} alt="" loading="lazy" />
+                            </span>
+                            <span className="home-nav-row-text">
+                              <span className="home-nav-row-title">{ex.label}</span>
+                              {categoryFilter === 'all' && (
+                                <span className="home-nav-row-sub">{t.domains[ex.domain]}</span>
+                              )}
+                            </span>
+                            {isLive && <span className="home-nav-open-dot" title={t.home.openBadge} />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Quiet Bottom-Left Guest Storage Popover Trigger */}
+                <div className="home-nav-footer" ref={guestFooterRef}>
+                  <button
+                    type="button"
+                    className={`home-guest-status-trigger ${guestMenuOpen ? 'active' : ''}`}
+                    onClick={() => {
+                      setGuestMenuOpen((v) => !v);
+                      setImportMenuOpen(false);
+                    }}
+                    aria-expanded={guestMenuOpen}
+                  >
+                    <span className="home-guest-status-left">
+                      <span
+                        className={`home-status-dot ${expiredNoticeCount > 0 ? 'notice' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {guestIndex.autoClean120h
+                          ? t.home.guestAutoCleanLabel
+                          : t.home.guestLocalLabel}
+                      </span>
+                    </span>
+                    <span>▾</span>
+                  </button>
+
+                  {guestMenuOpen && (
+                    <div
+                      className="home-guest-popover"
+                      role="dialog"
+                      aria-label="Guest storage settings"
+                    >
+                      <p className="home-guest-pop-note">{t.home.guestPopoverNote}</p>
+                      {expiredNoticeCount > 0 && (
+                        <div className="home-guest-pop-notice">
+                          {t.home.cleanedNotice(expiredNoticeCount)}
+                        </div>
+                      )}
                       <button
                         type="button"
-                        className="home-cta-primary"
-                        onClick={() => onOpenExample(selectedExample.id)}
+                        className="home-guest-toggle-row"
+                        onClick={onToggleAutoClean120h}
                       >
-                        Open Template
+                        <span>{t.home.autoCleanToggle}</span>
+                        <span className={`home-switch-pill ${guestIndex.autoClean120h ? 'on' : ''}`}>
+                          {guestIndex.autoClean120h ? t.home.on : t.home.off}
+                        </span>
                       </button>
-                      <button
-                        type="button"
-                        className="home-cta-secondary"
-                        onClick={() => onStartCopyFromExample(selectedExample.id)}
-                      >
-                        Start My Copy
-                      </button>
-                      {isSelectedCurrentlyOpen && templateModified && (
+                      {guestIndex.projects.length > 0 && (
                         <button
                           type="button"
-                          className="home-cta-ghost"
-                          onClick={onSaveCurrentToGuest}
+                          className={`home-clear-danger-btn ${confirmClearAll ? 'confirming' : ''}`}
+                          onClick={() => {
+                            if (confirmClearAll) {
+                              onClearAllGuestProjects();
+                              setConfirmClearAll(false);
+                              setGuestMenuOpen(false);
+                            } else {
+                              setConfirmClearAll(true);
+                            }
+                          }}
                         >
-                          Save Current Edits
+                          {confirmClearAll
+                            ? t.home.confirmClearGuestData
+                            : t.home.clearGuestData(guestIndex.projects.length)}
                         </button>
                       )}
                     </div>
-                    <span className="home-kbd-hint">
-                      <kbd>↑</kbd> <kbd>↓</kbd> browse · <kbd>Esc</kbd> canvas
-                    </span>
-                  </div>
+                  )}
                 </div>
-              )
-            )}
-          </section>
-        </div>
+              </aside>
+
+              {/* Right Column: Large Editorial 3D + 2D Visual Showcase */}
+              <section className="home-showcase-col" aria-label="Selected design preview">
+                <div className={`home-visual-stage mode-${effectiveStageMode}`}>
+                  <div className="home-stage-badges">
+                    {(selectedGuest || selectedExample) && (
+                      <span
+                        className={`home-stage-pill domain-${
+                          selectedGuest ? selectedGuest.domain : selectedExample!.domain
+                        }`}
+                      >
+                        {t.domains[selectedGuest ? selectedGuest.domain : selectedExample!.domain]}
+                      </span>
+                    )}
+                    {selectedGuest && activeRetention && (
+                      <span
+                        className={`home-stage-pill ${
+                          selectedGuest.pinned
+                            ? 'status-live'
+                            : activeRetention.isUrgent
+                              ? 'status-urgent'
+                              : 'status-muted'
+                        }`}
+                      >
+                        {activeRetention.label}
+                      </span>
+                    )}
+                    {!selectedGuest && isSelectedCurrentlyOpen && (
+                      <span className="home-stage-pill status-live">
+                        {templateModified ? t.home.openModifiedBadge : t.home.openBadge}
+                      </span>
+                    )}
+                  </div>
+
+                  {hero3dUrl && hero2dUrl && (
+                    <div className="home-stage-switcher" role="group" aria-label="Preview view mode">
+                      <button
+                        type="button"
+                        className={effectiveStageMode === '3d' ? 'active' : ''}
+                        onClick={() => setStageMode('3d')}
+                      >
+                        {t.home.view3d}
+                      </button>
+                      <button
+                        type="button"
+                        className={effectiveStageMode === '2d' ? 'active' : ''}
+                        onClick={() => setStageMode('2d')}
+                      >
+                        {t.home.view2dPattern}
+                      </button>
+                    </div>
+                  )}
+
+                  {effectiveStageMode === '3d' && hero3dUrl ? (
+                    <img
+                      key={`3d-${selected.kind}-${selected.id}`}
+                      className="home-hero-media"
+                      src={hero3dUrl}
+                      alt={
+                        selectedGuest
+                          ? `${selectedGuest.name} 3D preview`
+                          : `${selectedExample?.label ?? 'Design'} 3D studio render`
+                      }
+                    />
+                  ) : effectiveStageMode === '2d' && hero2dUrl ? (
+                    <img
+                      key={`2d-${selected.kind}-${selected.id}`}
+                      className="home-hero-media"
+                      src={hero2dUrl}
+                      alt={
+                        selectedGuest
+                          ? `${selectedGuest.name} 2D pattern blueprint`
+                          : `${selectedExample?.label ?? 'Design'} 2D pattern blueprint`
+                      }
+                    />
+                  ) : (
+                    <div className="home-hero-placeholder">{t.home.previewPending}</div>
+                  )}
+
+                  {hero3dUrl && hero2dUrl && (
+                    <button
+                      type="button"
+                      className={`home-stage-inset ${
+                        effectiveStageMode === '3d' ? 'inset-2d' : 'inset-3d'
+                      }`}
+                      onClick={() => setStageMode((m) => (m === '3d' ? '2d' : '3d'))}
+                    >
+                      <img
+                        src={effectiveStageMode === '3d' ? hero2dUrl : hero3dUrl}
+                        alt={effectiveStageMode === '3d' ? '2D pattern inset' : '3D drape inset'}
+                      />
+                      <span className="home-inset-label">
+                        {effectiveStageMode === '3d' ? t.home.inset2d : t.home.inset3d}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                {selectedGuest ? (
+                  <div className="home-editorial-meta">
+                    <div className="home-editorial-head">
+                      {renamingId === selectedGuest.id ? (
+                        <input
+                          type="text"
+                          className="home-rename-input"
+                          value={renameDraft}
+                          autoFocus
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onBlur={() => commitRename(selectedGuest.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitRename(selectedGuest.id);
+                            if (e.key === 'Escape') setRenamingId(null);
+                          }}
+                        />
+                      ) : (
+                        <h2 className="home-editorial-title">{selectedGuest.name}</h2>
+                      )}
+
+                      <div className="home-guest-icon-bar">
+                        <button
+                          type="button"
+                          className={`home-mini-icon-btn ${selectedGuest.pinned ? 'active' : ''}`}
+                          title={selectedGuest.pinned ? t.home.unpinTitle : t.home.pinTitle}
+                          aria-label={selectedGuest.pinned ? t.home.unpinTitle : t.home.pinTitle}
+                          onClick={() => onTogglePinGuestProject(selectedGuest.id)}
+                        >
+                          ★
+                        </button>
+                        <button
+                          type="button"
+                          className="home-mini-icon-btn"
+                          title={t.home.renameTitle}
+                          aria-label={t.home.renameTitle}
+                          onClick={() => {
+                            setRenamingId(selectedGuest.id);
+                            setRenameDraft(selectedGuest.name);
+                          }}
+                        >
+                          ✎
+                        </button>
+                        <button
+                          type="button"
+                          className="home-mini-icon-btn"
+                          title={t.home.duplicateTitle}
+                          aria-label={t.home.duplicateTitle}
+                          onClick={() => onDuplicateGuestProject(selectedGuest.id)}
+                        >
+                          ⧉
+                        </button>
+                        <button
+                          type="button"
+                          className="home-mini-icon-btn danger"
+                          title={t.home.deleteTitle}
+                          aria-label={t.home.deleteTitle}
+                          onClick={() => onDeleteGuestProject(selectedGuest.id)}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    </div>
+
+                    <p className="home-editorial-desc">
+                      {t.home.guestCopySubtitle(
+                        baseTemplateForGuest?.label ?? null,
+                        formatLocalizedRelativeTime(selectedGuest.updatedAt, locale, nowMs),
+                      )}
+                    </p>
+
+                    <div className="home-editorial-actions">
+                      <div className="home-editorial-btn-group">
+                        <button
+                          type="button"
+                          className="home-cta-primary"
+                          onClick={() => handleChooseGuestProject(selectedGuest.id)}
+                        >
+                          {isSelectedCurrentlyOpen ? t.home.continueProject : t.home.openProject}
+                        </button>
+                        <button
+                          type="button"
+                          className="home-cta-secondary"
+                          onClick={() => onExportGuestProject(selectedGuest.id)}
+                        >
+                          {t.home.exportBundle}
+                        </button>
+                      </div>
+                      <span className="home-kbd-hint">
+                        <kbd>↑</kbd> <kbd>↓</kbd> {t.home.browseHint} · <kbd>Esc</kbd>{' '}
+                        {t.home.canvasHint}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  selectedExample && (
+                    <div className="home-editorial-meta">
+                      <div className="home-editorial-head">
+                        <h2 className="home-editorial-title">{selectedExample.label}</h2>
+                      </div>
+
+                      <p className="home-editorial-desc">
+                        {firstSentence(selectedExample.description)}
+                      </p>
+
+                      <div className="home-editorial-actions">
+                        <div className="home-editorial-btn-group">
+                          <button
+                            type="button"
+                            className="home-cta-primary"
+                            onClick={() => handleChooseExample(selectedExample.id)}
+                          >
+                            {t.home.openTemplate}
+                          </button>
+                          <button
+                            type="button"
+                            className="home-cta-secondary"
+                            onClick={() => handleChooseCopyFromExample(selectedExample.id)}
+                          >
+                            {t.home.startMyCopy}
+                          </button>
+                          {isSelectedCurrentlyOpen && templateModified && (
+                            <button
+                              type="button"
+                              className="home-cta-ghost"
+                              onClick={() => {
+                                if (mode === 'onboarding') onCompleteOnboarding();
+                                onSaveCurrentToGuest();
+                              }}
+                            >
+                              {t.home.saveCurrentEdits}
+                            </button>
+                          )}
+                        </div>
+                        <span className="home-kbd-hint">
+                          <kbd>↑</kbd> <kbd>↓</kbd> {t.home.browseHint} · <kbd>Esc</kbd>{' '}
+                          {t.home.canvasHint}
+                        </span>
+                      </div>
+                    </div>
+                  )
+                )}
+              </section>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
