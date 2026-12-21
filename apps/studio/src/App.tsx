@@ -85,6 +85,22 @@ import {
   subscribeDshHostHandshake,
   type StudioHostMode,
 } from './host-mode.ts';
+import { HomeLauncherModal } from './HomeLauncherModal.tsx';
+import {
+  createEmptyGuestWorkspaceIndex,
+  deleteGuestProjectPayload,
+  GUEST_PROJECT_SCHEMA,
+  hashTemplateSource,
+  loadAndPruneGuestWorkspace,
+  makeGuestProjectId,
+  readGuestProjectPayload,
+  saveGuestWorkspaceIndex,
+  writeGuestProjectPayload,
+  type GuestProjectDomain,
+  type GuestProjectPayload,
+  type GuestProjectSummary,
+  type GuestWorkspaceIndex,
+} from './workspace-projects.ts';
 import { PatternDraftPanel } from './PatternDraftPanel.tsx';
 import { PatternView2D } from './PatternView2D.tsx';
 import {
@@ -183,9 +199,31 @@ function defaultEmbellishmentStateForExample(projId: string): EmbellishmentState
   });
 }
 
+function slugifyFilename(label: string): string {
+  const cleaned = label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned || 'lunarstitch-project';
+}
+
+function makeUniqueGuestName(baseName: string, existing: GuestProjectSummary[]): string {
+  const taken = new Set(existing.map((p) => p.name.trim().toLowerCase()));
+  const trimmed = baseName.trim() || 'Untitled Project';
+  if (!taken.has(trimmed.toLowerCase())) return trimmed;
+  let n = 2;
+  while (taken.has(`${trimmed} ${n}`.toLowerCase())) {
+    n += 1;
+  }
+  return `${trimmed} ${n}`;
+}
+
 export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const [hostMode, setHostMode] = useState<StudioHostMode>(() =>
     detectStudioHostMode({ explicit: explicitHostMode }),
+  );
+  const [homeOpen, setHomeOpen] = useState<boolean>(
+    () => detectStudioHostMode({ explicit: explicitHostMode }) === 'standalone',
   );
   const [layout, setLayout] = useState<WorkspaceLayoutState>(() => loadWorkspaceLayout());
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -220,10 +258,12 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   useEffect(() => {
     if (explicitHostMode) {
       setHostMode(explicitHostMode);
+      if (explicitHostMode === 'dsh-plugin') setHomeOpen(false);
       return;
     }
     return subscribeDshHostHandshake(() => {
       setHostMode('dsh-plugin');
+      setHomeOpen(false);
     });
   }, [explicitHostMode]);
 
@@ -334,9 +374,19 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const activeSourceTextRef = useRef(activeSourceText);
   activeSourceTextRef.current = activeSourceText;
   const [sliderDrafts, setSliderDrafts] = useState<Record<string, number>>({});
-  // OPFS persistent workspace + External Pro Bridge + Worker telemetry state
+  // OPFS persistent Guest workspace + External Pro Bridge + Worker telemetry state
   const [opfsBackend, setOpfsBackend] = useState<PersistentBackendKind | null>(null);
-  const [hasSavedOverride, setHasSavedOverride] = useState(false);
+  const [guestIndex, setGuestIndex] = useState<GuestWorkspaceIndex>(() =>
+    createEmptyGuestWorkspaceIndex(true),
+  );
+  const guestIndexRef = useRef(guestIndex);
+  guestIndexRef.current = guestIndex;
+  const [activeGuestProjectId, setActiveGuestProjectId] = useState<string | null>(null);
+  const activeGuestProjectIdRef = useRef<string | null>(null);
+  activeGuestProjectIdRef.current = activeGuestProjectId;
+  const [templateModified, setTemplateModified] = useState(false);
+  const [expiredNoticeCount, setExpiredNoticeCount] = useState(0);
+  const skipNextDefaultArmResetRef = useRef(false);
   const opfsMountRef = useRef<BrowserOpfsMount | null>(null);
   const workerClientRef = useRef<AvbdWorkerClient | null>(null);
   const [workerOffThread, setWorkerOffThread] = useState(false);
@@ -409,52 +459,30 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       opfsMountRef.current = opfs;
       runtime.vfs.mount('/workspace', opfs);
       setOpfsBackend(opfs.getBackendKind());
-      const savedPath = `/workspace/projects/${STUDIO_EXAMPLES[0].id}.lunar`;
-      let restoredAny = false;
-      if (await runtime.vfs.exists(savedPath)) {
-        const savedText = await runtime.vfs.readText(savedPath);
-        if (savedText.trim()) {
-          await runtime.vfs.writeText('/src/project.lunar', savedText);
-          restoredAny = true;
-        }
-      }
-      const savedDraftPath = `/workspace/projects/${STUDIO_EXAMPLES[0].id}.draft.json`;
-      if (await runtime.vfs.exists(savedDraftPath)) {
-        try {
-          const parsedDraft = JSON.parse(await runtime.vfs.readText(savedDraftPath)) as PatternDraftOverrides;
-          if (parsedDraft?.schemaVersion === 'lunarstitch.pattern-draft/1' && parsedDraft.panels) {
-            runtime.patternEditor?.setOverrides(parsedDraft);
-            setDraftRev((r) => r + 1);
-            if (hasAnyDraftOverrides(parsedDraft)) restoredAny = true;
+
+      // Load and prune Guest local workspace (120h inactivity auto-clean for unpinned items).
+      // Official Starter Examples always load fresh from canonical source so repo updates
+      // are never shadowed by stale browser cache.
+      try {
+        const { index, expiredIds } = await loadAndPruneGuestWorkspace(runtime.vfs);
+        if (!disposed) {
+          guestIndexRef.current = index;
+          setGuestIndex(index);
+          if (expiredIds.length > 0) {
+            setExpiredNoticeCount(expiredIds.length);
           }
-        } catch {
-          // Ignore malformed persisted draft JSON
         }
+      } catch {
+        // Fallback silently to empty Guest index
       }
+
+      runtime.patternEditor?.clearAllOverrides();
+      setDraftRev((r) => r + 1);
       const defaultEmb0 = defaultEmbellishmentStateForExample(STUDIO_EXAMPLES[0].id);
-      const savedOrnamentsPath = `/workspace/projects/${STUDIO_EXAMPLES[0].id}.ornaments.json`;
-      if (await runtime.vfs.exists(savedOrnamentsPath)) {
-        try {
-          const parsedEmb = JSON.parse(
-            await runtime.vfs.readText(savedOrnamentsPath),
-          ) as EmbellishmentState;
-          if (
-            parsedEmb?.schemaVersion === 'lunarstitch.embellishments/1' &&
-            Array.isArray(parsedEmb.placements)
-          ) {
-            runtime.embellishment?.setState(parsedEmb);
-            setOrnamentRev((r) => r + 1);
-            if (!embellishmentStatesEqual(parsedEmb, defaultEmb0)) restoredAny = true;
-          }
-        } catch {
-          runtime.embellishment?.setState(defaultEmb0);
-          setOrnamentRev((r) => r + 1);
-        }
-      } else if (defaultEmb0.placements.length > 0) {
-        runtime.embellishment?.setState(defaultEmb0);
-        setOrnamentRev((r) => r + 1);
-      }
-      if (restoredAny) setHasSavedOverride(true);
+      runtime.embellishment?.setState(defaultEmb0);
+      setOrnamentRev((r) => r + 1);
+      setTemplateModified(false);
+      await runtime.vfs.writeText('/src/project.lunar', STUDIO_EXAMPLES[0].source);
       await refreshAll('/src/project.lunar');
     })();
     return () => {
@@ -462,58 +490,102 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     };
   }, [runtime, refreshAll]);
 
-  const persistActiveProjectToOpfs = useCallback(
-    async (projId: string, sourceText: string) => {
+  const persistActiveGuestState = useCallback(
+    async (overrides?: {
+      source?: string;
+      patternDraftOverrides?: PatternDraftOverrides;
+      embellishments?: EmbellishmentState;
+      mannequinPreset?: string | null;
+      mannequinMeasurements?: Partial<MannequinMeasurementsMm>;
+      armDisplayMode?: MannequinArmMode;
+    }) => {
+      const guestId = activeGuestProjectIdRef.current;
+      if (!guestId) {
+        // Official Starter Examples are read-only templates: edits stay in memory until saved as a Guest copy.
+        setTemplateModified(true);
+        return;
+      }
       if (!opfsMountRef.current) return;
+      const existing = guestIndexRef.current.projects.find((p) => p.id === guestId);
+      if (!existing) return;
+
+      const rawMeas =
+        overrides?.mannequinMeasurements ??
+        (runtime.mannequin?.getMeasurementOverrides() ?? {});
+      const cleanMeas: Record<string, number> = {};
+      for (const [k, v] of Object.entries(rawMeas)) {
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          cleanMeas[k] = v;
+        }
+      }
+
+      const payload: GuestProjectPayload = {
+        schemaVersion: GUEST_PROJECT_SCHEMA,
+        id: existing.id,
+        name: existing.name,
+        domain: existing.domain,
+        sourceTemplateId: existing.sourceTemplateId,
+        sourceTemplateHash: existing.sourceTemplateHash,
+        source: overrides?.source ?? activeSourceTextRef.current,
+        mannequinPreset:
+          overrides && 'mannequinPreset' in overrides
+            ? (overrides.mannequinPreset ?? null)
+            : (runtime.mannequin?.getPresetOverride() ?? null),
+        mannequinMeasurements: cleanMeas,
+        armDisplayMode: overrides?.armDisplayMode ?? armDisplayModeRef.current,
+        patternDraftOverrides:
+          overrides?.patternDraftOverrides ??
+          (runtime.patternEditor?.getOverrides() ?? createEmptyDraftOverrides()),
+        embellishments:
+          overrides?.embellishments ??
+          (runtime.embellishment?.getState() ?? createEmptyEmbellishmentState()),
+      };
+
       try {
-        await runtime.vfs.writeText(`/workspace/projects/${projId}.lunar`, sourceText);
+        await writeGuestProjectPayload(runtime.vfs, payload);
         if (await runtime.vfs.exists('/cybernetic/decision-trace.json')) {
           const traceJson = await runtime.vfs.readText('/cybernetic/decision-trace.json');
-          await runtime.vfs.writeText(`/workspace/traces/${projId}-trace.json`, traceJson);
+          await runtime.vfs.writeText(`/workspace/traces/${existing.id}-trace.json`, traceJson);
         }
-        setHasSavedOverride(true);
+        const now = Date.now();
+        const nextProjects = guestIndexRef.current.projects
+          .map((p) =>
+            p.id === existing.id ? { ...p, updatedAt: now, lastOpenedAt: now } : p,
+          )
+          .sort((a, b) => b.updatedAt - a.updatedAt);
+        const nextIndex: GuestWorkspaceIndex = {
+          ...guestIndexRef.current,
+          projects: nextProjects,
+        };
+        guestIndexRef.current = nextIndex;
+        setGuestIndex(nextIndex);
+        await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
       } catch {
         // Ignore transient storage errors
       }
     },
     [runtime],
+  );
+
+  const persistActiveProjectToOpfs = useCallback(
+    async (_projId: string, sourceText: string) => {
+      await persistActiveGuestState({ source: sourceText });
+    },
+    [persistActiveGuestState],
   );
 
   const persistDraftOverridesToOpfs = useCallback(
-    async (projId: string, overrides: PatternDraftOverrides) => {
-      if (!opfsMountRef.current) return;
-      const draftPath = `/workspace/projects/${projId}.draft.json`;
-      try {
-        if (hasAnyDraftOverrides(overrides)) {
-          await runtime.vfs.writeText(draftPath, JSON.stringify(overrides, null, 2));
-          setHasSavedOverride(true);
-        } else if (await runtime.vfs.exists(draftPath)) {
-          await runtime.vfs.delete(draftPath);
-        }
-      } catch {
-        // Ignore transient storage errors
-      }
+    async (_projId: string, overrides: PatternDraftOverrides) => {
+      await persistActiveGuestState({ patternDraftOverrides: overrides });
     },
-    [runtime],
+    [persistActiveGuestState],
   );
 
   const persistEmbellishmentsToOpfs = useCallback(
-    async (projId: string, embState: EmbellishmentState) => {
-      if (!opfsMountRef.current) return;
-      const ornPath = `/workspace/projects/${projId}.ornaments.json`;
-      const defaultEmb = defaultEmbellishmentStateForExample(projId);
-      try {
-        if (!embellishmentStatesEqual(embState, defaultEmb)) {
-          await runtime.vfs.writeText(ornPath, JSON.stringify(embState, null, 2));
-          setHasSavedOverride(true);
-        } else if (await runtime.vfs.exists(ornPath)) {
-          await runtime.vfs.delete(ornPath);
-        }
-      } catch {
-        // Ignore transient storage errors
-      }
+    async (_projId: string, embState: EmbellishmentState) => {
+      await persistActiveGuestState({ embellishments: embState });
     },
-    [runtime],
+    [persistActiveGuestState],
   );
 
   const stopAndResetPhysics = useCallback(() => {
@@ -678,8 +750,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       const modeLabel =
         nextMode === 'off' ? 'No Arms' : nextMode === 'half' ? 'Half Arms' : 'Full Arms';
       recordHistory(before, after, `Arms → ${modeLabel}`, 'user');
+      void persistActiveGuestState({ armDisplayMode: nextMode });
     },
-    [captureSnapshot, recordHistory],
+    [captureSnapshot, recordHistory, persistActiveGuestState],
   );
 
   const handleUpdateDraftOverrides = useCallback(
@@ -1141,7 +1214,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     runtime.physics?.endGrab();
   }, [runtime]);
 
-  const handleExampleChange = async (nextId: string) => {
+  const handleOpenOfficialExample = async (
+    nextId: string,
+    opts?: { keepHomeOpen?: boolean },
+  ) => {
     const example = STUDIO_EXAMPLES.find((e) => e.id === nextId);
     if (!example) return;
     stopAndResetPhysics();
@@ -1162,8 +1238,14 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     runtime.mannequin?.clearCustomStlForm();
     runtime.mannequin?.setExternalArrangement(null);
     runtime.mannequin?.resetPresetOverride();
+    runtime.mannequin?.resetMeasurementOverrides();
     runtime.mannequin?.resetStrapPostureAuto();
     runtime.mannequin?.resetSupportFormModeAuto();
+
+    activeGuestProjectIdRef.current = null;
+    setActiveGuestProjectId(null);
+    setTemplateModified(false);
+    if (!opts?.keepHomeOpen) setHomeOpen(false);
     setExampleId(nextId);
     setSelectedPanel(null);
     setHoveredSurface(null);
@@ -1173,54 +1255,16 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     setRenderedViews(null);
     setProBridgeResult(null);
     setProBridgeError(null);
-    let sourceToLoad = example.source;
-    let hasSaved = false;
-    const savedPath = `/workspace/projects/${nextId}.lunar`;
-    if (opfsMountRef.current && (await runtime.vfs.exists(savedPath))) {
-      const savedText = await runtime.vfs.readText(savedPath);
-      if (savedText.trim()) {
-        sourceToLoad = savedText;
-        hasSaved = true;
-      }
-    }
-    const savedDraftPath = `/workspace/projects/${nextId}.draft.json`;
-    if (opfsMountRef.current && (await runtime.vfs.exists(savedDraftPath))) {
-      try {
-        const parsedDraft = JSON.parse(await runtime.vfs.readText(savedDraftPath)) as PatternDraftOverrides;
-        if (parsedDraft?.schemaVersion === 'lunarstitch.pattern-draft/1' && parsedDraft.panels) {
-          runtime.patternEditor?.setOverrides(parsedDraft);
-          setDraftRev((r) => r + 1);
-          if (hasAnyDraftOverrides(parsedDraft)) hasSaved = true;
-        }
-      } catch {
-        // Ignore malformed persisted draft JSON
-      }
-    }
-    const savedOrnamentsPath = `/workspace/projects/${nextId}.ornaments.json`;
-    if (opfsMountRef.current && (await runtime.vfs.exists(savedOrnamentsPath))) {
-      try {
-        const parsedEmb = JSON.parse(
-          await runtime.vfs.readText(savedOrnamentsPath),
-        ) as EmbellishmentState;
-        if (
-          parsedEmb?.schemaVersion === 'lunarstitch.embellishments/1' &&
-          Array.isArray(parsedEmb.placements)
-        ) {
-          runtime.embellishment?.setState(parsedEmb);
-          setOrnamentRev((r) => r + 1);
-          if (!embellishmentStatesEqual(parsedEmb, defaultEmb)) hasSaved = true;
-        }
-      } catch {
-        // Ignore malformed persisted ornament JSON
-      }
-    }
-    setHasSavedOverride(hasSaved);
+
+    const sourceToLoad = example.source;
     await runtime.vfs.writeText('/src/project.lunar', sourceToLoad);
+    setActiveSourceText(sourceToLoad);
     const firstParam = sourceToLoad.split('\n').find((line) => line.trim().startsWith('param '));
     if (firstParam) {
       setSearchText(firstParam.trim());
       setReplaceText(firstParam.trim());
     }
+    setSceneRev((r) => r + 1);
     await refreshAll('/src/project.lunar');
     // Leather bags default to deterministic Pro equilibrium solving on switch
     if (example.domain === 'leather') {
@@ -1228,42 +1272,171 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     }
   };
 
-  const handleResetOpfsSaved = async () => {
-    const example = STUDIO_EXAMPLES.find((e) => e.id === exampleId);
-    if (!example) return;
-    const savedPath = `/workspace/projects/${exampleId}.lunar`;
-    if (await runtime.vfs.exists(savedPath)) {
-      await runtime.vfs.delete(savedPath);
+  const handleOpenGuestProject = async (projectId: string) => {
+    setProposalError(null);
+    const payload = await readGuestProjectPayload(runtime.vfs, projectId);
+    if (!payload) {
+      setProposalError('Saved Guest project could not be loaded from browser storage.');
+      return;
     }
-    const savedDraftPath = `/workspace/projects/${exampleId}.draft.json`;
-    if (await runtime.vfs.exists(savedDraftPath)) {
-      await runtime.vfs.delete(savedDraftPath);
-    }
-    const savedOrnamentsPath = `/workspace/projects/${exampleId}.ornaments.json`;
-    if (await runtime.vfs.exists(savedOrnamentsPath)) {
-      await runtime.vfs.delete(savedOrnamentsPath);
-    }
-    setHasSavedOverride(false);
+
     stopAndResetPhysics();
     historyRef.current.reset();
     draftBaselineRef.current = null;
-    runtime.patternEditor?.clearAllOverrides();
+    proposalManager.resetForProjectSwitch();
+    setProposals([]);
+    runtime.mannequin?.clearCustomStlForm();
+    runtime.mannequin?.setExternalArrangement(null);
+    runtime.mannequin?.resetPresetOverride();
+    runtime.mannequin?.resetMeasurementOverrides();
+    runtime.mannequin?.resetStrapPostureAuto();
+    runtime.mannequin?.resetSupportFormModeAuto();
+
+    const matchedEx = payload.sourceTemplateId
+      ? STUDIO_EXAMPLES.find((e) => e.id === payload.sourceTemplateId)
+      : undefined;
+    skipNextDefaultArmResetRef.current = true;
+    activeGuestProjectIdRef.current = payload.id;
+    setActiveGuestProjectId(payload.id);
+    setTemplateModified(false);
+    setHomeOpen(false);
+    setExampleId(matchedEx ? matchedEx.id : STUDIO_EXAMPLES[0].id);
+    setSelectedPanel(null);
+    setHoveredSurface(null);
+    setHoveredSidebarPanel(null);
+    setFitDiagnosis(null);
+    setGradeReport(null);
+    setRenderedViews(null);
+    setProBridgeResult(null);
+    setProBridgeError(null);
+    setInfoOpen(false);
+    setHistoryOpen(false);
+
+    await runtime.vfs.writeText('/src/project.lunar', payload.source);
+    setActiveSourceText(payload.source);
+    runtime.mannequin?.setPresetOverride(payload.mannequinPreset);
+    if (Object.keys(payload.mannequinMeasurements).length > 0) {
+      runtime.mannequin?.setMeasurementOverrides(
+        payload.mannequinMeasurements as Partial<MannequinMeasurementsMm>,
+      );
+    }
+    setArmDisplayMode(payload.armDisplayMode);
+    runtime.patternEditor?.setOverrides(payload.patternDraftOverrides);
     setDraftRev((r) => r + 1);
-    runtime.embellishment?.setState(defaultEmbellishmentStateForExample(exampleId));
+    runtime.embellishment?.setState(payload.embellishments);
     setOrnamentRev((r) => r + 1);
-    setSelectedOrnamentId(null);
+    setSelectedOrnamentId(payload.embellishments.placements[0]?.id ?? null);
     setPinOrnamentTarget(null);
     setHistoryRev((r) => r + 1);
-    await runtime.vfs.writeText('/src/project.lunar', example.source);
+
+    const firstParam = payload.source.split('\n').find((line) => line.trim().startsWith('param '));
+    if (firstParam) {
+      setSearchText(firstParam.trim());
+      setReplaceText(firstParam.trim());
+    }
+    setSceneRev((r) => r + 1);
     await refreshAll('/src/project.lunar');
+
+    // Touch lastOpenedAt so the 120h inactivity timer resets cleanly
+    if (opfsMountRef.current) {
+      const now = Date.now();
+      const nextIndex: GuestWorkspaceIndex = {
+        ...guestIndexRef.current,
+        projects: guestIndexRef.current.projects.map((p) =>
+          p.id === payload.id ? { ...p, lastOpenedAt: now } : p,
+        ),
+      };
+      guestIndexRef.current = nextIndex;
+      setGuestIndex(nextIndex);
+      try {
+        await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
+      } catch {
+        // Ignore transient write errors
+      }
+    }
+
+    if (payload.domain === 'leather') {
+      startProSolve();
+    }
   };
 
-  const handleSaveProjectBundle = useCallback(() => {
+  const handleProjectSelectChange = (rawValue: string) => {
+    if (rawValue.startsWith('guest:')) {
+      void handleOpenGuestProject(rawValue.slice('guest:'.length));
+    } else {
+      void handleOpenOfficialExample(rawValue);
+    }
+  };
+
+  const createGuestProjectRecord = async (input: {
+    name: string;
+    domain: GuestProjectDomain;
+    sourceTemplateId: string | null;
+    sourceTemplateHash: string | null;
+    source: string;
+    mannequinPreset: string | null;
+    mannequinMeasurements: Partial<MannequinMeasurementsMm>;
+    armDisplayMode: MannequinArmMode;
+    patternDraftOverrides: PatternDraftOverrides;
+    embellishments: EmbellishmentState;
+  }): Promise<GuestProjectSummary> => {
+    const now = Date.now();
+    const id = makeGuestProjectId(now);
+    const uniqueName = makeUniqueGuestName(input.name, guestIndexRef.current.projects);
+    const cleanMeas: Record<string, number> = {};
+    for (const [k, v] of Object.entries(input.mannequinMeasurements)) {
+      if (typeof v === 'number' && Number.isFinite(v)) cleanMeas[k] = v;
+    }
+
+    const summary: GuestProjectSummary = {
+      id,
+      name: uniqueName,
+      domain: input.domain,
+      sourceTemplateId: input.sourceTemplateId,
+      sourceTemplateHash: input.sourceTemplateHash,
+      createdAt: now,
+      updatedAt: now,
+      lastOpenedAt: now,
+      pinned: false,
+    };
+    const payload: GuestProjectPayload = {
+      schemaVersion: GUEST_PROJECT_SCHEMA,
+      id,
+      name: uniqueName,
+      domain: input.domain,
+      sourceTemplateId: input.sourceTemplateId,
+      sourceTemplateHash: input.sourceTemplateHash,
+      source: input.source,
+      mannequinPreset: input.mannequinPreset,
+      mannequinMeasurements: cleanMeas,
+      armDisplayMode: input.armDisplayMode,
+      patternDraftOverrides: input.patternDraftOverrides,
+      embellishments: input.embellishments,
+    };
+
+    if (opfsMountRef.current) {
+      await writeGuestProjectPayload(runtime.vfs, payload);
+    }
+    const nextIndex: GuestWorkspaceIndex = {
+      ...guestIndexRef.current,
+      projects: [summary, ...guestIndexRef.current.projects],
+    };
+    guestIndexRef.current = nextIndex;
+    setGuestIndex(nextIndex);
+    if (opfsMountRef.current) {
+      await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
+    }
+    return summary;
+  };
+
+  const handleSaveCurrentToGuest = async () => {
+    const ex = STUDIO_EXAMPLES.find((e) => e.id === exampleId) ?? STUDIO_EXAMPLES[0];
     const snap = captureSnapshot();
-    const ex = STUDIO_EXAMPLES.find((e) => e.id === exampleId);
-    const json = serializeProjectBundle({
-      exampleId,
-      projectLabel: ex?.label ?? exampleId,
+    const summary = await createGuestProjectRecord({
+      name: `${ex.label} (Copy)`,
+      domain: ex.domain,
+      sourceTemplateId: ex.id,
+      sourceTemplateHash: hashTemplateSource(ex.source),
       source: snap.source,
       mannequinPreset: snap.mannequinPreset,
       mannequinMeasurements: snap.mannequinMeasurements,
@@ -1271,63 +1444,220 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       patternDraftOverrides: snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
       embellishments: snap.embellishments ?? createEmptyEmbellishmentState(),
     });
-    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${exampleId}.lunarstitch.json`;
-    link.click();
-    URL.revokeObjectURL(url);
-  }, [captureSnapshot, exampleId]);
+    activeGuestProjectIdRef.current = summary.id;
+    setActiveGuestProjectId(summary.id);
+    setTemplateModified(false);
+    setHomeOpen(false);
+  };
+
+  const handleStartCopyFromExample = async (exId: string) => {
+    const ex = STUDIO_EXAMPLES.find((e) => e.id === exId);
+    if (!ex) return;
+    const summary = await createGuestProjectRecord({
+      name: `${ex.label} (Copy)`,
+      domain: ex.domain,
+      sourceTemplateId: ex.id,
+      sourceTemplateHash: hashTemplateSource(ex.source),
+      source: ex.source,
+      mannequinPreset: null,
+      mannequinMeasurements: {},
+      armDisplayMode: 'off',
+      patternDraftOverrides: createEmptyDraftOverrides(),
+      embellishments: defaultEmbellishmentStateForExample(ex.id),
+    });
+    await handleOpenGuestProject(summary.id);
+  };
+
+  const handleResetTemplate = async () => {
+    const example = STUDIO_EXAMPLES.find((e) => e.id === exampleId);
+    if (!example) return;
+    await handleOpenOfficialExample(example.id);
+  };
+
+  const handleRenameGuestProject = async (projectId: string, nextName: string) => {
+    const trimmed = nextName.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    const nextIndex: GuestWorkspaceIndex = {
+      ...guestIndexRef.current,
+      projects: guestIndexRef.current.projects.map((p) =>
+        p.id === projectId ? { ...p, name: trimmed, updatedAt: now } : p,
+      ),
+    };
+    guestIndexRef.current = nextIndex;
+    setGuestIndex(nextIndex);
+    if (opfsMountRef.current) {
+      await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
+      const existingPayload = await readGuestProjectPayload(runtime.vfs, projectId);
+      if (existingPayload) {
+        await writeGuestProjectPayload(runtime.vfs, { ...existingPayload, name: trimmed });
+      }
+    }
+  };
+
+  const handleDuplicateGuestProject = async (projectId: string) => {
+    const payload = await readGuestProjectPayload(runtime.vfs, projectId);
+    if (!payload) return;
+    await createGuestProjectRecord({
+      name: `${payload.name} (Copy)`,
+      domain: payload.domain,
+      sourceTemplateId: payload.sourceTemplateId,
+      sourceTemplateHash: payload.sourceTemplateHash,
+      source: payload.source,
+      mannequinPreset: payload.mannequinPreset,
+      mannequinMeasurements: payload.mannequinMeasurements as Partial<MannequinMeasurementsMm>,
+      armDisplayMode: payload.armDisplayMode,
+      patternDraftOverrides: payload.patternDraftOverrides,
+      embellishments: payload.embellishments,
+    });
+  };
+
+  const handleTogglePinGuestProject = async (projectId: string) => {
+    const nextIndex: GuestWorkspaceIndex = {
+      ...guestIndexRef.current,
+      projects: guestIndexRef.current.projects.map((p) =>
+        p.id === projectId ? { ...p, pinned: !p.pinned } : p,
+      ),
+    };
+    guestIndexRef.current = nextIndex;
+    setGuestIndex(nextIndex);
+    if (opfsMountRef.current) {
+      await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
+    }
+  };
+
+  const handleToggleAutoClean120h = async () => {
+    const nextIndex: GuestWorkspaceIndex = {
+      ...guestIndexRef.current,
+      autoClean120h: !guestIndexRef.current.autoClean120h,
+    };
+    guestIndexRef.current = nextIndex;
+    setGuestIndex(nextIndex);
+    if (opfsMountRef.current) {
+      await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
+    }
+  };
+
+  const handleDeleteGuestProject = async (projectId: string) => {
+    const target = guestIndexRef.current.projects.find((p) => p.id === projectId);
+    if (opfsMountRef.current) {
+      await deleteGuestProjectPayload(runtime.vfs, projectId);
+    }
+    const nextIndex: GuestWorkspaceIndex = {
+      ...guestIndexRef.current,
+      projects: guestIndexRef.current.projects.filter((p) => p.id !== projectId),
+    };
+    guestIndexRef.current = nextIndex;
+    setGuestIndex(nextIndex);
+    if (opfsMountRef.current) {
+      await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
+    }
+    if (activeGuestProjectIdRef.current === projectId) {
+      const fallbackId = target?.sourceTemplateId ?? exampleId;
+      await handleOpenOfficialExample(fallbackId, { keepHomeOpen: true });
+    }
+  };
+
+  const handleClearAllGuestProjects = async () => {
+    const ids = guestIndexRef.current.projects.map((p) => p.id);
+    if (opfsMountRef.current) {
+      for (const id of ids) {
+        await deleteGuestProjectPayload(runtime.vfs, id);
+      }
+    }
+    const nextIndex: GuestWorkspaceIndex = {
+      ...guestIndexRef.current,
+      projects: [],
+    };
+    guestIndexRef.current = nextIndex;
+    setGuestIndex(nextIndex);
+    if (opfsMountRef.current) {
+      await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
+    }
+    if (activeGuestProjectIdRef.current !== null) {
+      await handleOpenOfficialExample(exampleId, { keepHomeOpen: true });
+    }
+  };
+
+  const triggerProjectBundleDownload = useCallback(
+    (bundleInput: Parameters<typeof serializeProjectBundle>[0], fileStem: string) => {
+      const json = serializeProjectBundle(bundleInput);
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${slugifyFilename(fileStem)}.lunarproj`;
+      link.click();
+      URL.revokeObjectURL(url);
+    },
+    [],
+  );
+
+  const handleSaveProjectBundle = useCallback(() => {
+    const snap = captureSnapshot();
+    const activeGuest = activeGuestProjectIdRef.current
+      ? guestIndexRef.current.projects.find((p) => p.id === activeGuestProjectIdRef.current)
+      : null;
+    const ex = STUDIO_EXAMPLES.find((e) => e.id === exampleId);
+    const label = activeGuest?.name ?? ex?.label ?? exampleId;
+    triggerProjectBundleDownload(
+      {
+        exampleId: activeGuest?.sourceTemplateId ?? exampleId,
+        projectLabel: label,
+        source: snap.source,
+        mannequinPreset: snap.mannequinPreset,
+        mannequinMeasurements: snap.mannequinMeasurements,
+        armDisplayMode: snap.armDisplayMode,
+        patternDraftOverrides: snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
+        embellishments: snap.embellishments ?? createEmptyEmbellishmentState(),
+      },
+      label,
+    );
+  }, [captureSnapshot, exampleId, triggerProjectBundleDownload]);
+
+  const handleExportGuestProject = async (projectId: string) => {
+    if (projectId === activeGuestProjectIdRef.current) {
+      handleSaveProjectBundle();
+      return;
+    }
+    const payload = await readGuestProjectPayload(runtime.vfs, projectId);
+    if (!payload) return;
+    triggerProjectBundleDownload(
+      {
+        exampleId: payload.sourceTemplateId ?? 'custom',
+        projectLabel: payload.name,
+        source: payload.source,
+        mannequinPreset: payload.mannequinPreset,
+        mannequinMeasurements: payload.mannequinMeasurements as Partial<MannequinMeasurementsMm>,
+        armDisplayMode: payload.armDisplayMode,
+        patternDraftOverrides: payload.patternDraftOverrides,
+        embellishments: payload.embellishments,
+      },
+      payload.name,
+    );
+  };
 
   const handleOpenProjectBundle = async (file: File) => {
     setProposalError(null);
     try {
-      const before = captureSnapshot();
       const raw = await file.text();
       const bundle = parseProjectBundle(raw);
       const matchedEx = STUDIO_EXAMPLES.find((e) => e.id === bundle.exampleId);
-      const targetProjId = matchedEx ? matchedEx.id : exampleId;
-      if (matchedEx) setExampleId(matchedEx.id);
-
-      stopAndResetPhysics();
-      proposalManager.resetForProjectSwitch();
-      setProposals([]);
-      await runtime.vfs.writeText('/src/project.lunar', bundle.source);
-      setActiveSourceText(bundle.source);
-      await persistActiveProjectToOpfs(targetProjId, bundle.source);
-
-      runtime.mannequin?.setPresetOverride(bundle.mannequinPreset);
-      runtime.mannequin?.resetMeasurementOverrides();
-      if (Object.keys(bundle.mannequinMeasurements).length > 0) {
-        runtime.mannequin?.setMeasurementOverrides(bundle.mannequinMeasurements);
-      }
-      setArmDisplayMode(bundle.armDisplayMode);
-
-      runtime.patternEditor?.setOverrides(bundle.patternDraftOverrides);
-      await persistDraftOverridesToOpfs(targetProjId, bundle.patternDraftOverrides);
-      setDraftRev((r) => r + 1);
-      const nextEmb = bundle.embellishments ?? createEmptyEmbellishmentState();
-      runtime.embellishment?.setState(nextEmb);
-      await persistEmbellishmentsToOpfs(targetProjId, nextEmb);
-      setOrnamentRev((r) => r + 1);
-      setSelectedOrnamentId(nextEmb.placements[0]?.id ?? null);
-      setSceneRev((r) => r + 1);
-      await refreshAll('/src/project.lunar');
-
-      recordHistory(
-        before,
-        captureSnapshot({
-          source: bundle.source,
-          mannequinPreset: bundle.mannequinPreset,
-          mannequinMeasurements: bundle.mannequinMeasurements,
-          armDisplayMode: bundle.armDisplayMode,
-          patternDraftOverrides: bundle.patternDraftOverrides,
-          embellishments: nextEmb,
-        }),
-        `Open Project: ${bundle.projectLabel}`,
-        'user',
-      );
+      const domain: GuestProjectDomain = matchedEx?.domain ?? 'apparel';
+      const fallbackName = file.name.replace(/\.(lunarproj|lunarstitch\.json|json)$/i, '');
+      const summary = await createGuestProjectRecord({
+        name: bundle.projectLabel || fallbackName || 'Imported Project',
+        domain,
+        sourceTemplateId: matchedEx?.id ?? null,
+        sourceTemplateHash: matchedEx ? hashTemplateSource(matchedEx.source) : null,
+        source: bundle.source,
+        mannequinPreset: bundle.mannequinPreset,
+        mannequinMeasurements: bundle.mannequinMeasurements,
+        armDisplayMode: bundle.armDisplayMode,
+        patternDraftOverrides: bundle.patternDraftOverrides,
+        embellishments: bundle.embellishments ?? createEmptyEmbellishmentState(),
+      });
+      await handleOpenGuestProject(summary.id);
     } catch (error) {
       setProposalError(error instanceof Error ? error.message : String(error));
     }
@@ -1336,25 +1666,25 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const handleImportDxfFile = async (file: File) => {
     setProposalError(null);
     try {
-      const before = captureSnapshot();
       const dxfText = await file.text();
       if (!runtime.fabrication) throw new Error('Fabrication plugin is disabled.');
+      const baseName = file.name.replace(/\.dxf$/i, '') || 'Imported DXF';
       const imported = runtime.fabrication.importDxf(dxfText, {
-        projectName: file.name.replace(/\.dxf$/i, ''),
+        projectName: baseName,
       });
-      stopAndResetPhysics();
-      proposalManager.resetForProjectSwitch();
-      setProposals([]);
-      runtime.mannequin?.setExternalArrangement(null);
-      await runtime.vfs.writeText('/src/project.lunar', imported.lunarSource);
-      await persistActiveProjectToOpfs(exampleId, imported.lunarSource);
-      await refreshAll('/src/project.lunar');
-      recordHistory(
-        before,
-        captureSnapshot({ source: imported.lunarSource }),
-        `Import DXF: ${file.name}`,
-        'user',
-      );
+      const summary = await createGuestProjectRecord({
+        name: baseName,
+        domain: 'apparel',
+        sourceTemplateId: null,
+        sourceTemplateHash: null,
+        source: imported.lunarSource,
+        mannequinPreset: null,
+        mannequinMeasurements: {},
+        armDisplayMode: 'off',
+        patternDraftOverrides: createEmptyDraftOverrides(),
+        embellishments: createEmptyEmbellishmentState(),
+      });
+      await handleOpenGuestProject(summary.id);
     } catch (error) {
       setProposalError(error instanceof Error ? error.message : String(error));
     }
@@ -1728,11 +2058,12 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       const presetLabel =
         MANNEQUIN_PRESETS[preset]?.label.replace(/^ASTM /, '') ?? preset.toUpperCase();
       recordHistory(before, after, `Body Form → ${presetLabel}`, 'user');
+      void persistActiveGuestState({ mannequinPreset: preset });
       void (async () => {
         setVfsFiles(await runtime.vfs.walk('/'));
       })();
     },
-    [runtime, stopAndResetPhysics, captureSnapshot, recordHistory],
+    [runtime, stopAndResetPhysics, captureSnapshot, recordHistory, persistActiveGuestState],
   );
 
   const handleResetMannequinPreset = useCallback(() => {
@@ -1743,10 +2074,11 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     runtime.mannequin?.resetMeasurementOverrides();
     setSceneRev((r) => r + 1);
     recordHistory(before, captureSnapshot(), 'Reset Body Form', 'user');
+    void persistActiveGuestState({ mannequinPreset: null, mannequinMeasurements: {} });
     void (async () => {
       setVfsFiles(await runtime.vfs.walk('/'));
     })();
-  }, [runtime, stopAndResetPhysics, captureSnapshot, recordHistory]);
+  }, [runtime, stopAndResetPhysics, captureSnapshot, recordHistory, persistActiveGuestState]);
 
   const handleChangeMannequinMeasurements = useCallback(
     (patch: Partial<MannequinMeasurementsMm>) => {
@@ -1766,11 +2098,14 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         'user',
         `body-meas:${entries.map(([k]) => k).join(',')}`,
       );
+      void persistActiveGuestState({
+        mannequinMeasurements: runtime.mannequin?.getMeasurementOverrides() ?? patch,
+      });
       void (async () => {
         setVfsFiles(await runtime.vfs.walk('/'));
       })();
     },
-    [runtime, stopAndResetPhysics, captureSnapshot, recordHistory],
+    [runtime, stopAndResetPhysics, captureSnapshot, recordHistory, persistActiveGuestState],
   );
 
   const handleGradePatternToBody = useCallback(async () => {
@@ -3307,8 +3642,20 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
 
   const defaultArmMode = mannequin?.defaultArmMode ?? 'off';
   useEffect(() => {
+    if (skipNextDefaultArmResetRef.current) {
+      skipNextDefaultArmResetRef.current = false;
+      return;
+    }
     setArmDisplayMode(defaultArmMode);
   }, [exampleId, defaultArmMode]);
+
+  const activeGuestProject = useMemo(
+    () =>
+      activeGuestProjectId
+        ? (guestIndex.projects.find((p) => p.id === activeGuestProjectId) ?? null)
+        : null,
+    [activeGuestProjectId, guestIndex.projects],
+  );
 
   useEffect(() => {
     setMaterialCategory(currentExample.domain === 'leather' ? 'leather' : 'apparel');
@@ -3427,20 +3774,43 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
             ◧
           </button>
 
-          <div className="brand">
+          <button
+            type="button"
+            className="brand brand-home-btn"
+            onClick={() => {
+              setInfoOpen(false);
+              setHistoryOpen(false);
+              setExportMenuOpen(false);
+              setHomeOpen(true);
+            }}
+            title="Open Studio Home, My Projects & Starter Examples"
+            aria-label="Open LunarStitch Studio Home"
+          >
+            <span className="brand-home-icon" aria-hidden="true">
+              ⌂
+            </span>
             <span>LunarStitch</span>
             {techMode && <span className="brand-badge">v2 · Cordis + VFS</span>}
             {techMode && hostMode === 'dsh-plugin' && (
               <span className="brand-badge">DSH Plugin</span>
             )}
-          </div>
+          </button>
 
           <select
             className="project-select"
-            aria-label="Select example project"
-            value={exampleId}
-            onChange={(e) => void handleExampleChange(e.target.value)}
+            aria-label="Select project or starter example"
+            value={activeGuestProjectId ? `guest:${activeGuestProjectId}` : exampleId}
+            onChange={(e) => handleProjectSelectChange(e.target.value)}
           >
+            {guestIndex.projects.length > 0 && (
+              <optgroup label="My Projects">
+                {guestIndex.projects.map((proj) => (
+                  <option key={proj.id} value={`guest:${proj.id}`}>
+                    {proj.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
             <optgroup label="Apparel">
               {STUDIO_EXAMPLES.filter((e) => e.domain === 'apparel').map((ex) => (
                 <option key={ex.id} value={ex.id}>
@@ -3482,16 +3852,26 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
             {infoOpen && (
               <div className="project-info-popover" role="dialog" aria-label="Project overview">
                 <div className="project-info-head">
-                  <strong>{currentExample.label}</strong>
+                  <strong>{activeGuestProject ? activeGuestProject.name : currentExample.label}</strong>
                   <span className="project-domain-pill">
-                    {currentExample.domain === 'leather'
-                      ? 'Leathercraft'
-                      : currentExample.domain === 'pets'
-                        ? 'Pets'
-                        : 'Apparel'}
+                    {activeGuestProject
+                      ? 'Guest Project'
+                      : currentExample.domain === 'leather'
+                        ? 'Leathercraft'
+                        : currentExample.domain === 'pets'
+                          ? 'Pets'
+                          : 'Apparel'}
                   </span>
                 </div>
-                <p className="project-info-desc">{currentExample.description}</p>
+                <p className="project-info-desc">
+                  {activeGuestProject
+                    ? `Local Guest copy saved in browser OPFS${
+                        activeGuestProject.sourceTemplateId
+                          ? ` · based on ${currentExample.label}`
+                          : ''
+                      }. Export .lunarproj anytime for a permanent file.`
+                    : currentExample.description}
+                </p>
                 {ir && (
                   <div className="project-info-stats">
                     <span>{panelNames.length} pieces</span>
@@ -3688,6 +4068,49 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         </div>
 
         <div className="header-controls">
+          <div className="header-session-status">
+            {activeGuestProject ? (
+              <span
+                className="header-session-pill guest"
+                title="Auto-saved in local browser Guest workspace (open Home to pin or export .lunarproj)"
+              >
+                Guest · Saved
+              </span>
+            ) : templateModified ? (
+              <>
+                <span
+                  className="header-session-pill modified"
+                  title="In-memory edits on a read-only Starter Example — save a Guest copy or reset anytime"
+                >
+                  Modified
+                </span>
+                <button
+                  type="button"
+                  className="header-save-copy-btn"
+                  onClick={() => void handleSaveCurrentToGuest()}
+                  title="Save your edits into My Projects (Guest local workspace)"
+                >
+                  Save Copy
+                </button>
+                <button
+                  type="button"
+                  className="header-reset-btn"
+                  onClick={() => void handleResetTemplate()}
+                  title="Discard temporary edits and restore the fresh Starter Example"
+                >
+                  Reset
+                </button>
+              </>
+            ) : (
+              <span
+                className="header-session-pill template"
+                title="Read-only Starter Example — experiment freely; official templates never get overwritten"
+              >
+                Template
+              </span>
+            )}
+          </div>
+
           <input
             ref={dxfInputRef}
             type="file"
@@ -3702,7 +4125,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           <input
             ref={projectBundleInputRef}
             type="file"
-            accept=".json,.lunarstitch.json"
+            accept=".json,.lunarproj,.lunarstitch.json"
             style={{ display: 'none' }}
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -3775,7 +4198,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     handleSaveProjectBundle();
                   }}
                 >
-                  <span>Save Project (.lunarstitch.json)</span>
+                  <span>Save Project (.lunarproj)</span>
                   <span className="vfs-meta">Bundle</span>
                 </button>
                 <button
@@ -3786,7 +4209,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     projectBundleInputRef.current?.click();
                   }}
                 >
-                  <span>Open Project (.lunarstitch.json)…</span>
+                  <span>Open Project (.lunarproj)…</span>
                 </button>
                 <button
                   type="button"
@@ -3798,16 +4221,16 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 >
                   <span>Import DXF Pattern…</span>
                 </button>
-                {hasSavedOverride && (
+                {activeGuestProjectId === null && templateModified && (
                   <button
                     type="button"
                     className="dropdown-item danger-text"
                     onClick={() => {
                       setExportMenuOpen(false);
-                      void handleResetOpfsSaved();
+                      void handleResetTemplate();
                     }}
                   >
-                    <span>Reset Unsaved Local Edits</span>
+                    <span>Reset Template Edits</span>
                   </button>
                 )}
               </div>
@@ -3817,13 +4240,11 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           {techMode && opfsBackend && (
             <span
               className="status-pill ok"
-              title={`Browser persistent VFS mounted at /workspace (${opfsBackend})`}
-              style={{ cursor: hasSavedOverride ? 'pointer' : 'default' }}
-              onClick={() => {
-                if (hasSavedOverride) void handleResetOpfsSaved();
-              }}
+              title={`Browser persistent VFS mounted at /workspace (${opfsBackend}) · ${guestIndex.projects.length} Guest project(s)`}
             >
-              {hasSavedOverride ? `${opfsBackend.toUpperCase()} · Saved` : opfsBackend.toUpperCase()}
+              {activeGuestProjectId
+                ? `${opfsBackend.toUpperCase()} · Guest`
+                : opfsBackend.toUpperCase()}
             </span>
           )}
 
@@ -6549,6 +6970,29 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           </>
         )}
       </div>
+      <HomeLauncherModal
+        open={homeOpen}
+        examples={STUDIO_EXAMPLES}
+        guestIndex={guestIndex}
+        activeExampleId={exampleId}
+        activeGuestProjectId={activeGuestProjectId}
+        templateModified={templateModified}
+        expiredNoticeCount={expiredNoticeCount}
+        onClose={() => setHomeOpen(false)}
+        onOpenExample={(id) => void handleOpenOfficialExample(id)}
+        onStartCopyFromExample={(id) => void handleStartCopyFromExample(id)}
+        onOpenGuestProject={(id) => void handleOpenGuestProject(id)}
+        onSaveCurrentToGuest={() => void handleSaveCurrentToGuest()}
+        onRenameGuestProject={(id, name) => void handleRenameGuestProject(id, name)}
+        onDuplicateGuestProject={(id) => void handleDuplicateGuestProject(id)}
+        onTogglePinGuestProject={(id) => void handleTogglePinGuestProject(id)}
+        onExportGuestProject={(id) => void handleExportGuestProject(id)}
+        onDeleteGuestProject={(id) => void handleDeleteGuestProject(id)}
+        onClearAllGuestProjects={() => void handleClearAllGuestProjects()}
+        onToggleAutoClean120h={() => void handleToggleAutoClean120h()}
+        onImportProjectFile={() => projectBundleInputRef.current?.click()}
+        onImportDxfFile={() => dxfInputRef.current?.click()}
+      />
     </div>
   );
 }

@@ -24,6 +24,24 @@ import {
   parseProjectBundle,
   serializeProjectBundle,
 } from '../apps/studio/src/project-bundle.ts';
+import {
+  createEmptyGuestWorkspaceIndex,
+  deleteGuestProjectPayload,
+  formatRelativeTime,
+  formatRetentionCountdown,
+  GUEST_PROJECT_SCHEMA,
+  GUEST_RETENTION_MS,
+  GUEST_WORKSPACE_SCHEMA,
+  hashTemplateSource,
+  loadAndPruneGuestWorkspace,
+  parseGuestWorkspaceIndex,
+  pruneExpiredGuestProjects,
+  readGuestProjectPayload,
+  saveGuestWorkspaceIndex,
+  writeGuestProjectPayload,
+  type GuestProjectPayload,
+  type GuestWorkspaceIndex,
+} from '../apps/studio/src/workspace-projects.ts';
 
 test('detectStudioHostMode selects standalone vs dsh-plugin across URL, iframe, and global signals', () => {
   // Default desktop browser standalone session
@@ -460,4 +478,132 @@ test('Studio DSH server plugin defines 25 valid tools and assistant middleware s
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test('Guest workspace 120h retention pruner, countdown formatter, and OPFS-style VFS round-trip work cleanly', async () => {
+  const now = 1_750_000_000_000;
+  const hourMs = 60 * 60 * 1000;
+
+  // Deterministic template hash changes when canonical source changes
+  const h1 = hashTemplateSource('project "A" {}');
+  const h2 = hashTemplateSource('project "A" {}');
+  const h3 = hashTemplateSource('project "B" {}');
+  assert.equal(h1, h2);
+  assert.notEqual(h1, h3);
+
+  const sampleIndex: GuestWorkspaceIndex = {
+    schemaVersion: GUEST_WORKSPACE_SCHEMA,
+    autoClean120h: true,
+    projects: [
+      {
+        id: 'fresh_1',
+        name: 'Shiba Bandana Copy',
+        domain: 'pets',
+        sourceTemplateId: 'atelier-shiba-bandana',
+        sourceTemplateHash: h1,
+        createdAt: now - 10 * hourMs,
+        updatedAt: now - 10 * hourMs,
+        lastOpenedAt: now - 2 * hourMs,
+      },
+      {
+        id: 'expired_unpinned',
+        name: 'Old Unpinned Draft',
+        domain: 'apparel',
+        sourceTemplateId: 'tailored-bodice',
+        sourceTemplateHash: h1,
+        createdAt: now - 150 * hourMs,
+        updatedAt: now - 140 * hourMs,
+        lastOpenedAt: now - 125 * hourMs,
+        pinned: false,
+      },
+      {
+        id: 'old_pinned',
+        name: 'Pinned Studio Tote',
+        domain: 'leather',
+        sourceTemplateId: 'lunar-mini-satchel-220',
+        sourceTemplateHash: h1,
+        createdAt: now - 200 * hourMs,
+        updatedAt: now - 190 * hourMs,
+        lastOpenedAt: now - 180 * hourMs,
+        pinned: true,
+      },
+    ],
+  };
+
+  // Auto-clean ON expires ONLY unpinned items older than 120h
+  const pruned = pruneExpiredGuestProjects(sampleIndex, now);
+  assert.deepEqual(pruned.expiredIds, ['expired_unpinned']);
+  assert.deepEqual(
+    pruned.nextIndex.projects.map((p) => p.id),
+    ['fresh_1', 'old_pinned'],
+  );
+
+  // Auto-clean OFF preserves all Guest projects regardless of age
+  const preserved = pruneExpiredGuestProjects({ ...sampleIndex, autoClean120h: false }, now);
+  assert.deepEqual(preserved.expiredIds, []);
+  assert.equal(preserved.nextIndex.projects.length, 3);
+
+  // Retention countdown labels & urgency flags
+  const freshLabel = formatRetentionCountdown(now - 2 * hourMs, true, false, now);
+  assert.equal(freshLabel.isUrgent, false);
+  assert.match(freshLabel.label, /4d 22h left/);
+
+  const urgentLabel = formatRetentionCountdown(now - (GUEST_RETENTION_MS - 12 * hourMs), true, false, now);
+  assert.equal(urgentLabel.isUrgent, true);
+  assert.match(urgentLabel.label, /12h left · Export/);
+
+  const pinnedLabel = formatRetentionCountdown(now - 500 * hourMs, true, true, now);
+  assert.equal(pinnedLabel.label, 'Kept locally');
+  assert.equal(pinnedLabel.isUrgent, false);
+
+  assert.equal(formatRelativeTime(now - 20_000, now), 'Just now');
+  assert.equal(formatRelativeTime(now - 3 * hourMs, now), '3h ago');
+
+  // Parse malformed JSON gracefully to default empty index
+  const fallback = parseGuestWorkspaceIndex('{bad json');
+  assert.deepEqual(fallback, createEmptyGuestWorkspaceIndex(true));
+
+  // Full VFS persistence & startup auto-prune round-trip
+  const runtime = createLunarRuntime({ initialFiles: {}, autoCompile: false });
+  await runtime.ready;
+  await saveGuestWorkspaceIndex(runtime.vfs, sampleIndex);
+
+  const mkPayload = (id: string, name: string): GuestProjectPayload => ({
+    schemaVersion: GUEST_PROJECT_SCHEMA,
+    id,
+    name,
+    domain: 'pets',
+    sourceTemplateId: 'atelier-shiba-bandana',
+    sourceTemplateHash: h1,
+    source: 'lunarstitch 0.2;\nproject "Bandana" { units mm; }\n',
+    mannequinPreset: 'shiba-inu',
+    mannequinMeasurements: { chest: 420 },
+    armDisplayMode: 'off',
+    patternDraftOverrides: createEmptyDraftOverrides(),
+    embellishments: {
+      schemaVersion: 'lunarstitch.embellishments/1',
+      placements: [],
+      customAssets: {},
+    },
+  });
+
+  await writeGuestProjectPayload(runtime.vfs, mkPayload('fresh_1', 'Shiba Bandana Copy'));
+  await writeGuestProjectPayload(runtime.vfs, mkPayload('expired_unpinned', 'Old Unpinned Draft'));
+  await writeGuestProjectPayload(runtime.vfs, mkPayload('old_pinned', 'Pinned Studio Tote'));
+
+  const loaded = await loadAndPruneGuestWorkspace(runtime.vfs, now);
+  assert.deepEqual(loaded.expiredIds, ['expired_unpinned']);
+  assert.equal(loaded.index.projects.length, 2);
+
+  // Expired item payload was deleted from VFS; active & pinned payloads remain intact
+  assert.equal(await readGuestProjectPayload(runtime.vfs, 'expired_unpinned'), null);
+  const restoredFresh = await readGuestProjectPayload(runtime.vfs, 'fresh_1');
+  assert.equal(restoredFresh?.name, 'Shiba Bandana Copy');
+  assert.equal(restoredFresh?.mannequinPreset, 'shiba-inu');
+  assert.equal(restoredFresh?.mannequinMeasurements.chest, 420);
+
+  await deleteGuestProjectPayload(runtime.vfs, 'fresh_1');
+  assert.equal(await readGuestProjectPayload(runtime.vfs, 'fresh_1'), null);
+
+  await runtime.dispose();
 });
