@@ -1,8 +1,9 @@
 # DeepSeek Harness (`dsh`) patch manifest for loading LunarStitch v2 directly
-# as an everything-is-a-plugin authoring & VFS extension (same pattern as ShallowGroove).
+# as a first-class soft-structure authoring, physics, and 1:1 projector plugin.
 #
 # Usage with DeepSeek Harness CLI / SDK:
-#   dsh --patch packages/plugin-dsh/lunarstitch.patch.yml
+#   dsh headless --patch packages/plugin-dsh/lunarstitch.patch.yml "Inspect active panels and switch projector to front_bodice"
+#   dsh tui      --patch packages/plugin-dsh/lunarstitch.patch.yml
 - id: persistent-bash
   disabled: true
 - id: persistent-pwsh
@@ -16,6 +17,7 @@
       name: "@lunarstitch/plugin-dsh"
       config:
         entryPath: /src/project.lunar
+        defaultExample: examples/apparel/tailored-short-sleeve-top.lunar
 
 - id: llm-deepseek
   config:

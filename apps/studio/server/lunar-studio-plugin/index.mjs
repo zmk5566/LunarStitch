@@ -337,8 +337,19 @@ export const definitions = [
     name: 'configure_projector',
     action: 'configure_projector',
     description:
-      'Configure the Cutting-Table Projector live (streams immediately to any open 2nd-screen projector output): change reference mat preset or custom W×H (mm/in), switch contrast theme (dark-fabric / light-fabric / blueprint-cyan), adjust line width (1..6px), toggle ruler grid / seam match colors / 90° grain lock / individual craft layers (CUT, PUNCH, SEW_LINE, HARDWARE, etc.), or open/close the docked Projector panel.',
+      'Configure the Cutting-Table Projector live (streams immediately to any open 2nd-screen projector output): switch solo piece view (`focusPiece` = panelName or "all", or `stepPiece` = "next"/"prev"), pan oversized pieces (`panXMm`/`panYMm`), change reference mat preset or custom W×H (mm/in), switch contrast theme (dark-fabric / light-fabric / blueprint-cyan), adjust line width (1..6px), toggle ruler grid / seam match colors / 90° grain lock / individual craft layers (CUT, PUNCH, SEW_LINE, HARDWARE, etc.), or open/close the docked Projector panel.',
     parameters: {
+      focusPiece: {
+        type: 'string',
+        description: 'Solo-center one pattern piece on the cutting mat (exact panel name), or "all" to show all nested pieces.',
+      },
+      stepPiece: {
+        type: 'string',
+        enum: ['next', 'prev'],
+        description: 'Step to the next or previous pattern piece view.',
+      },
+      panXMm: { type: 'number', description: 'Horizontal mat viewport pan offset in mm.' },
+      panYMm: { type: 'number', description: 'Vertical mat viewport pan offset in mm.' },
       presetId: {
         type: 'string',
         enum: ['a1-metric', 'a2-metric', 'a3-metric', 'us-24x36', 'us-18x24', 'a4-desk'],

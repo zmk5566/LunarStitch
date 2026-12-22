@@ -233,6 +233,55 @@ export function ProjectorPanel({
     if (selectedScarId === id) setSelectedScarId(null);
   };
 
+  const focusedPanel = nest.focusedPanel ?? null;
+  const panXMm = nest.panXMm ?? 0;
+  const panYMm = nest.panYMm ?? 0;
+  const activeFocusedGeom = useMemo(
+    () => (focusedPanel ? scene.pieces.find((p) => p.panelName === focusedPanel) ?? null : null),
+    [focusedPanel, scene.pieces],
+  );
+
+  const setFocusedPieceView = (panelName: string | null) => {
+    onChangeNest({
+      ...nest,
+      focusedPanel: panelName,
+      panXMm: 0,
+      panYMm: 0,
+    });
+    if (panelName) {
+      setSelectedPanel(panelName);
+      setSelectedScarId(null);
+    }
+  };
+
+  const stepFocusedPiece = (dir: -1 | 1) => {
+    if (scene.pieces.length === 0) return;
+    const names = scene.pieces.map((p) => p.panelName);
+    if (!focusedPanel) {
+      setFocusedPieceView(dir > 0 ? names[0] : names[names.length - 1]);
+      return;
+    }
+    const idx = names.indexOf(focusedPanel);
+    if (idx < 0) {
+      setFocusedPieceView(names[0]);
+      return;
+    }
+    const nextIdx = idx + dir;
+    if (nextIdx < 0 || nextIdx >= names.length) {
+      setFocusedPieceView(null);
+    } else {
+      setFocusedPieceView(names[nextIdx]);
+    }
+  };
+
+  const handleChangePan = (nextX: number, nextY: number) => {
+    onChangeNest({
+      ...nest,
+      panXMm: Number(nextX.toFixed(1)),
+      panYMm: Number(nextY.toFixed(1)),
+    });
+  };
+
   const selectedPieceGeom = useMemo(
     () => (selectedPanel ? scene.pieces.find((p) => p.panelName === selectedPanel) ?? null : null),
     [selectedPanel, scene.pieces],
@@ -425,6 +474,112 @@ export function ProjectorPanel({
               </div>
             </div>
           </div>
+
+          {/* 1-Click Piece View Switcher (All / Solo Piece Centering / Prev-Next / Oversized Pan) */}
+          {scene.pieces.length > 0 && (
+            <div className="projector-piece-strip" data-proj-piece-strip="true">
+              <button
+                type="button"
+                className="projector-step-btn"
+                data-proj-prev-piece="true"
+                onClick={() => stepFocusedPiece(-1)}
+                title="Previous piece view"
+              >
+                ‹
+              </button>
+              <div className="projector-piece-pills" role="tablist" aria-label="Projector piece view">
+                <button
+                  type="button"
+                  data-proj-focus="all"
+                  className={`projector-piece-pill ${!focusedPanel ? 'active' : ''}`}
+                  onClick={() => setFocusedPieceView(null)}
+                  title="Project all nested pieces together"
+                >
+                  All ({scene.pieces.length - hiddenCount})
+                </button>
+                {scene.pieces.map((piece) => {
+                  const active = focusedPanel === piece.panelName;
+                  return (
+                    <button
+                      key={piece.panelName}
+                      type="button"
+                      data-proj-focus={piece.panelName}
+                      className={`projector-piece-pill ${active ? 'active' : ''}`}
+                      onClick={() => setFocusedPieceView(piece.panelName)}
+                      title={`Solo center ${piece.label} (${piece.widthMm}×${piece.heightMm}mm) on cutting mat`}
+                    >
+                      {piece.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                className="projector-step-btn"
+                data-proj-next-piece="true"
+                onClick={() => stepFocusedPiece(1)}
+                title="Next piece view"
+              >
+                ›
+              </button>
+            </div>
+          )}
+
+          {/* Oversized Piece / Mat Pan Step Controls (shown when panned or piece exceeds mat) */}
+          {(panXMm !== 0 ||
+            panYMm !== 0 ||
+            (activeFocusedGeom &&
+              (activeFocusedGeom.widthMm > calibration.matWidthMm ||
+                activeFocusedGeom.heightMm > calibration.matHeightMm))) && (
+            <div className="projector-pan-bar" data-proj-pan-bar="true">
+              <span className="projector-footer-hint">
+                Shift View: ({Math.round(panXMm)}, {Math.round(panYMm)} mm)
+              </span>
+              <div className="projector-toolbar-group">
+                <button
+                  type="button"
+                  className="projector-tool-btn"
+                  onClick={() => handleChangePan(panXMm + 100, panYMm)}
+                  title="Shift projected pattern right +100mm (cut left section)"
+                >
+                  ← 100mm
+                </button>
+                <button
+                  type="button"
+                  className="projector-tool-btn"
+                  onClick={() => handleChangePan(panXMm - 100, panYMm)}
+                  title="Shift projected pattern left -100mm (cut right section)"
+                >
+                  100mm →
+                </button>
+                <button
+                  type="button"
+                  className="projector-tool-btn"
+                  onClick={() => handleChangePan(panXMm, panYMm + 100)}
+                  title="Shift projected pattern down +100mm"
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  className="projector-tool-btn"
+                  onClick={() => handleChangePan(panXMm, panYMm - 100)}
+                  title="Shift projected pattern up -100mm"
+                >
+                  ↓
+                </button>
+                {(panXMm !== 0 || panYMm !== 0) && (
+                  <button
+                    type="button"
+                    className="projector-tool-btn active"
+                    onClick={() => handleChangePan(0, 0)}
+                  >
+                    Center
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -485,6 +640,7 @@ export function ProjectorPanel({
         onUpdatePiece={handleUpdatePiece}
         onAddScar={handleAddScar}
         onUpdateScar={handleUpdateScar}
+        onChangePan={handleChangePan}
       />
 
       {/* Compact Control Deck below the Overview */}

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createLunarRuntime, forkMaterialForPanelIfShared, patchLunarBlockProperty } from '@lunarstitch/plugin-dsh';
-import { detectStudioHostMode } from '../apps/studio/src/host-mode.ts';
+import { detectStudioHostMode, subscribeDshHostBridge } from '../apps/studio/src/host-mode.ts';
 import {
   computeParamSliderBounds,
   findMatchingMaterialPreset,
@@ -100,6 +100,88 @@ test('detectStudioHostMode selects standalone vs dsh-plugin across URL, iframe, 
     }),
     'dsh-plugin',
   );
+});
+
+test('subscribeDshHostBridge handles dsh:host-ready handshake and bi-directional lunarstitch:command postMessage round-trip', async () => {
+  const prevWin = (globalThis as Record<string, unknown>).window;
+  const listeners = new Map<string, Set<(ev: MessageEvent) => void>>();
+  const postedToParent: unknown[] = [];
+  const fakeParent = {
+    postMessage(payload: unknown) {
+      postedToParent.push(payload);
+    },
+  };
+  const fakeWin: Record<string, unknown> = {
+    parent: fakeParent,
+    addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: MessageEvent) => void) {
+      listeners.get(type)?.delete(fn);
+    },
+  };
+  (globalThis as Record<string, unknown>).window = fakeWin;
+
+  try {
+    let hostDetected = false;
+    const executed: unknown[] = [];
+    const dispose = subscribeDshHostBridge({
+      onHostDetected: () => {
+        hostDetected = true;
+      },
+      onCommand: async (cmd) => {
+        executed.push(cmd);
+        return { focused: cmd.focusPiece ?? null };
+      },
+      getState: () => ({ project: 'Test Satchel', projectorOpen: true }),
+    });
+
+    // 1. Announced studio-ready to parent iframe
+    assert.equal(postedToParent.length, 1);
+    assert.equal((postedToParent[0] as { type: string }).type, 'lunarstitch:studio-ready');
+
+    const dispatchMsg = (data: unknown) => {
+      for (const fn of listeners.get('message') ?? []) {
+        fn({ data, origin: 'http://127.0.0.1:5178', source: fakeParent } as unknown as MessageEvent);
+      }
+    };
+
+    // 2. Host handshake switches mode
+    dispatchMsg({ type: 'dsh:host-ready' });
+    assert.equal(hostDetected, true);
+
+    // 3. Incoming command executes and replies with command-result
+    dispatchMsg({
+      type: 'lunarstitch:command',
+      id: 'cmd-42',
+      command: { action: 'configure_projector', focusPiece: 'flap' },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(executed.length, 1);
+    const reply = postedToParent.find(
+      (m) => (m as { type?: string; id?: string }).type === 'lunarstitch:command-result',
+    ) as { id: string; ok: boolean; result: { focused: string } };
+    assert.ok(reply);
+    assert.equal(reply.id, 'cmd-42');
+    assert.equal(reply.ok, true);
+    assert.equal(reply.result.focused, 'flap');
+
+    // 4. Direct same-origin window bridge works too
+    const bridge = fakeWin.__LUNARSTITCH_STUDIO_BRIDGE__ as {
+      executeTool: (c: { action: string; focusPiece: string }) => Promise<{ focused: string }>;
+      getState: () => { project: string };
+    };
+    assert.equal(bridge.getState().project, 'Test Satchel');
+    const directRes = await bridge.executeTool({ action: 'configure_projector', focusPiece: 'strap' });
+    assert.equal(directRes.focused, 'strap');
+
+    dispose();
+    assert.equal(fakeWin.__LUNARSTITCH_STUDIO_BRIDGE__, undefined);
+  } finally {
+    if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = prevWin;
+  }
 });
 
 test('workspace layout defaults start calm and clamp pane dimensions safely', () => {

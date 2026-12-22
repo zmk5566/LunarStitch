@@ -7,6 +7,17 @@ export interface HostModeDetectionInput {
   globalDshFlag?: boolean;
 }
 
+export interface DshHostBridgeCommand {
+  action: string;
+  [key: string]: unknown;
+}
+
+export interface DshHostBridgeOptions {
+  onHostDetected?: () => void;
+  onCommand?: (command: DshHostBridgeCommand) => Promise<unknown>;
+  getState?: () => Record<string, unknown>;
+}
+
 const TRUTH_VALUES = new Set(['1', 'true', 'yes', 'on']);
 const FALSE_VALUES = new Set(['0', 'false', 'no', 'off']);
 
@@ -77,28 +88,125 @@ export function detectStudioHostMode(input?: HostModeDetectionInput): StudioHost
   return 'standalone';
 }
 
+export function notifyDshHostState(state: Record<string, unknown>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(
+        {
+          type: 'lunarstitch:state-changed',
+          protocol: 'lunarstitch-studio/1',
+          state,
+        },
+        '*',
+      );
+    }
+  } catch {
+    // Ignore cross-origin postMessage restrictions
+  }
+}
+
 /**
- * Listen for DeepSeek Harness postMessage handshakes and announce readiness
- * when embedded inside a host window/iframe.
+ * Bi-directional DeepSeek Harness / external host bridge over `window.postMessage`
+ * AND `window.__LUNARSTITCH_STUDIO_BRIDGE__`:
+ * - Announces `lunarstitch:studio-ready` when embedded in an iframe/host shell.
+ * - Switches to `dsh-plugin` mode upon receiving `dsh:host-ready` / `dsh:plugin-init`.
+ * - Executes incoming `{ type: 'lunarstitch:command', id, command }` payloads against
+ *   all 29 live Studio tools and replies with `{ type: 'lunarstitch:command-result', id, ok, result | error }`.
  */
-export function subscribeDshHostHandshake(onHostDetected: () => void): () => void {
+export function subscribeDshHostBridge(options: DshHostBridgeOptions): () => void {
   if (typeof window === 'undefined') return () => {};
+
+  const replyToSource = (
+    source: MessageEventSource | null,
+    origin: string,
+    payload: Record<string, unknown>,
+  ) => {
+    try {
+      const target = (source ?? window.parent) as Window | null;
+      if (target && typeof target.postMessage === 'function') {
+        target.postMessage(payload, origin && origin !== 'null' ? origin : '*');
+      }
+    } catch {
+      // Ignore postMessage target restrictions
+    }
+  };
 
   const handleMessage = (event: MessageEvent) => {
     const data = event.data;
     if (!data || typeof data !== 'object') return;
     const record = data as Record<string, unknown>;
+
     if (
       record.type === 'dsh:host-ready' ||
       record.type === 'dsh:plugin-init' ||
       record.host === 'dsh' ||
       record.hostMode === 'dsh-plugin'
     ) {
-      onHostDetected();
+      options.onHostDetected?.();
+      return;
+    }
+
+    if (record.type === 'lunarstitch:ping') {
+      replyToSource(event.source, event.origin, {
+        type: 'lunarstitch:pong',
+        protocol: 'lunarstitch-studio/1',
+        state: options.getState?.() ?? {},
+      });
+      return;
+    }
+
+    if (record.type === 'lunarstitch:command' && options.onCommand) {
+      const id = typeof record.id === 'string' ? record.id : String(record.id ?? '');
+      const cmd = record.command;
+      if (!cmd || typeof cmd !== 'object' || typeof (cmd as { action?: unknown }).action !== 'string') {
+        replyToSource(event.source, event.origin, {
+          type: 'lunarstitch:command-result',
+          protocol: 'lunarstitch-studio/1',
+          id,
+          ok: false,
+          error: 'Invalid lunarstitch:command payload (expected { action: string }).',
+        });
+        return;
+      }
+
+      void options
+        .onCommand(cmd as DshHostBridgeCommand)
+        .then((result) => {
+          replyToSource(event.source, event.origin, {
+            type: 'lunarstitch:command-result',
+            protocol: 'lunarstitch-studio/1',
+            id,
+            ok: true,
+            result,
+          });
+        })
+        .catch((err: unknown) => {
+          replyToSource(event.source, event.origin, {
+            type: 'lunarstitch:command-result',
+            protocol: 'lunarstitch-studio/1',
+            id,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
     }
   };
 
   window.addEventListener('message', handleMessage);
+
+  // Expose direct same-origin JS bridge for Electron / webview / DSH shell integrations
+  const globalWin = window as unknown as Record<string, unknown>;
+  globalWin.__LUNARSTITCH_STUDIO_BRIDGE__ = {
+    protocol: 'lunarstitch-studio/1',
+    executeTool: (command: DshHostBridgeCommand) => {
+      if (!options.onCommand) {
+        return Promise.reject(new Error('Studio bridge command handler is not ready.'));
+      }
+      return options.onCommand(command);
+    },
+    getState: () => options.getState?.() ?? {},
+  };
 
   try {
     if (window.parent && window.parent !== window) {
@@ -106,6 +214,12 @@ export function subscribeDshHostHandshake(onHostDetected: () => void): () => voi
         {
           type: 'lunarstitch:studio-ready',
           protocol: 'lunarstitch-studio/1',
+          capabilities: {
+            tools: 29,
+            draft: true,
+            ornaments: true,
+            projector: true,
+          },
         },
         '*',
       );
@@ -116,5 +230,15 @@ export function subscribeDshHostHandshake(onHostDetected: () => void): () => voi
 
   return () => {
     window.removeEventListener('message', handleMessage);
+    if (globalWin.__LUNARSTITCH_STUDIO_BRIDGE__) {
+      delete globalWin.__LUNARSTITCH_STUDIO_BRIDGE__;
+    }
   };
+}
+
+/**
+ * Legacy helper retained for backward compatibility with host handshake callers.
+ */
+export function subscribeDshHostHandshake(onHostDetected: () => void): () => void {
+  return subscribeDshHostBridge({ onHostDetected });
 }

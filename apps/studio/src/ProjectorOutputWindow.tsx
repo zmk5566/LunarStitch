@@ -208,6 +208,29 @@ export function ProjectorOutputWindow() {
     }
   };
 
+  const stepFocusedPiece = (dir: -1 | 1) => {
+    if (scene.pieces.length === 0) return;
+    const names = scene.pieces.map((p) => p.panelName);
+    const cur = nest.focusedPanel ?? null;
+    let nextPanel: string | null;
+    if (!cur) {
+      nextPanel = dir > 0 ? names[0] : names[names.length - 1];
+    } else {
+      const idx = names.indexOf(cur);
+      const nextIdx = idx + dir;
+      nextPanel = nextIdx < 0 || nextIdx >= names.length ? null : names[nextIdx];
+    }
+    pushNest({ ...nest, focusedPanel: nextPanel, panXMm: 0, panYMm: 0 });
+  };
+
+  const handleChangePan = (nextX: number, nextY: number) => {
+    pushNest({
+      ...nest,
+      panXMm: Number(nextX.toFixed(1)),
+      panYMm: Number(nextY.toFixed(1)),
+    });
+  };
+
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       if (
@@ -219,11 +242,20 @@ export function ProjectorOutputWindow() {
       if ((ev.key === 'f' || ev.key === 'F') && !ev.metaKey && !ev.ctrlKey) {
         ev.preventDefault();
         toggleFullscreen();
+      } else if (localMode === 'project' && (ev.key === '[' || ev.key === 'PageUp')) {
+        ev.preventDefault();
+        stepFocusedPiece(-1);
+      } else if (localMode === 'project' && (ev.key === ']' || ev.key === 'PageDown')) {
+        ev.preventDefault();
+        stepFocusedPiece(1);
+      } else if (localMode === 'project' && ev.key === '0') {
+        ev.preventDefault();
+        pushNest({ ...nest, focusedPanel: null, panXMm: 0, panYMm: 0 });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [localMode, nest, scene.pieces]);
 
   const pushCalibration = (next: ProjectorCalibration) => {
     setCalibration(next);
@@ -439,6 +471,40 @@ export function ProjectorOutputWindow() {
             {scene.projectLabel} · {vp.width}×{vp.height}
             {wakeLockActive ? ' · Wake' : ''}
           </span>
+          {scene.pieces.length > 0 && (
+            <div className="projector-hud-piece-nav">
+              <button
+                type="button"
+                className="projector-tool-btn"
+                data-out-prev-piece="true"
+                onClick={() => stepFocusedPiece(-1)}
+                title="Previous piece ([)"
+              >
+                ‹
+              </button>
+              <button
+                type="button"
+                className={`projector-tool-btn ${nest.focusedPanel ? 'active' : ''}`}
+                data-out-piece-label="true"
+                onClick={() => pushNest({ ...nest, focusedPanel: null, panXMm: 0, panYMm: 0 })}
+                title="Click to return to All Pieces (0)"
+              >
+                {nest.focusedPanel
+                  ? (scene.pieces.find((p) => p.panelName === nest.focusedPanel)?.label ??
+                    nest.focusedPanel)
+                  : `All (${scene.pieces.length})`}
+              </button>
+              <button
+                type="button"
+                className="projector-tool-btn"
+                data-out-next-piece="true"
+                onClick={() => stepFocusedPiece(1)}
+                title="Next piece (])"
+              >
+                ›
+              </button>
+            </div>
+          )}
           <button
             type="button"
             className="projector-tool-btn"
@@ -467,6 +533,7 @@ export function ProjectorOutputWindow() {
         onUpdatePiece={handleUpdatePiece}
         onAddScar={handleAddScar}
         onUpdateScar={handleUpdateScar}
+        onChangePan={handleChangePan}
       />
     </div>
   );

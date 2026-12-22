@@ -94,7 +94,8 @@ import {
 } from './edit-history.ts';
 import {
   detectStudioHostMode,
-  subscribeDshHostHandshake,
+  notifyDshHostState,
+  subscribeDshHostBridge,
   type StudioHostMode,
 } from './host-mode.ts';
 import { HomeLauncherModal, type HomeLauncherMode } from './HomeLauncherModal.tsx';
@@ -376,6 +377,12 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     return () => window.removeEventListener('mousedown', onDown);
   }, [localeMenuOpen]);
 
+  const executeDshToolRef = useRef<(command: DshStudioCommand) => Promise<unknown>>(async () => ({
+    ok: false,
+    error: 'Studio runtime is still initializing.',
+  }));
+  const studioHostStateRef = useRef<() => Record<string, unknown>>(() => ({}));
+
   useEffect(() => {
     if (explicitHostMode) {
       setHostMode(explicitHostMode);
@@ -383,12 +390,17 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         setHomeOpen(false);
         setResumePromptProjectId(null);
       }
-      return;
     }
-    return subscribeDshHostHandshake(() => {
-      setHostMode('dsh-plugin');
-      setHomeOpen(false);
-      setResumePromptProjectId(null);
+    return subscribeDshHostBridge({
+      onHostDetected: () => {
+        if (!explicitHostMode) {
+          setHostMode('dsh-plugin');
+          setHomeOpen(false);
+          setResumePromptProjectId(null);
+        }
+      },
+      onCommand: (cmd) => executeDshToolRef.current(cmd),
+      getState: () => studioHostStateRef.current(),
     });
   }, [explicitHostMode]);
 
@@ -3794,6 +3806,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           valid: evalRes.quality.valid,
         },
         display: {
+          focusedPanel: nest.focusedPanel ?? null,
+          panXMm: nest.panXMm ?? 0,
+          panYMm: nest.panYMm ?? 0,
           theme: nest.theme,
           lineWidthPx: nest.lineWidthPx,
           showRulerGrid: nest.showRulerGrid,
@@ -3840,6 +3855,41 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
 
       const nextNest: ProjectorNestState = structuredClone(projectorNestRef.current);
       let nestChanged = false;
+      const availablePanelNames = projectorScene.pieces.map((p) => p.panelName);
+      if (typeof command.focusPiece === 'string') {
+        const target = command.focusPiece.trim();
+        nextNest.focusedPanel = !target || target.toLowerCase() === 'all' ? null : target;
+        nextNest.panXMm = 0;
+        nextNest.panYMm = 0;
+        nestChanged = true;
+      } else if (command.stepPiece === 'next' || command.stepPiece === 'prev') {
+        const dir = command.stepPiece === 'next' ? 1 : -1;
+        if (availablePanelNames.length > 0) {
+          const cur = nextNest.focusedPanel ?? null;
+          if (!cur) {
+            nextNest.focusedPanel =
+              dir > 0 ? availablePanelNames[0] : availablePanelNames[availablePanelNames.length - 1];
+          } else {
+            const idx = availablePanelNames.indexOf(cur);
+            const nextIdx = idx + dir;
+            nextNest.focusedPanel =
+              nextIdx < 0 || nextIdx >= availablePanelNames.length
+                ? null
+                : availablePanelNames[nextIdx];
+          }
+          nextNest.panXMm = 0;
+          nextNest.panYMm = 0;
+          nestChanged = true;
+        }
+      }
+      if (typeof command.panXMm === 'number' && Number.isFinite(command.panXMm)) {
+        nextNest.panXMm = Number(command.panXMm.toFixed(1));
+        nestChanged = true;
+      }
+      if (typeof command.panYMm === 'number' && Number.isFinite(command.panYMm)) {
+        nextNest.panYMm = Number(command.panYMm.toFixed(1));
+        nestChanged = true;
+      }
       if (
         command.theme === 'dark-fabric' ||
         command.theme === 'light-fabric' ||
@@ -3885,6 +3935,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         ok: true,
         calibration: calChanged ? nextCal : projectorCalibrationRef.current,
         display: {
+          focusedPanel: nextNest.focusedPanel ?? null,
+          panXMm: nextNest.panXMm ?? 0,
+          panYMm: nextNest.panYMm ?? 0,
           theme: nextNest.theme,
           lineWidthPx: nextNest.lineWidthPx,
           showRulerGrid: nextNest.showRulerGrid,
@@ -4182,11 +4235,45 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         projectorCalibration.matWidthMm,
         projectorCalibration.matHeightMm,
       );
-      const next = { ...prev, pieces: nextPieces, scars: [] };
+      const next: ProjectorNestState = {
+        ...prev,
+        pieces: nextPieces,
+        scars: [],
+        focusedPanel: null,
+        panXMm: 0,
+        panYMm: 0,
+      };
       runtime.projector?.setNestState(next);
       return next;
     });
   }, [projectorActive, projectorPanelSig]);
+
+  // Keep external DSH iframe / webview bridge synced with latest live executor & Studio state
+  executeDshToolRef.current = handleExecuteDshTool;
+  studioHostStateRef.current = () => ({
+    hostMode,
+    project: activeProjectTitle,
+    exampleId,
+    centerView: layout.centerView,
+    projectorOpen: layout.projectorOpen,
+    projectorFocusedPanel: projectorNest.focusedPanel ?? null,
+    projectorOutputConnected: projectorPopoutInfo.outputConnected,
+    panelCount: panelNames.length,
+    selectedPanel,
+  });
+  useEffect(() => {
+    notifyDshHostState(studioHostStateRef.current());
+  }, [
+    hostMode,
+    activeProjectTitle,
+    exampleId,
+    layout.centerView,
+    layout.projectorOpen,
+    projectorNest.focusedPanel,
+    projectorPopoutInfo.outputConnected,
+    panelNames.length,
+    selectedPanel,
+  ]);
 
   const handleChangeProjectorCalibration = useCallback(
     (nextCal: ProjectorCalibration) => {

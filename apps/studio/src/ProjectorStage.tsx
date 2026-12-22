@@ -28,6 +28,7 @@ interface ProjectorStageProps {
   onUpdatePiece: (panelName: string, patch: Partial<ProjectorPiecePlacement>) => void;
   onAddScar: (xMm: number, yMm: number) => void;
   onUpdateScar: (id: string, patch: Partial<Omit<ProjectorScarMarker, 'id'>>) => void;
+  onChangePan?: (panXMm: number, panYMm: number) => void;
 }
 
 const CORNER_LABELS = ['TL', 'TR', 'BR', 'BL'] as const;
@@ -68,6 +69,7 @@ export function ProjectorStage({
   onUpdatePiece,
   onAddScar,
   onUpdateScar,
+  onChangePan,
 }: ProjectorStageProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageSize, setStageSize] = useState({ width: 960, height: 600 });
@@ -77,6 +79,7 @@ export function ProjectorStage({
     | { kind: 'corner'; idx: number }
     | { kind: 'piece'; panelName: string; startMat: Point2D; origX: number; origY: number }
     | { kind: 'scar'; scarId: string; startMat: Point2D; origX: number; origY: number }
+    | { kind: 'pan'; startMat: Point2D; origPanX: number; origPanY: number }
     | null
   >(null);
 
@@ -218,6 +221,13 @@ export function ProjectorStage({
           xMm: Number((drag.origX + dx).toFixed(1)),
           yMm: Number((drag.origY + dy).toFixed(1)),
         });
+      } else if (drag.kind === 'pan' && onChangePan) {
+        const dx = matPt.x - drag.startMat.x;
+        const dy = matPt.y - drag.startMat.y;
+        onChangePan(
+          Number((drag.origPanX + dx).toFixed(1)),
+          Number((drag.origPanY + dy).toFixed(1)),
+        );
       }
     };
 
@@ -265,21 +275,55 @@ export function ProjectorStage({
     ? (homographyEval.cssMatrix3d ?? 'none')
     : `translate(${flatTransform.offsetX}px, ${flatTransform.offsetY}px) scale(${flatTransform.scale})`;
 
+  const focusedPanel = nest.focusedPanel ?? null;
+  const panXMm = nest.panXMm ?? 0;
+  const panYMm = nest.panYMm ?? 0;
+
+  // Effective on-mat piece coordinates (respecting Solo Piece Focus + Mat Pan offset)
+  const visibleRenderedPieces = useMemo(() => {
+    return scene.pieces
+      .filter((piece) => {
+        if (focusedPanel) return piece.panelName === focusedPanel;
+        return !nest.pieces[piece.panelName]?.hidden;
+      })
+      .map((piece) => {
+        const base = nest.pieces[piece.panelName] ?? {
+          xMm: matW * 0.5,
+          yMm: matH * 0.5,
+          rotationDeg: 0,
+          mirrorX: false,
+          mirrorY: false,
+          hidden: false,
+        };
+        const renderPlacement: ProjectorPiecePlacement = focusedPanel
+          ? {
+              ...base,
+              xMm: Number((matW * 0.5 + panXMm).toFixed(1)),
+              yMm: Number((matH * 0.5 + panYMm).toFixed(1)),
+              hidden: false,
+            }
+          : {
+              ...base,
+              xMm: Number((base.xMm + panXMm).toFixed(1)),
+              yMm: Number((base.yMm + panYMm).toFixed(1)),
+            };
+        return { piece, base, renderPlacement };
+      });
+  }, [scene.pieces, nest.pieces, focusedPanel, matW, matH, panXMm, panYMm]);
+
   // Track which scars overlap any visible pattern piece for live Hide-Aware warnings
   const overlappingScarIds = useMemo(() => {
     const set = new Set<string>();
     for (const scar of nest.scars) {
-      for (const piece of scene.pieces) {
-        const pl = nest.pieces[piece.panelName];
-        if (!pl || pl.hidden) continue;
-        if (pieceOverlapsScar(piece, pl, scar)) {
+      for (const { piece, renderPlacement } of visibleRenderedPieces) {
+        if (pieceOverlapsScar(piece, renderPlacement, scar)) {
           set.add(scar.id);
           break;
         }
       }
     }
     return set;
-  }, [nest.scars, nest.pieces, scene.pieces]);
+  }, [nest.scars, visibleRenderedPieces]);
 
   const layerOrder = [
     'SEW_LINE',
@@ -315,6 +359,17 @@ export function ProjectorStage({
         }
         onSelectPanel(null);
         onSelectScar(null);
+        if (onChangePan) {
+          const pt = clientToMatMm(e.clientX, e.clientY);
+          if (pt) {
+            dragRef.current = {
+              kind: 'pan',
+              startMat: pt,
+              origPanX: panXMm,
+              origPanY: panYMm,
+            };
+          }
+        }
       }}
     >
       {effectiveWarped && !homographyEval.quality.valid && (
@@ -509,16 +564,7 @@ export function ProjectorStage({
 
           {/* Individual Authoritative Pattern Pieces */}
           <g opacity={mode === 'calibrate' ? 0.24 : 1} pointerEvents={mode === 'calibrate' ? 'none' : 'auto'}>
-            {scene.pieces.map((piece) => {
-              const pl = nest.pieces[piece.panelName] ?? {
-                xMm: matW * 0.5,
-                yMm: matH * 0.5,
-                rotationDeg: 0,
-                mirrorX: false,
-                mirrorY: false,
-                hidden: false,
-              };
-              if (pl.hidden) return null;
+            {visibleRenderedPieces.map(({ piece, base, renderPlacement: pl }) => {
               const isSel = selectedPanel === piece.panelName;
 
               return (
@@ -534,13 +580,22 @@ export function ProjectorStage({
                     if (!matPt) return;
                     onSelectPanel(piece.panelName);
                     onSelectScar(null);
-                    dragRef.current = {
-                      kind: 'piece',
-                      panelName: piece.panelName,
-                      startMat: matPt,
-                      origX: pl.xMm,
-                      origY: pl.yMm,
-                    };
+                    if (focusedPanel && onChangePan) {
+                      dragRef.current = {
+                        kind: 'pan',
+                        startMat: matPt,
+                        origPanX: panXMm,
+                        origPanY: panYMm,
+                      };
+                    } else {
+                      dragRef.current = {
+                        kind: 'piece',
+                        panelName: piece.panelName,
+                        startMat: matPt,
+                        origX: base.xMm,
+                        origY: base.yMm,
+                      };
+                    }
                   }}
                 >
                   {/* Subtle interior fill for easy grabbing inside the piece */}

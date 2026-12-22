@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { Context, Service } from '@deepseek-ai/cordis';
 import * as dshPlugin from '@lunarstitch/plugin-dsh';
@@ -23,6 +24,31 @@ class MockDshToolsService extends Service {
   }
 }
 
+class MockDshSystemPromptService extends Service {
+  readonly sections: Array<{ name: string; text: string | ((ctx: unknown) => string) }> = [];
+  readonly contexts: Array<{ name: string; text: string | ((ctx: unknown) => string) }> = [];
+
+  constructor(ctx: Context) {
+    super(ctx, 'systemPrompt');
+  }
+
+  section(entry: { name: string; text: string | ((ctx: unknown) => string) }) {
+    this.sections.push(entry);
+    return () => {
+      const idx = this.sections.indexOf(entry);
+      if (idx !== -1) this.sections.splice(idx, 1);
+    };
+  }
+
+  context(entry: { name: string; text: string | ((ctx: unknown) => string) }) {
+    this.contexts.push(entry);
+    return () => {
+      const idx = this.contexts.indexOf(entry);
+      if (idx !== -1) this.contexts.splice(idx, 1);
+    };
+  }
+}
+
 test('plugin-dsh loads directly into a Cordis/DSH host and registers VFS-backed tools', async () => {
   const bodiceSource = await readFile(
     resolve(import.meta.dirname, '../examples/apparel/tailored-bodice-block.lunar'),
@@ -31,27 +57,36 @@ test('plugin-dsh loads directly into a Cordis/DSH host and registers VFS-backed 
 
   const host = new Context();
   await host.plugin(MockDshToolsService);
+  await host.plugin(MockDshSystemPromptService);
   const dshFork = await host.plugin(dshPlugin, {
     initialFiles: { '/src/project.lunar': bodiceSource },
   });
 
   const toolsService = host.get('tools') as MockDshToolsService;
+  const promptService = host.get('systemPrompt') as MockDshSystemPromptService;
+  assert.equal(promptService.sections.some((s) => s.name === 'lunarstitch:atelier-guide'), true);
+  assert.equal(promptService.contexts.some((c) => c.name === 'lunarstitch:workspace-state'), true);
+
   const toolNames = toolsService.registered.map((t) => t.name).sort();
   assert.deepEqual(toolNames, [
+    'lunar_apply_proposal',
     'lunar_arrange_projector_piece',
     'lunar_auto_optimize',
     'lunar_configure_projector',
     'lunar_diagnose_fit',
+    'lunar_discard_proposal',
     'lunar_edit_draft_curve',
     'lunar_edit_draft_dart',
     'lunar_edit_draft_node',
     'lunar_evaluate_proposal',
+    'lunar_export_fabrication',
     'lunar_grade_audit',
     'lunar_inspect_capabilities',
     'lunar_inspect_draft',
     'lunar_inspect_mannequin',
     'lunar_inspect_projector',
     'lunar_list_ornaments',
+    'lunar_load_project',
     'lunar_manage_projector_scars',
     'lunar_patch_param',
     'lunar_place_ornament',
@@ -59,6 +94,8 @@ test('plugin-dsh loads directly into a Cordis/DSH host and registers VFS-backed 
     'lunar_remove_ornament',
     'lunar_render_views',
     'lunar_reset_draft',
+    'lunar_set_mannequin',
+    'lunar_set_material',
     'lunar_simulate',
     'lunar_update_ornament',
     'lunar_vfs_list',
@@ -87,9 +124,63 @@ test('plugin-dsh loads directly into a Cordis/DSH host and registers VFS-backed 
   assert.ok(simRes.seamGapSummary.meanGapMm < 0.8);
   assert.equal(simRes.proBridgeJob.protocol, 'lunarstitch.pro-bridge@1');
 
-  // Unloading the DSH plugin cleanly deregisters tools
+  // Verify dynamic systemPrompt workspace context updates with active project & projector focus
+  const ctxEntry = promptService.contexts.find((c) => c.name === 'lunarstitch:workspace-state')!;
+  const initialCtxText = typeof ctxEntry.text === 'function' ? ctxEntry.text({}) : ctxEntry.text;
+  assert.match(initialCtxText, /Tailored Linen Bodice Block|front_bodice/);
+
+  // Test end-to-end headless DSH lifecycle: set mannequin, set material, load satchel, switch projector focus, export to disk
+  const setManTool = toolsService.registered.find((t) => t.name === 'lunar_set_mannequin')!;
+  const manRes = JSON.parse(await setManTool.execute({ preset: 'female-l' }));
+  assert.equal(manRes.preset, 'female-l');
+
+  const setMatTool = toolsService.registered.find((t) => t.name === 'lunar_set_material')!;
+  const matRes = JSON.parse(await setMatTool.execute({ panel: 'front_bodice', baseColorHex: '#355E3B' }));
+  assert.equal(matRes.ok, true);
+
+  const proposeTool = toolsService.registered.find((t) => t.name === 'lunar_propose_edit')!;
+  const applyTool = toolsService.registered.find((t) => t.name === 'lunar_apply_proposal')!;
+  const prop = JSON.parse(
+    await proposeTool.execute({
+      summary: 'Test ease bump',
+      search: 'param bust_ease = 48mm;',
+      replace: 'param bust_ease = 56mm;',
+    }),
+  );
+  const applied = JSON.parse(await applyTool.execute({ proposalId: prop.id }));
+  assert.equal(applied.ok, true);
+
+  const loadTool = toolsService.registered.find((t) => t.name === 'lunar_load_project')!;
+  const loaded = JSON.parse(await loadTool.execute({ exampleId: 'lunar-mini-satchel-220' }));
+  assert.equal(loaded.ok, true);
+  assert.ok(loaded.panels.includes('flap'));
+
+  const cfgProjTool = toolsService.registered.find((t) => t.name === 'lunar_configure_projector')!;
+  const focused = JSON.parse(await cfgProjTool.execute({ focusPiece: 'flap', panXMm: 45 }));
+  assert.equal(focused.nest.focusedPanel, 'flap');
+  assert.equal(focused.nest.panXMm, 45);
+  const ctxAfterFocus = typeof ctxEntry.text === 'function' ? ctxEntry.text({}) : ctxEntry.text;
+  assert.match(ctxAfterFocus, /solo piece "flap"/);
+
+  const outDir = await mkdtemp(join(tmpdir(), 'lunarstitch-dsh-export-'));
+  try {
+    const exportTool = toolsService.registered.find((t) => t.name === 'lunar_export_fabrication')!;
+    const exported = JSON.parse(
+      await exportTool.execute({ outDir, formats: ['svg', 'dxf', 'pdf-a4', 'bom'] }),
+    );
+    assert.equal(exported.ok, true);
+    assert.equal(exported.files.length, 4);
+    assert.ok((await stat(join(outDir, 'project.svg'))).size > 200);
+    assert.ok((await stat(join(outDir, 'project-a4.pdf'))).size > 500);
+  } finally {
+    await rm(outDir, { recursive: true, force: true });
+  }
+
+  // Unloading the DSH plugin cleanly deregisters tools AND systemPrompt sections/contexts
   await dshFork.dispose();
   assert.equal(toolsService.registered.length, 0);
+  assert.equal(promptService.sections.length, 0);
+  assert.equal(promptService.contexts.length, 0);
 });
 
 test('GuardedProposalManager isolates bad edits and commits valid VFS overlays on explicit Apply', async () => {

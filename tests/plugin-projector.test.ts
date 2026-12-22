@@ -268,13 +268,22 @@ test('DSH-native projector tools inspect, configure, arrange pieces, manage scar
   assert.ok(tools.has('lunar_arrange_projector_piece'));
   assert.ok(tools.has('lunar_manage_projector_scars'));
 
-  // 1. Configure mat to A1 + blueprint + 3.4px + hide SEW_LINE
+  // 1. Configure mat to A1 + blueprint + 3.4px + hide SEW_LINE + solo focusPiece & pan
   await tools.get('lunar_configure_projector')!.execute({
     presetId: 'a1-metric',
     theme: 'blueprint-cyan',
     lineWidthPx: 3.4,
+    focusPiece: 'flap',
+    panXMm: 80,
+    panYMm: -20,
     layerToggles: { SEW_LINE: false, PUNCH: true },
   });
+  const stepped = (await tools.get('lunar_configure_projector')!.execute({
+    stepPiece: 'next',
+  })) as { nest: { focusedPanel: string | null; panXMm: number } };
+  assert.notEqual(stepped.nest.focusedPanel, 'flap');
+  assert.equal(stepped.nest.panXMm, 0);
+  await tools.get('lunar_configure_projector')!.execute({ focusPiece: 'all' });
 
   // 2. Auto-nest and move `flap` directly onto (200, 180)
   await tools.get('lunar_arrange_projector_piece')!.execute({ autoNest: true });

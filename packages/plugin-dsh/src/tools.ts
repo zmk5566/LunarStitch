@@ -32,7 +32,11 @@ import {
   type SnapshotRenderMode,
   type SnapshotViewName,
 } from './cybernetic.ts';
-import { patchLunarBlockProperty, patchLunarParam } from './source-patcher.ts';
+import {
+  forkMaterialForPanelIfShared,
+  patchLunarBlockProperty,
+  patchLunarParam,
+} from './source-patcher.ts';
 
 export interface GuardedProposal {
   id: string;
@@ -1128,7 +1132,7 @@ export function buildLunarTools(
           args.mirror !== false,
         );
         editor.setOverrides(next);
-        const compiled = await ctx.lunar.compileFromVfs(ctx.lunar.getActiveSourcePath());
+        const compiled = await getLunar().compileFromVfs(getLunar().getActiveSourcePath());
         return {
           ok: compiled.ok,
           panel,
@@ -1174,7 +1178,7 @@ export function buildLunarTools(
           next = setSegmentHandlePosition(base, next, segmentId, slot, pt.x + dx, pt.y + dy, mirror);
         }
         editor.setOverrides(next);
-        const compiled = await ctx.lunar.compileFromVfs(ctx.lunar.getActiveSourcePath());
+        const compiled = await getLunar().compileFromVfs(getLunar().getActiveSourcePath());
         return {
           ok: compiled.ok,
           panel,
@@ -1218,7 +1222,7 @@ export function buildLunarTools(
           args.mirror !== false,
         );
         editor.setOverrides(next);
-        const compiled = await ctx.lunar.compileFromVfs(ctx.lunar.getActiveSourcePath());
+        const compiled = await getLunar().compileFromVfs(getLunar().getActiveSourcePath());
         return {
           ok: compiled.ok,
           panel,
@@ -1241,7 +1245,7 @@ export function buildLunarTools(
         const panel = typeof args.panel === 'string' && args.panel.trim() ? args.panel.trim() : null;
         if (panel) editor.clearPanelOverride(panel);
         else editor.clearAllOverrides();
-        const compiled = await ctx.lunar.compileFromVfs(ctx.lunar.getActiveSourcePath());
+        const compiled = await getLunar().compileFromVfs(getLunar().getActiveSourcePath());
         return {
           ok: compiled.ok,
           reset: panel ?? 'all',
@@ -1420,7 +1424,7 @@ export function buildLunarTools(
         if (!proj) throw new Error('projector plugin is not loaded.');
         const cal = proj.getCalibration();
         const nest = proj.getNestState();
-        const ir = ctx.lunar.getActiveIr();
+        const ir = getLunar().getActiveIr();
         const refVp = cal.calibratedViewport ?? { width: 1920, height: 1080 };
         const evalRes = proj.evaluateForViewport(refVp.width, refVp.height);
         const panels = ir
@@ -1456,6 +1460,9 @@ export function buildLunarTools(
             valid: evalRes.quality.valid,
           },
           display: {
+            focusedPanel: nest.focusedPanel ?? null,
+            panXMm: nest.panXMm ?? 0,
+            panYMm: nest.panYMm ?? 0,
             theme: nest.theme,
             lineWidthPx: nest.lineWidthPx,
             showRulerGrid: nest.showRulerGrid,
@@ -1472,8 +1479,18 @@ export function buildLunarTools(
     {
       name: 'lunar_configure_projector',
       description:
-        'Configure cutting-table projector reference mat size (presetId or custom matWidthMm/matHeightMm/unit), dark-room contrast theme, line thickness, grid/seam-match/grain-lock toggles, or individual craft layer visibility (CUT, PUNCH, SEW_LINE, HARDWARE, etc.).',
+        'Configure cutting-table projector view: switch solo piece view (`focusPiece` = panelName or "all", or `stepPiece` = "next"/"prev"), pan oversized pieces (`panXMm`/`panYMm`), set reference mat size (`presetId` or custom `matWidthMm`/`matHeightMm`/`unit`), dark-room contrast theme, line thickness, grid/seam-match/grain-lock toggles, or individual craft layer visibility.',
       parameters: {
+        focusPiece: {
+          type: 'string',
+          description: 'Solo-center one pattern piece on the cutting mat (panel name), or "all" to return to the full nested layout.',
+        },
+        stepPiece: {
+          type: 'string',
+          description: 'Step to the "next" or "prev" pattern piece view.',
+        },
+        panXMm: { type: 'number', description: 'Horizontal mat viewport pan shift in mm (for oversized pieces).' },
+        panYMm: { type: 'number', description: 'Vertical mat viewport pan shift in mm (for oversized pieces).' },
         presetId: {
           type: 'string',
           description: 'Cutting mat preset ID: a1-metric, a2-metric, a3-metric, us-24x36, us-18x24, a4-desk.',
@@ -1524,6 +1541,39 @@ export function buildLunarTools(
         if (calChanged) proj.setCalibration(cal);
 
         const nest = proj.getNestState();
+        const ir = getLunar().getActiveIr();
+        const panelNames = ir ? Object.keys(ir.panels) : Object.keys(nest.pieces);
+        if (typeof args.focusPiece === 'string') {
+          const target = args.focusPiece.trim();
+          if (!target || target.toLowerCase() === 'all') {
+            nest.focusedPanel = null;
+          } else {
+            nest.focusedPanel = target;
+          }
+          nest.panXMm = 0;
+          nest.panYMm = 0;
+        } else if (args.stepPiece === 'next' || args.stepPiece === 'prev') {
+          const dir = args.stepPiece === 'next' ? 1 : -1;
+          if (panelNames.length > 0) {
+            const cur = nest.focusedPanel ?? null;
+            if (!cur) {
+              nest.focusedPanel = dir > 0 ? panelNames[0] : panelNames[panelNames.length - 1];
+            } else {
+              const idx = panelNames.indexOf(cur);
+              const nextIdx = idx + dir;
+              nest.focusedPanel =
+                nextIdx < 0 || nextIdx >= panelNames.length ? null : panelNames[nextIdx];
+            }
+            nest.panXMm = 0;
+            nest.panYMm = 0;
+          }
+        }
+        if (typeof args.panXMm === 'number' && Number.isFinite(args.panXMm)) {
+          nest.panXMm = Number(args.panXMm.toFixed(1));
+        }
+        if (typeof args.panYMm === 'number' && Number.isFinite(args.panYMm)) {
+          nest.panYMm = Number(args.panYMm.toFixed(1));
+        }
         if (
           args.theme === 'dark-fabric' ||
           args.theme === 'light-fabric' ||
@@ -1565,7 +1615,7 @@ export function buildLunarTools(
       async execute(args) {
         const proj = ctx.get('projector');
         if (!proj) throw new Error('projector plugin is not loaded.');
-        const ir = ctx.lunar.getActiveIr();
+        const ir = getLunar().getActiveIr();
         if (args.autoNest === true) {
           const pieces = ir
             ? Object.entries(ir.panels).map(([panelName, p]) => ({
@@ -1655,6 +1705,263 @@ export function buildLunarTools(
           return { ok: true, scars: proj.getNestState().scars };
         }
         throw new Error(`Unsupported scar op '${op}'. Expected add, update, remove, or clear.`);
+      },
+    },
+    {
+      name: 'lunar_load_project',
+      description:
+        'Load a .lunar project into /src/project.lunar from a local disk filePath, inline lunarSource text, or one of the 12 built-in example presets (e.g. "tailored-short-sleeve-top", "tailored-bodice", "lunar-mini-satchel-220", "atelier-shiba-dog-coat"), compile it, and initialize cutting-table nesting.',
+      parameters: {
+        filePath: { type: 'string', description: 'Local filesystem path to a .lunar file (Node DSH host).' },
+        exampleId: {
+          type: 'string',
+          description:
+            'Built-in example slug or relative path (e.g. "tailored-short-sleeve-top", "tailored-bodice", "mens-short-sleeve-work-shirt", "a-line-skirt", "atelier-shiba-dog-coat", "atelier-shiba-bandana", "lunar-mini-satchel-220", "lunar-accordion-zip-bag", "macbook-13-sleeve").',
+        },
+        lunarSource: { type: 'string', description: 'Inline .lunar DSL source text to load directly.' },
+      },
+      async execute(args) {
+        const vfs = getVfs();
+        const lunar = getLunar();
+        const EXAMPLE_MAP: Record<string, string> = {
+          'tailored-bodice': 'examples/apparel/tailored-bodice-block.lunar',
+          'tailored-short-sleeve-top': 'examples/apparel/tailored-short-sleeve-top.lunar',
+          'mens-short-sleeve-work-shirt': 'examples/apparel/mens-short-sleeve-work-shirt.lunar',
+          'layered-shirt-vest-ensemble': 'examples/apparel/layered-shirt-vest-ensemble.lunar',
+          'tailored-studio-waistcoat': 'examples/apparel/dis-fit-study-vest.lunar',
+          'draped-collar-capelet': 'examples/apparel/draped-collar-capelet.lunar',
+          'a-line-skirt': 'examples/apparel/a-line-skirt.lunar',
+          'atelier-shiba-bandana': 'examples/pets/atelier-shiba-bandana.lunar',
+          'atelier-shiba-dog-coat': 'examples/pets/atelier-shiba-dog-coat.lunar',
+          'macbook-13-sleeve': 'examples/leather/macbook-13-sleeve.lunar',
+          'lunar-mini-satchel-220': 'examples/leather/lunar-mini-satchel-220.lunar',
+          'lunar-accordion-zip-bag': 'examples/leather/lunar-accordion-zip-bag.lunar',
+        };
+        let source = typeof args.lunarSource === 'string' ? args.lunarSource : '';
+        let loadedFrom = 'inline';
+        if (!source.trim()) {
+          const rawTarget =
+            typeof args.filePath === 'string' && args.filePath.trim()
+              ? args.filePath.trim()
+              : typeof args.exampleId === 'string' && args.exampleId.trim()
+                ? (EXAMPLE_MAP[args.exampleId.trim()] ?? args.exampleId.trim())
+                : '';
+          if (!rawTarget) {
+            return {
+              ok: false,
+              error: 'Provide filePath, exampleId, or lunarSource.',
+              availableExamples: Object.keys(EXAMPLE_MAP),
+            };
+          }
+          const fsSpec: string = 'node:fs/promises';
+          const pathSpec: string = 'node:path';
+          const urlSpec: string = 'node:url';
+          const fsMod = (await import(/* @vite-ignore */ fsSpec)) as typeof import('node:fs/promises');
+          const pathMod = (await import(/* @vite-ignore */ pathSpec)) as typeof import('node:path');
+          const urlMod = (await import(/* @vite-ignore */ urlSpec)) as typeof import('node:url');
+          const pkgDir = pathMod.dirname(urlMod.fileURLToPath(import.meta.url));
+          const repoRoot = pathMod.resolve(pkgDir, '../../..');
+          const resolved = pathMod.isAbsolute(rawTarget)
+            ? rawTarget
+            : await fsMod
+                .access(pathMod.resolve(process.cwd(), rawTarget))
+                .then(() => pathMod.resolve(process.cwd(), rawTarget))
+                .catch(() => pathMod.resolve(repoRoot, rawTarget));
+          source = await fsMod.readFile(resolved, 'utf8');
+          loadedFrom = resolved;
+        }
+
+        const entryPath = lunar.getActiveSourcePath() || '/src/project.lunar';
+        ctx.get('patternEditor')?.clearAllOverrides();
+        await vfs.writeText(entryPath, source);
+        const compiled = await lunar.compileFromVfs(entryPath);
+        if (compiled.ok && compiled.ir && ctx.get('projector')) {
+          const pieces = Object.entries(compiled.ir.panels).map(([panelName, p]) => ({
+            panelName,
+            widthMm: Math.max(20, (p.width ?? 0.12) * 1000),
+            heightMm: Math.max(20, (p.height ?? 0.12) * 1000),
+          }));
+          ctx.get('projector')?.resetNestForPieces(pieces);
+        }
+        return {
+          ok: compiled.ok,
+          loadedFrom,
+          projectName: compiled.ir?.project.name ?? null,
+          panels: compiled.ir ? Object.keys(compiled.ir.panels) : [],
+          diagnostics: compiled.diagnostics,
+        };
+      },
+    },
+    {
+      name: 'lunar_export_fabrication',
+      description:
+        'Export cut-ready 1:1 fabrication artifacts from VFS (/out/project.svg, /out/project.dxf, /out/project-a4.pdf, /out/project-a0.pdf, /out/bom.json) to a local filesystem directory on disk.',
+      parameters: {
+        outDir: { type: 'string', required: true, description: 'Target output directory on disk.' },
+        formats: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional subset of ["svg", "dxf", "pdf-a4", "pdf-a0", "bom"]. Defaults to all available.',
+        },
+      },
+      async execute(args) {
+        const outDir = String(args.outDir ?? '').trim();
+        if (!outDir) throw new Error('outDir is required.');
+        const vfs = getVfs();
+        const fsSpec: string = 'node:fs/promises';
+        const pathSpec: string = 'node:path';
+        const fsMod = (await import(/* @vite-ignore */ fsSpec)) as typeof import('node:fs/promises');
+        const pathMod = (await import(/* @vite-ignore */ pathSpec)) as typeof import('node:path');
+        const resolvedDir = pathMod.resolve(process.cwd(), outDir);
+        await fsMod.mkdir(resolvedDir, { recursive: true });
+
+        const FORMAT_TO_VFS: Record<string, { vfsPath: string; fileName: string }> = {
+          svg: { vfsPath: '/out/project.svg', fileName: 'project.svg' },
+          dxf: { vfsPath: '/out/project.dxf', fileName: 'project.dxf' },
+          'pdf-a4': { vfsPath: '/out/project-a4.pdf', fileName: 'project-a4.pdf' },
+          'pdf-a0': { vfsPath: '/out/project-a0.pdf', fileName: 'project-a0.pdf' },
+          bom: { vfsPath: '/out/bom.json', fileName: 'bom.json' },
+        };
+        const requested =
+          Array.isArray(args.formats) && args.formats.length > 0
+            ? args.formats.map(String)
+            : Object.keys(FORMAT_TO_VFS);
+
+        const written: Array<{ format: string; path: string; bytes: number }> = [];
+        for (const fmt of requested) {
+          const spec = FORMAT_TO_VFS[fmt];
+          if (!spec) continue;
+          if (!(await vfs.exists(spec.vfsPath))) continue;
+          const bytes = await vfs.readBytes(spec.vfsPath);
+          const dest = pathMod.join(resolvedDir, spec.fileName);
+          await fsMod.writeFile(dest, bytes);
+          written.push({ format: fmt, path: dest, bytes: bytes.byteLength });
+        }
+        return { ok: true, outDir: resolvedDir, files: written };
+      },
+    },
+    {
+      name: 'lunar_apply_proposal',
+      description:
+        'Commit a pending guarded VFS overlay proposal (from lunar_propose_edit, lunar_patch_param, or lunar_auto_optimize) into live /src and recompile.',
+      parameters: {
+        proposalId: { type: 'string', required: true, description: 'Pending proposal ID (e.g. "proposal-1").' },
+      },
+      async execute(args) {
+        const id = String(args.proposalId ?? args.id ?? '').trim();
+        if (!id) throw new Error('proposalId is required.');
+        const applied = await proposals.apply(id);
+        return { ok: true, proposal: applied };
+      },
+    },
+    {
+      name: 'lunar_discard_proposal',
+      description: 'Discard a pending guarded VFS overlay proposal without modifying live /src.',
+      parameters: {
+        proposalId: { type: 'string', required: true, description: 'Pending proposal ID.' },
+      },
+      async execute(args) {
+        const id = String(args.proposalId ?? args.id ?? '').trim();
+        if (!id) throw new Error('proposalId is required.');
+        const discarded = proposals.discard(id);
+        return { ok: true, proposal: discarded };
+      },
+    },
+    {
+      name: 'lunar_set_mannequin',
+      description:
+        'Switch the parametric mannequin size preset (female-xs..xl, male-s..xl, dog-s..l) or custom body measurements in mm without altering the 2D pattern.',
+      parameters: {
+        preset: { type: 'string', description: 'Mannequin preset ID (e.g. "female-l", "male-m", "dog-m").' },
+        bustMm: { type: 'number', description: 'Custom bust/chest circumference in mm.' },
+        waistMm: { type: 'number', description: 'Custom waist circumference in mm.' },
+        hipMm: { type: 'number', description: 'Custom hip circumference in mm.' },
+        shoulderWidthMm: { type: 'number', description: 'Custom shoulder width in mm.' },
+        heightMm: { type: 'number', description: 'Custom stature height in mm.' },
+      },
+      async execute(args) {
+        const man = ctx.get('mannequin');
+        if (!man) throw new Error('mannequin plugin is not loaded.');
+        if (typeof args.preset === 'string' && args.preset.trim()) {
+          man.setPresetOverride(args.preset.trim());
+        }
+        const meas: Record<string, number> = {};
+        if (typeof args.bustMm === 'number') meas.bust = args.bustMm;
+        if (typeof args.waistMm === 'number') meas.waist = args.waistMm;
+        if (typeof args.hipMm === 'number') meas.hip = args.hipMm;
+        if (typeof args.shoulderWidthMm === 'number') meas.shoulderWidth = args.shoulderWidthMm;
+        if (typeof args.heightMm === 'number') meas.height = args.heightMm;
+        if (Object.keys(meas).length > 0) {
+          man.setMeasurementOverrides(meas);
+        }
+        const primary = man.getPrimaryMannequin();
+        return {
+          ok: true,
+          preset: primary?.preset ?? null,
+          measurementsMm: primary?.measurementsMm ?? null,
+          fitAudit: man.getFitAudit(),
+        };
+      },
+    },
+    {
+      name: 'lunar_set_material',
+      description:
+        'Update material color (hex) or surface properties (roughness, clearcoat, grain_angle, thickness) on a named material or a single isolated panel (auto-forking shared materials), then recompile.',
+      parameters: {
+        panel: { type: 'string', description: 'Optional panel name to isolate and restyle independently.' },
+        material: { type: 'string', description: 'Optional shared material block name.' },
+        baseColorHex: { type: 'string', description: 'Hex color string such as "#7C8F7B".' },
+        roughness: { type: 'string', description: 'Surface roughness literal (e.g. "75%").' },
+        clearcoat: { type: 'string', description: 'Clearcoat literal (e.g. "12%").' },
+        grainAngle: { type: 'string', description: 'Grain orientation literal (e.g. "0deg", "45deg", "90deg").' },
+      },
+      async execute(args) {
+        const vfs = getVfs();
+        const lunar = getLunar();
+        const entryPath = lunar.getActiveSourcePath() || '/src/project.lunar';
+        const ir = lunar.getActiveIr();
+        if (!ir) throw new Error('No compiled project loaded.');
+        let source = await vfs.readText(entryPath);
+        let targetMat = typeof args.material === 'string' && args.material.trim() ? args.material.trim() : '';
+
+        if (typeof args.panel === 'string' && args.panel.trim()) {
+          const panel = args.panel.trim();
+          if (!ir.panels[panel]) throw new Error(`Unknown panel '${panel}'.`);
+          const forked = forkMaterialForPanelIfShared(source, ir, panel);
+          source = forked.source;
+          targetMat = forked.materialName;
+        }
+        if (!targetMat) {
+          targetMat = Object.keys(ir.materials)[0] ?? '';
+        }
+        if (!targetMat) throw new Error('No material block found in active project.');
+
+        if (typeof args.baseColorHex === 'string' && args.baseColorHex.trim()) {
+          source = patchLunarBlockProperty(
+            source,
+            'material',
+            targetMat,
+            'base_color',
+            JSON.stringify(args.baseColorHex.trim()),
+          );
+        }
+        if (typeof args.roughness === 'string' && args.roughness.trim()) {
+          source = patchLunarBlockProperty(source, 'material', targetMat, 'roughness', args.roughness.trim());
+        }
+        if (typeof args.clearcoat === 'string' && args.clearcoat.trim()) {
+          source = patchLunarBlockProperty(source, 'material', targetMat, 'clearcoat', args.clearcoat.trim());
+        }
+        if (typeof args.grainAngle === 'string' && args.grainAngle.trim()) {
+          source = patchLunarBlockProperty(source, 'material', targetMat, 'grain_angle', args.grainAngle.trim());
+        }
+        await vfs.writeText(entryPath, source);
+        const compiled = await lunar.compileFromVfs(entryPath);
+        return {
+          ok: compiled.ok,
+          material: targetMat,
+          panel: typeof args.panel === 'string' ? args.panel : null,
+          diagnostics: compiled.diagnostics,
+        };
       },
     },
   ];

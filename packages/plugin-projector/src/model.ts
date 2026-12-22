@@ -57,6 +57,11 @@ export interface ProjectorNestState {
   schemaVersion: typeof PROJECTOR_NEST_SCHEMA;
   pieces: Record<string, ProjectorPiecePlacement>;
   scars: ProjectorScarMarker[];
+  /** When set to a panel name, projects ONLY that piece centered on the mat (null = All Pieces). */
+  focusedPanel?: string | null;
+  /** Viewport millimeter pan offset for shifting oversized pieces across smaller cutting mats. */
+  panXMm?: number;
+  panYMm?: number;
   theme: ProjectorContrastTheme;
   lineWidthPx: number;
   showRulerGrid: boolean;
@@ -104,6 +109,9 @@ export function createDefaultNestState(): ProjectorNestState {
     schemaVersion: PROJECTOR_NEST_SCHEMA,
     pieces: {},
     scars: [],
+    focusedPanel: null,
+    panXMm: 0,
+    panYMm: 0,
     theme: 'dark-fabric',
     lineWidthPx: 2.2,
     showRulerGrid: true,
@@ -197,6 +205,18 @@ export function parseProjectorNestState(raw: string): ProjectorNestState {
                 ),
             )
           : [],
+        focusedPanel:
+          typeof parsed.focusedPanel === 'string' && parsed.focusedPanel.trim()
+            ? parsed.focusedPanel.trim()
+            : null,
+        panXMm:
+          typeof parsed.panXMm === 'number' && Number.isFinite(parsed.panXMm)
+            ? Number(parsed.panXMm.toFixed(1))
+            : 0,
+        panYMm:
+          typeof parsed.panYMm === 'number' && Number.isFinite(parsed.panYMm)
+            ? Number(parsed.panYMm.toFixed(1))
+            : 0,
         theme:
           parsed.theme === 'light-fabric' || parsed.theme === 'blueprint-cyan'
             ? parsed.theme

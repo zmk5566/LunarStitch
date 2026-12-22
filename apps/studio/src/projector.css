@@ -101,6 +101,82 @@
   gap: 5px;
 }
 
+.projector-piece-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  background: #10141c;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.projector-piece-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.projector-piece-pill {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.projector-piece-pill:hover {
+  color: var(--text);
+  border-color: rgba(216, 164, 99, 0.45);
+}
+
+.projector-piece-pill.active {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+  color: #f6d5a4;
+  font-weight: 600;
+}
+
+.projector-step-btn {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.projector-pan-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 10px;
+  background: rgba(216, 164, 99, 0.08);
+  border-bottom: 1px solid rgba(216, 164, 99, 0.25);
+  flex-shrink: 0;
+}
+
+.projector-hud-piece-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
 .projector-control-deck {
   display: flex;
   flex-direction: column;

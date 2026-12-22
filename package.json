@@ -13,7 +13,9 @@
     "test": "node --test tests/*.test.ts",
     "dev": "npm run dev --workspace @lunarstitch/studio",
     "build": "npm run typecheck && npm run build --workspace @lunarstitch/studio",
-    "cli": "node packages/plugin-dsh/src/cli.ts"
+    "cli": "node packages/plugin-dsh/src/cli.ts",
+    "dsh:check": "dsh headless --patch packages/plugin-dsh/lunarstitch.patch.yml --dump-config",
+    "dsh:tui": "dsh tui --patch packages/plugin-dsh/lunarstitch.patch.yml"
   },
   "engines": {
     "node": ">=22.12.0"
