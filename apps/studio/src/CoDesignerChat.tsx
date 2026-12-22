@@ -15,6 +15,7 @@ import {
   listDshConversations,
   readDshConversation,
   runDshTurn,
+  unlockDshAccess,
   updateDshServerConfig,
   type DshConversationSummary,
   type DshServerStatus,
@@ -479,6 +480,9 @@ export function CoDesignerChat({
   const [dshChatsOpen, setDshChatsOpen] = useState(false);
   const [dshServerKeyDraft, setDshServerKeyDraft] = useState('');
   const [dshConfigNotice, setDshConfigNotice] = useState<string | null>(null);
+  const [inviteCodeDraft, setInviteCodeDraft] = useState('');
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
   const [liveStatusText, setLiveStatusText] = useState<string | null>(null);
   const [liveTools, setLiveTools] = useState<
     Array<{ action: string; status: 'running' | 'ok' | 'error' }>
@@ -568,6 +572,35 @@ export function CoDesignerChat({
     }
     setDshSessionId(id);
     setMessages(converted);
+  };
+
+  const handleUnlockInvite = async () => {
+    const code = inviteCodeDraft.trim();
+    if (!code) return;
+    setInviteBusy(true);
+    setInviteError(null);
+    try {
+      await unlockDshAccess(code);
+      setInviteCodeDraft('');
+      const refreshed = await fetchDshServerStatus();
+      if (refreshed) {
+        setDshStatus(refreshed);
+        setSettings((prev) => {
+          const next: LlmConnectionSettings = {
+            ...prev,
+            provider: 'dsh',
+            model: refreshed.model || prev.model,
+            baseUrl: refreshed.baseUrl || prev.baseUrl,
+          };
+          saveLlmSettings(next);
+          return next;
+        });
+      }
+    } catch (err) {
+      setInviteError(err instanceof Error ? err.message : 'Invalid invite code.');
+    } finally {
+      setInviteBusy(false);
+    }
   };
 
   const handleSaveDshServerConfig = async () => {
@@ -1367,6 +1400,9 @@ export function CoDesignerChat({
             providerLabel: `DeepSeek Harness · ${dshStatus.model}`,
           };
           void refreshDshConversations();
+          void fetchDshServerStatus().then((st) => {
+            if (st) setDshStatus(st);
+          });
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err);
           const fallback = await runBuiltInAssistant(text, atts);
@@ -1390,7 +1426,18 @@ export function CoDesignerChat({
         }
       } else {
         const fallback = await runBuiltInAssistant(text, atts);
-        if (settings.provider === 'dsh' && dshStatus && !dshStatus.configured) {
+        if (settings.provider === 'dsh' && dshStatus && dshStatus.accessRequired && !dshStatus.authorized) {
+          const isZh = /[\u4e00-\u9fff]/.test(text);
+          reply = {
+            ...fallback,
+            text: `${fallback.text}\n\n${
+              isZh
+                ? '*(提示：当前服务器的 DeepSeek Harness 需要邀请码解锁。请在上方输入邀请码，或打开你的专属邀请链接 `/?invite=...`。)*'
+                : '*(Note: This server-hosted DeepSeek Harness requires an invite code. Enter your code above or open your invite link to unlock all 31 tools.)*'
+            }`,
+            providerLabel: 'DSH Locked · Built-In',
+          };
+        } else if (settings.provider === 'dsh' && dshStatus && !dshStatus.configured) {
           const isZh = /[\u4e00-\u9fff]/.test(text);
           reply = {
             ...fallback,
@@ -1453,20 +1500,26 @@ export function CoDesignerChat({
     ];
   }, [ir, mannequin, closuresTotalCount, closuresEngagedCount]);
 
+  const isDshLocked =
+    settings.provider === 'dsh' && Boolean(dshStatus?.accessRequired && !dshStatus.authorized);
+
   const providerBadge =
     settings.provider === 'dsh'
-      ? dshStatus?.configured
-        ? 'DSH · Ready'
-        : dshStatus
-          ? 'DSH · Set Key'
-          : 'DSH · Offline'
+      ? isDshLocked
+        ? 'DSH · Invite'
+        : dshStatus?.configured
+          ? 'DSH · Ready'
+          : dshStatus
+            ? 'DSH · Set Key'
+            : 'DSH · Offline'
       : settings.provider === 'builtin'
         ? 'Local'
         : PROVIDER_DEFAULTS[settings.provider].requiresKey && !settings.apiKey.trim()
           ? `${PROVIDER_DEFAULTS[settings.provider].label} (No key)`
           : PROVIDER_DEFAULTS[settings.provider].label;
 
-  const isDshReady = settings.provider === 'dsh' && Boolean(dshStatus?.configured);
+  const isDshReady =
+    settings.provider === 'dsh' && Boolean(dshStatus?.configured && !isDshLocked);
 
   return (
     <aside
@@ -1597,7 +1650,7 @@ export function CoDesignerChat({
               value={settings.provider}
               onChange={(e) => handleSelectProvider(e.target.value as LlmProviderPreset)}
             >
-              <option value="dsh">DeepSeek Harness (DSH · Full 29 Tools)</option>
+              <option value="dsh">DeepSeek Harness (DSH · Full 31 Tools)</option>
               <option value="builtin">Built-In Studio (Zero Key)</option>
               <option value="deepseek">Direct DeepSeek API (OpenAI-Compatible)</option>
               <option value="openai">OpenAI (Vision · OpenAI-Compatible)</option>
@@ -1611,22 +1664,43 @@ export function CoDesignerChat({
               <div className="dsh-status-card">
                 <div className="control-row">
                   <span>DSH Bridge</span>
-                  <span className={`status-pill ${dshStatus?.configured ? 'ok' : ''}`}>
+                  <span className={`status-pill ${dshStatus?.configured && !isDshLocked ? 'ok' : ''}`}>
                     {dshStatus
-                      ? dshStatus.configured
-                        ? `Ready · ${dshStatus.toolCount} tools`
-                        : `Connected · ${dshStatus.toolCount} tools (no key)`
+                      ? isDshLocked
+                        ? 'Invite Required'
+                        : dshStatus.configured
+                          ? `Ready · ${dshStatus.toolCount} tools`
+                          : `Connected · ${dshStatus.toolCount} tools (no key)`
                       : 'Server offline'}
                   </span>
                 </div>
                 {dshStatus && (
                   <p className="chat-settings-hint" style={{ marginTop: 4 }}>
-                    Key source: <code>{dshStatus.keySource}</code>. Accepts DeepSeek or any{' '}
-                    <strong>Anthropic-compatible</strong> endpoint via server proxy (no CORS).
+                    {isDshLocked ? (
+                      <>
+                        Protected preview server — enter your invite code below to unlock server-hosted{' '}
+                        <strong>DSH ({dshStatus.toolCount} tools)</strong>, or switch Agent Runtime to
+                        use your own API key.
+                      </>
+                    ) : dshStatus.serverManagedKey ? (
+                      <>
+                        Server-managed DeepSeek Harness (<code>{dshStatus.model}</code>). API key stays
+                        private on the server
+                        {dshStatus.maxTurnsPerDay
+                          ? ` · ${dshStatus.remainingTurnsToday ?? 0}/${dshStatus.maxTurnsPerDay} turns remaining today`
+                          : ''}
+                        .
+                      </>
+                    ) : (
+                      <>
+                        Key source: <code>{dshStatus.keySource}</code>. Accepts DeepSeek or any{' '}
+                        <strong>Anthropic-compatible</strong> endpoint via server proxy (no CORS).
+                      </>
+                    )}
                   </p>
                 )}
               </div>
-              {dshStatus && (
+              {dshStatus && !isDshLocked && !dshStatus.serverManagedKey && (
                 <>
                   <div className="control-stack">
                     <label htmlFor="dsh-base-url">Base URL (Anthropic-Compatible)</label>
@@ -1724,6 +1798,50 @@ export function CoDesignerChat({
             Embedded inside an external DeepSeek Harness host (<code>?host=dsh</code>)? This
             sidebar hides automatically so the host stays your single chat shell.
           </p>
+        </div>
+      )}
+
+      {isDshLocked && (
+        <div
+          className="dsh-status-card"
+          style={{ margin: '10px 12px 0', borderColor: 'rgba(216, 164, 99, 0.45)' }}
+        >
+          <div className="control-row" style={{ marginBottom: 6 }}>
+            <strong>Private Co-Designer Access</strong>
+            <span className="status-pill">Invite Code</span>
+          </div>
+          <p className="chat-settings-hint" style={{ marginBottom: 8 }}>
+            Enter your invite code to unlock server-hosted DeepSeek Harness ({dshStatus?.toolCount ?? 31}{' '}
+            tools), or switch to your own API key in <strong>⚙</strong>.
+          </p>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <input
+              type="password"
+              value={inviteCodeDraft}
+              onChange={(e) => setInviteCodeDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleUnlockInvite();
+                }
+              }}
+              placeholder="Enter invite code…"
+              style={{ flex: 1, minWidth: 0 }}
+            />
+            <button
+              type="button"
+              className="primary"
+              disabled={inviteBusy || !inviteCodeDraft.trim()}
+              onClick={() => void handleUnlockInvite()}
+            >
+              {inviteBusy ? '…' : 'Unlock'}
+            </button>
+          </div>
+          {inviteError && (
+            <p className="chat-settings-hint" style={{ color: '#fca5a5', marginTop: 6 }}>
+              {inviteError}
+            </p>
+          )}
         </div>
       )}
 

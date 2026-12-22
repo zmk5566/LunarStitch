@@ -5,6 +5,7 @@ node_modules
 **/node_modules
 apps/studio/dist
 coverage
+docs
 tests
 scripts
 tmp

@@ -582,6 +582,163 @@ test('Studio DSH server plugin defines 31 valid tools and assistant middleware s
   }
 });
 
+test('Invite-code HttpOnly cookie auth, server key lock, daily quota, and full-site gate protect public VPS hosting', async () => {
+  const { lunarAssistantPlugin } = await import('../apps/studio/server/assistant.mjs');
+  const http = await import('node:http');
+
+  // 1. Test AI-gated mode (`LUNAR_ACCESS_MODE=ai`) with server-managed API key & daily turn limit
+  const aiPlugin = lunarAssistantPlugin(
+    {
+      LUNAR_NETWORK: '1',
+      DEEPSEEK_API_KEY: 'sk-server-managed-secret',
+      LUNARSTITCH_MODEL: 'deepseek-flash',
+      LUNAR_ACCESS_CODE: 'kr-2026,advisor-2026',
+      LUNAR_ACCESS_MODE: 'ai',
+      LUNAR_MAX_TURNS_PER_DAY: '2',
+    },
+    { serverDir: path.resolve(process.cwd(), 'apps/studio/server') },
+  );
+  let mwAi: ((req: unknown, res: unknown, next: () => void) => void) | null = null;
+  const srvAi = http.createServer((req, res) => {
+    mwAi?.(req, res, () => {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html>studio-app</html>');
+    });
+  });
+  aiPlugin.configureServer({
+    httpServer: srvAi,
+    middlewares: { use: (fn: (req: unknown, res: unknown, next: () => void) => void) => { mwAi = fn; } },
+  });
+  await new Promise<void>((resolve) => srvAi.listen(0, '127.0.0.1', () => resolve()));
+  const aiAddr = srvAi.address() as { port: number };
+  const aiBase = `http://127.0.0.1:${aiAddr.port}`;
+
+  try {
+    // Public visitor can load 2D/3D app HTML in `ai` mode
+    const homeRes = await fetch(`${aiBase}/`);
+    assert.equal(homeRes.status, 200);
+
+    // Unauthenticated /status NEVER leaks token or configured status
+    const lockedStatus = (await (await fetch(`${aiBase}/api/assistant/status`)).json()) as {
+      accessRequired: boolean;
+      authorized: boolean;
+      configured: boolean;
+      token: string;
+      serverManagedKey: boolean;
+    };
+    assert.equal(lockedStatus.accessRequired, true);
+    assert.equal(lockedStatus.authorized, false);
+    assert.equal(lockedStatus.configured, false);
+    assert.equal(lockedStatus.token, '');
+    assert.equal(lockedStatus.serverManagedKey, true);
+
+    // Unauthenticated POST /turn is rejected with 401
+    const unauthTurn = await fetch(`${aiBase}/api/assistant/turn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: '00000000-0000-4000-8000-000000000001', text: 'hi' }),
+    });
+    assert.equal(unauthTurn.status, 401);
+
+    // Magic invite link (`/?invite=kr-2026`) redirects to `/` and mints HttpOnly SameSite=Lax cookie
+    const magicRes = await fetch(`${aiBase}/?invite=kr-2026&view=split`, { redirect: 'manual' });
+    assert.equal(magicRes.status, 302);
+    assert.equal(magicRes.headers.get('location'), '/?view=split');
+    const setCookie = magicRes.headers.get('set-cookie') ?? '';
+    assert.ok(setCookie.includes('lunar_access=') && setCookie.includes('HttpOnly') && setCookie.includes('SameSite=Lax'));
+    const cookiePair = setCookie.split(';')[0];
+
+    // Authenticated /status with cookie unlocks token + shows serverManagedKey & quota
+    const unlockedStatus = (await (
+      await fetch(`${aiBase}/api/assistant/status`, { headers: { Cookie: cookiePair } })
+    ).json()) as {
+      authorized: boolean;
+      configured: boolean;
+      token: string;
+      remainingTurnsToday: number;
+      maxTurnsPerDay: number;
+    };
+    assert.equal(unlockedStatus.authorized, true);
+    assert.equal(unlockedStatus.configured, true);
+    assert.ok(unlockedStatus.token.length >= 32);
+    assert.equal(unlockedStatus.remainingTurnsToday, 2);
+    assert.equal(unlockedStatus.maxTurnsPerDay, 2);
+
+    // Server-managed API key & baseUrl CANNOT be overwritten from browser (blocks SSRF key theft!)
+    const hijackRes = await fetch(`${aiBase}/api/assistant/config`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookiePair,
+        'x-lunar-token': unlockedStatus.token,
+      },
+      body: JSON.stringify({ baseUrl: 'https://evil.example/steal' }),
+    });
+    assert.equal(hijackRes.status, 403);
+
+    // Wrong invite code rejected on /unlock (403); valid second code accepted (200 + cookie)
+    const badUnlock = await fetch(`${aiBase}/api/assistant/unlock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'wrong-code' }),
+    });
+    assert.equal(badUnlock.status, 403);
+
+    const goodUnlock = await fetch(`${aiBase}/api/assistant/unlock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'advisor-2026' }),
+    });
+    assert.equal(goodUnlock.status, 200);
+    assert.ok((goodUnlock.headers.get('set-cookie') ?? '').includes('lunar_access='));
+  } finally {
+    await new Promise<void>((resolve) => srvAi.close(() => resolve()));
+  }
+
+  // 2. Test full-site invite gate (`LUNAR_ACCESS_MODE=site`)
+  const sitePlugin = lunarAssistantPlugin(
+    {
+      LUNAR_NETWORK: '1',
+      DEEPSEEK_API_KEY: 'sk-server-managed-secret',
+      LUNAR_ACCESS_CODE: 'private-team',
+      LUNAR_ACCESS_MODE: 'site',
+    },
+    { serverDir: path.resolve(process.cwd(), 'apps/studio/server') },
+  );
+  let mwSite: ((req: unknown, res: unknown, next: () => void) => void) | null = null;
+  const srvSite = http.createServer((req, res) => {
+    mwSite?.(req, res, () => {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html>studio-app-unlocked</html>');
+    });
+  });
+  sitePlugin.configureServer({
+    httpServer: srvSite,
+    middlewares: { use: (fn: (req: unknown, res: unknown, next: () => void) => void) => { mwSite = fn; } },
+  });
+  await new Promise<void>((resolve) => srvSite.listen(0, '127.0.0.1', () => resolve()));
+  const siteAddr = srvSite.address() as { port: number };
+  const siteBase = `http://127.0.0.1:${siteAddr.port}`;
+
+  try {
+    // Unauthenticated GET / gets 401 Invite Gate HTML
+    const blocked = await fetch(`${siteBase}/`);
+    assert.equal(blocked.status, 401);
+    const gateHtml = await blocked.text();
+    assert.ok(gateHtml.includes('Private Preview Access'));
+
+    // Magic link mints cookie, subsequent GET / passes through to Studio HTML!
+    const redir = await fetch(`${siteBase}/?invite=private-team`, { redirect: 'manual' });
+    assert.equal(redir.status, 302);
+    const cookie = (redir.headers.get('set-cookie') ?? '').split(';')[0];
+    const allowed = await fetch(`${siteBase}/`, { headers: { Cookie: cookie } });
+    assert.equal(allowed.status, 200);
+    assert.ok((await allowed.text()).includes('studio-app-unlocked'));
+  } finally {
+    await new Promise<void>((resolve) => srvSite.close(() => resolve()));
+  }
+});
+
 test('Guest workspace 120h retention pruner, countdown formatter, and OPFS-style VFS round-trip work cleanly', async () => {
   const now = 1_750_000_000_000;
   const hourMs = 60 * 60 * 1000;

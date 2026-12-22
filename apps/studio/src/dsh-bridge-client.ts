@@ -3,6 +3,12 @@ export interface DshServerStatus {
   protocol: string;
   configured: boolean;
   keySource: 'environment' | 'session' | 'none';
+  serverManagedKey?: boolean;
+  accessRequired?: boolean;
+  accessMode?: 'ai' | 'site';
+  authorized?: boolean;
+  remainingTurnsToday?: number | null;
+  maxTurnsPerDay?: number | null;
   model: string;
   baseUrl: string;
   token: string;
@@ -51,6 +57,25 @@ export async function fetchDshServerStatus(): Promise<DshServerStatus | null> {
   } catch {
     return null;
   }
+}
+
+export async function unlockDshAccess(
+  code: string,
+): Promise<{ ok: boolean; unlocked?: boolean; error?: string }> {
+  const res = await fetch('/api/assistant/unlock', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    unlocked?: boolean;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error ?? `Unlock failed (HTTP ${res.status})`);
+  }
+  return { ok: true, unlocked: true };
 }
 
 export async function updateDshServerConfig(

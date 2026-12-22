@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
@@ -148,6 +148,12 @@ export function lunarAssistantPlugin(baseEnv = {}, options = {}) {
 
   const clientToken = randomBytes(32).toString('hex');
   const sessions = new Map();
+  const hasEnvKey = Boolean(
+    baseEnv.DEEPSEEK_API_KEY ||
+      process.env.DEEPSEEK_API_KEY ||
+      baseEnv.ANTHROPIC_API_KEY ||
+      process.env.ANTHROPIC_API_KEY,
+  );
   let runtimeKey =
     baseEnv.DEEPSEEK_API_KEY ||
     process.env.DEEPSEEK_API_KEY ||
@@ -163,6 +169,234 @@ export function lunarAssistantPlugin(baseEnv = {}, options = {}) {
     '';
   let keyRevision = 1;
   let activeHttpServer = null;
+
+  // Optional invite-code + HMAC-signed HttpOnly Cookie access gate for public / collaborator hosting
+  const rawAccessCodes = String(
+    baseEnv.LUNAR_ACCESS_CODE ?? process.env.LUNAR_ACCESS_CODE ?? '',
+  )
+    .split(',')
+    .map((c) => c.trim())
+    .filter(Boolean);
+  const accessRequired = rawAccessCodes.length > 0;
+  const accessMode =
+    String(baseEnv.LUNAR_ACCESS_MODE ?? process.env.LUNAR_ACCESS_MODE ?? 'ai').toLowerCase() ===
+    'site'
+      ? 'site'
+      : 'ai';
+  const accessTtlHours = Math.max(
+    1,
+    Number(baseEnv.LUNAR_ACCESS_TTL_HOURS ?? process.env.LUNAR_ACCESS_TTL_HOURS ?? 168) || 168,
+  );
+  const accessTtlMs = accessTtlHours * 3600 * 1000;
+  const rawMaxTurns = baseEnv.LUNAR_MAX_TURNS_PER_DAY ?? process.env.LUNAR_MAX_TURNS_PER_DAY;
+  const maxTurnsPerDay =
+    rawMaxTurns !== undefined && String(rawMaxTurns).trim() !== ''
+      ? Math.max(0, Number(rawMaxTurns) || 0)
+      : accessRequired
+        ? 80
+        : 0;
+  const cookieSecret = createHash('sha256')
+    .update(
+      String(
+        baseEnv.LUNAR_COOKIE_SECRET ??
+          process.env.LUNAR_COOKIE_SECRET ??
+          `lunarstitch-cookie-v1:${rawAccessCodes.join('|')}:${runtimeKey}`,
+      ),
+    )
+    .digest();
+  const codeDigestEntries = rawAccessCodes.map((code) => {
+    const digest = createHash('sha256').update(code).digest();
+    return { digest, id: digest.toString('hex').slice(0, 16) };
+  });
+  const activeCodeIds = new Set(codeDigestEntries.map((e) => e.id));
+  const turnQuotaBySid = new Map();
+  const failedUnlocksByIp = new Map();
+
+  const COOKIE_NAME = 'lunar_access';
+
+  function parseCookies(req) {
+    const raw = req.headers.cookie;
+    if (!raw || typeof raw !== 'string') return {};
+    const out = {};
+    for (const part of raw.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      if (k) out[k] = v;
+    }
+    return out;
+  }
+
+  function isSecureRequest(req) {
+    const proto = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim().toLowerCase();
+    return proto === 'https' || Boolean(req.socket?.encrypted);
+  }
+
+  function matchInviteCode(candidate) {
+    if (!accessRequired || typeof candidate !== 'string') return null;
+    const trimmed = candidate.trim();
+    if (!trimmed || trimmed.length > 256) return null;
+    const candDigest = createHash('sha256').update(trimmed).digest();
+    for (const entry of codeDigestEntries) {
+      if (timingSafeEqual(candDigest, entry.digest)) {
+        return entry.id;
+      }
+    }
+    return null;
+  }
+
+  function mintAccessCookie(codeId) {
+    const payload = Buffer.from(
+      JSON.stringify({
+        ch: codeId,
+        sid: randomBytes(8).toString('hex'),
+        exp: Date.now() + accessTtlMs,
+      }),
+      'utf8',
+    ).toString('base64url');
+    const sig = createHmac('sha256', cookieSecret).update(payload).digest('base64url');
+    return `${payload}.${sig}`;
+  }
+
+  function verifyAccessCookie(req) {
+    if (!accessRequired) return { valid: true, sid: 'local' };
+    const cookies = parseCookies(req);
+    const raw = cookies[COOKIE_NAME];
+    if (!raw || !raw.includes('.')) return { valid: false, sid: null };
+    const [payload, sig] = raw.split('.', 2);
+    if (!payload || !sig) return { valid: false, sid: null };
+    const expectedSig = createHmac('sha256', cookieSecret).update(payload).digest('base64url');
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) {
+      return { valid: false, sid: null };
+    }
+    try {
+      const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+      if (
+        !parsed ||
+        typeof parsed.ch !== 'string' ||
+        typeof parsed.sid !== 'string' ||
+        typeof parsed.exp !== 'number'
+      ) {
+        return { valid: false, sid: null };
+      }
+      if (Date.now() > parsed.exp) return { valid: false, sid: null };
+      if (!activeCodeIds.has(parsed.ch)) return { valid: false, sid: null };
+      return { valid: true, sid: parsed.sid };
+    } catch {
+      return { valid: false, sid: null };
+    }
+  }
+
+  function buildSetCookieHeader(value, req, maxAgeSec) {
+    const attrs = [
+      `${COOKIE_NAME}=${value}`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Lax',
+      `Max-Age=${maxAgeSec}`,
+    ];
+    if (isSecureRequest(req)) attrs.push('Secure');
+    return attrs.join('; ');
+  }
+
+  function getClientIp(req) {
+    const xff = String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim();
+    return xff || req.socket?.remoteAddress || 'unknown';
+  }
+
+  function isUnlockRateLimited(ip) {
+    const now = Date.now();
+    const recent = (failedUnlocksByIp.get(ip) ?? []).filter((ts) => now - ts < 15 * 60 * 1000);
+    failedUnlocksByIp.set(ip, recent);
+    return recent.length >= 15;
+  }
+
+  function recordFailedUnlock(ip) {
+    const now = Date.now();
+    const recent = (failedUnlocksByIp.get(ip) ?? []).filter((ts) => now - ts < 15 * 60 * 1000);
+    recent.push(now);
+    failedUnlocksByIp.set(ip, recent);
+  }
+
+  function getRemainingTurnsToday(sid) {
+    if (maxTurnsPerDay <= 0) return null;
+    const now = Date.now();
+    const dayMs = 24 * 3600 * 1000;
+    const stamps = (turnQuotaBySid.get(sid) ?? []).filter((ts) => now - ts < dayMs);
+    turnQuotaBySid.set(sid, stamps);
+    return Math.max(0, maxTurnsPerDay - stamps.length);
+  }
+
+  function consumeTurnQuota(sid) {
+    if (maxTurnsPerDay <= 0) return true;
+    const now = Date.now();
+    const dayMs = 24 * 3600 * 1000;
+    const stamps = (turnQuotaBySid.get(sid) ?? []).filter((ts) => now - ts < dayMs);
+    if (stamps.length >= maxTurnsPerDay) {
+      turnQuotaBySid.set(sid, stamps);
+      return false;
+    }
+    stamps.push(now);
+    turnQuotaBySid.set(sid, stamps);
+    return true;
+  }
+
+  function renderSiteInviteGateHtml(errorHint = '') {
+    const safeHint = errorHint.replace(/[<>&"]/g, '');
+    return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>LunarStitch Studio · Private Invite</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0c1017; color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .card { width: min(420px, 92vw); padding: 28px 26px; border-radius: 14px; background: #131924; border: 1px solid rgba(216,164,99,0.28); box-shadow: 0 24px 60px rgba(0,0,0,0.5); }
+    .badge { display: inline-block; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #e6ba7d; background: rgba(216,164,99,0.12); border: 1px solid rgba(216,164,99,0.35); border-radius: 999px; padding: 3px 10px; margin-bottom: 12px; }
+    h1 { margin: 0 0 8px; font-size: 22px; color: #f8fafc; }
+    p { margin: 0 0 18px; font-size: 13px; line-height: 1.55; color: #94a3b8; }
+    input { width: 100%; padding: 11px 12px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.25); background: #0b0f17; color: #f8fafc; font-size: 14px; outline: none; }
+    input:focus { border-color: #d8a463; }
+    button { width: 100%; margin-top: 12px; padding: 11px 14px; border: none; border-radius: 8px; background: #d8a463; color: #11151d; font-size: 14px; font-weight: 700; cursor: pointer; }
+    button:hover { background: #e3b376; }
+    .err { margin-top: 10px; font-size: 12.5px; color: #fca5a5; min-height: 18px; }
+  </style>
+</head>
+<body>
+  <form class="card" id="gateForm">
+    <span class="badge">LunarStitch Studio</span>
+    <h1>Private Preview Access</h1>
+    <p>Enter your invite code (or open your invite link) to unlock LunarStitch Studio &amp; Co-Designer.</p>
+    <input id="code" type="password" autocomplete="one-time-code" placeholder="Invite code" required autofocus />
+    <button type="submit">Enter Studio</button>
+    <div class="err" id="err">${safeHint}</div>
+  </form>
+  <script>
+    document.getElementById('gateForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = document.getElementById('err');
+      err.textContent = '';
+      const code = document.getElementById('code').value.trim();
+      const res = await fetch('/api/assistant/unlock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        location.replace('/');
+      } else {
+        err.textContent = data.error || 'Invalid invite code.';
+      }
+    });
+  </script>
+</body>
+</html>`;
+  }
 
   const sendJson = (res, status, value) => {
     res.writeHead(status, {
@@ -185,15 +419,23 @@ export function lunarAssistantPlugin(baseEnv = {}, options = {}) {
   }
 
   function isAllowedOrigin(req) {
-    const host = req.headers.host;
-    if (!host) return false;
-    if (!allowNetwork && !/^((127\.0\.0\.1|localhost)(:\d+)?|\[::1\](:\d+)?)$/.test(host)) {
+    const rawHost = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '')
+      .split(',')[0]
+      .trim();
+    const directHost = String(req.headers.host ?? '').trim();
+    if (!rawHost && !directHost) return false;
+    if (
+      !allowNetwork &&
+      !/^((127\.0\.0\.1|localhost)(:\d+)?|\[::1\](:\d+)?)$/.test(directHost || rawHost)
+    ) {
       return false;
     }
     if (req.headers.origin) {
-      const expectedHttp = `http://${host}`;
-      const expectedHttps = `https://${host}`;
-      if (req.headers.origin !== expectedHttp && req.headers.origin !== expectedHttps) {
+      const allowedHosts = new Set([rawHost, directHost].filter(Boolean));
+      const matched = [...allowedHosts].some(
+        (h) => req.headers.origin === `http://${h}` || req.headers.origin === `https://${h}`,
+      );
+      if (!matched) {
         return false;
       }
     }
@@ -225,35 +467,123 @@ export function lunarAssistantPlugin(baseEnv = {}, options = {}) {
   }
 
   async function middleware(req, res, next) {
-    const urlPath = req.url?.split('?')[0];
-    if (!urlPath?.startsWith('/api/assistant/')) return next();
+    const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    const urlPath = parsedUrl.pathname;
+
+    // 1. Magic invite link (`/?invite=<code>`): verify, mint signed HttpOnly cookie, and strip `?invite=` via 302
+    if (accessRequired && req.method === 'GET' && parsedUrl.searchParams.has('invite')) {
+      const candidate = parsedUrl.searchParams.get('invite') ?? '';
+      const matchedId = matchInviteCode(candidate);
+      parsedUrl.searchParams.delete('invite');
+      const cleanDest = `${parsedUrl.pathname}${parsedUrl.search}`;
+      if (matchedId) {
+        const cookieVal = mintAccessCookie(matchedId);
+        res.writeHead(302, {
+          Location: cleanDest || '/',
+          'Set-Cookie': buildSetCookieHeader(cookieVal, req, Math.round(accessTtlMs / 1000)),
+          'Cache-Control': 'no-store',
+        });
+        return res.end();
+      }
+      if (accessMode === 'site') {
+        res.writeHead(401, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        return res.end(renderSiteInviteGateHtml('Invalid or expired invite link.'));
+      }
+    }
+
+    // 2. Optional full-site invite gate (`LUNAR_ACCESS_MODE=site`)
+    if (
+      accessRequired &&
+      accessMode === 'site' &&
+      !urlPath.startsWith('/api/assistant/')
+    ) {
+      const auth = verifyAccessCookie(req);
+      if (!auth.valid) {
+        res.writeHead(401, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        return res.end(renderSiteInviteGateHtml());
+      }
+    }
+
+    if (!urlPath.startsWith('/api/assistant/')) return next();
 
     if (!isAllowedOrigin(req)) {
       return sendJson(res, 403, { error: 'Only same-origin Studio requests are allowed' });
     }
 
     try {
+      const accessAuth = verifyAccessCookie(req);
+
       if (urlPath === '/api/assistant/status' && req.method === 'GET') {
-        const hasEnvKey = Boolean(
-          baseEnv.DEEPSEEK_API_KEY ||
-            process.env.DEEPSEEK_API_KEY ||
-            baseEnv.ANTHROPIC_API_KEY ||
-            process.env.ANTHROPIC_API_KEY,
-        );
+        const authorized = accessAuth.valid;
         return sendJson(res, 200, {
           ok: true,
           protocol: 'lunarstitch.dsh-studio@1',
-          configured: Boolean(runtimeKey.trim()),
+          configured: authorized ? Boolean(runtimeKey.trim()) : false,
           keySource: hasEnvKey ? 'environment' : runtimeKey.trim() ? 'session' : 'none',
+          serverManagedKey: hasEnvKey,
+          accessRequired,
+          accessMode,
+          authorized,
+          remainingTurnsToday: authorized ? getRemainingTurnsToday(accessAuth.sid) : 0,
+          maxTurnsPerDay: maxTurnsPerDay > 0 ? maxTurnsPerDay : null,
           model: runtimeModel,
-          baseUrl: normalizeDeepSeekBaseUrl(runtimeBaseUrl),
-          token: clientToken,
+          baseUrl: authorized ? normalizeDeepSeekBaseUrl(runtimeBaseUrl) : '',
+          token: authorized ? clientToken : '',
           toolCount: buildStudioTools().length,
         });
       }
 
       if (req.method !== 'POST') {
         return sendJson(res, 405, { error: 'POST required' });
+      }
+
+      // Invite code unlock endpoint -> verifies code and mints HttpOnly signed cookie
+      if (urlPath === '/api/assistant/unlock') {
+        if (!accessRequired) {
+          return sendJson(res, 200, { ok: true, unlocked: true, token: clientToken });
+        }
+        const ip = getClientIp(req);
+        if (isUnlockRateLimited(ip)) {
+          return sendJson(res, 429, { error: 'Too many failed invite attempts. Please wait 15 minutes.' });
+        }
+        const body = await readJsonBody(req);
+        const matchedId = matchInviteCode(String(body.code ?? ''));
+        if (!matchedId) {
+          recordFailedUnlock(ip);
+          return sendJson(res, 403, { error: 'Invalid invite code.' });
+        }
+        const cookieVal = mintAccessCookie(matchedId);
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Set-Cookie': buildSetCookieHeader(cookieVal, req, Math.round(accessTtlMs / 1000)),
+        });
+        return res.end(
+          JSON.stringify({
+            ok: true,
+            unlocked: true,
+            configured: Boolean(runtimeKey.trim()),
+            serverManagedKey: hasEnvKey,
+            model: runtimeModel,
+            toolCount: buildStudioTools().length,
+            token: clientToken,
+          }),
+        );
+      }
+
+      if (urlPath === '/api/assistant/logout') {
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Set-Cookie': buildSetCookieHeader('', req, 0),
+        });
+        return res.end(JSON.stringify({ ok: true }));
       }
 
       // Internal callback from the DSH child-process plugin (`lunar-studio-tools`)
@@ -293,6 +623,13 @@ export function lunarAssistantPlugin(baseEnv = {}, options = {}) {
         return sendJson(res, 200, result);
       }
 
+      // Enforce signed invite cookie on all browser POST assistant endpoints when LUNAR_ACCESS_CODE is configured
+      if (accessRequired && !accessAuth.valid) {
+        return sendJson(res, 401, {
+          error: 'Invite access required. Open your invite link or enter the invite code in Co-Designer.',
+        });
+      }
+
       // Browser requests must present the ephemeral same-origin token from /api/assistant/status
       if (req.headers['x-lunar-token'] !== clientToken) {
         return sendJson(res, 403, { error: 'Invalid session token; reload Studio.' });
@@ -300,8 +637,14 @@ export function lunarAssistantPlugin(baseEnv = {}, options = {}) {
 
       const data = await readJsonBody(req);
 
-      // Optional session-level runtime configuration (keeps API key on server side)
+      // Optional session-level runtime configuration (locked when API key is server-managed via environment!)
       if (urlPath === '/api/assistant/config') {
+        if (hasEnvKey) {
+          return sendJson(res, 403, {
+            error:
+              'DeepSeek Harness API key & endpoint are managed by the server environment and cannot be overwritten from the browser.',
+          });
+        }
         if (typeof data.apiKey === 'string') {
           runtimeKey = data.apiKey.trim();
           keyRevision += 1;
@@ -359,6 +702,13 @@ export function lunarAssistantPlugin(baseEnv = {}, options = {}) {
 
       if (typeof data.text !== 'string' || !data.text.trim() || data.text.length > 16000) {
         return sendJson(res, 400, { error: 'Invalid prompt text' });
+      }
+
+      // Per-cookie rolling 24h turn quota protection (prevents runaway spend on shared demo links)
+      if (!consumeTurnQuota(accessAuth.sid)) {
+        return sendJson(res, 429, {
+          error: `Daily Co-Designer quota (${maxTurnsPerDay} turns / 24h) reached for this invite session. Please try again tomorrow or contact the host.`,
+        });
       }
 
       let record = sessions.get(data.sessionId);

@@ -90,11 +90,15 @@ cd LunarStitch
 # Start Studio without an AI key (full 2D/3D studio + optional key setup inside the UI)
 docker compose up -d --build
 
-# Or pre-configure DeepSeek API for classroom / team hosting:
-DEEPSEEK_API_KEY=sk-your-key docker compose up -d --build
+# Or pre-configure DeepSeek API + invite-link Cookie gate for private collaborator / classroom hosting:
+DEEPSEEK_API_KEY=sk-your-key \
+LUNARSTITCH_MODEL=deepseek-flash \
+LUNAR_ACCESS_CODE=your-invite-code \
+LUNAR_MAX_TURNS_PER_DAY=80 \
+docker compose up -d --build
 ```
 
-Open **http://localhost:4178/** in your browser.
+Open **http://localhost:4178/** in your browser (or share `https://your-domain/?invite=your-invite-code` to mint a 7-day `HttpOnly` signed cookie automatically without exposing your API key; set `LUNAR_ACCESS_MODE=site` to gate the entire site instead of AI-only).
 
 #### Option 2 — Direct `docker run`
 
