@@ -16,11 +16,11 @@ LunarStitch v2 is built on **Cordis** (`@deepseek-ai/cordis`), a Plan-9-style **
 
 ---
 
-## Demo Video (2:02 HD)
+## Demo Video (2:06 HD)
 
 <p align="center">
   <a href="https://github.com/zmk5566/LunarStitch/blob/main/docs/media/LunarStitch_v2_Demo_EN.mp4">
-    <img src="docs/media/demo-video-poster.webp" alt="Watch LunarStitch Full Demo Video (2:02 HD)" width="100%" />
+    <img src="docs/media/demo-video-poster.webp" alt="Watch LunarStitch Full Demo Video (2:06 HD)" width="100%" />
   </a>
 </p>
 

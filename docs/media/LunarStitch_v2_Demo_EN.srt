@@ -1,59 +1,59 @@
 1
-00:00:03,250 --> 00:00:10,330
+00:00:03,250 --> 00:00:10,714
 LunarStitch is a browser-based studio linking 2D patternmaking, 3D cloth simulation, and physical fabrication.
 
 2
-00:00:10,750 --> 00:00:18,382
-Starting with a Shiba bandana, a flat 2D square folds in real time around the neck cord into a two-ply triangle.
+00:00:11,134 --> 00:00:19,582
+Every project compiles from a single parametric model, letting flat 2D pieces fold into physical 3D soft structures in real time.
 
 3
-00:00:19,132 --> 00:00:26,980
+00:00:20,332 --> 00:00:28,204
 For apparel, flat 2D panels stitch closed around the dress form, and in Live mode you can tug the cloth directly to check its drape.
 
 4
-00:00:27,400 --> 00:00:35,056
-You can customize the dress form measurements while keeping the 2D pattern fixed, and inspect fabric strain on the 3D Fit Map.
+00:00:28,624 --> 00:00:35,680
+Dress form measurements can be customized while keeping the 2D pattern fixed, revealing fabric strain on the 3D Fit Map.
 
 5
-00:00:35,476 --> 00:00:40,708
-You can also test fabrics and colors on a single pattern piece without changing neighboring panels.
+00:00:36,100 --> 00:00:42,364
+Materials and colors can also be swapped on individual pieces without affecting neighboring panels.
 
 6
-00:00:41,458 --> 00:00:47,890
-In the millimeter Draft view, all pattern pieces sit on one sheet with seam allowances, darts, and construction marks.
+00:00:43,114 --> 00:00:49,930
+In the unified 2D Draft sheet, all pattern pieces sit together with seam allowances, darts, and construction marks.
 
 7
-00:00:48,310 --> 00:00:54,358
-Dragging a Bezier handle or anchor point updates seam length checks and the 3D garment together.
+00:00:50,350 --> 00:00:56,398
+Dragging a Bezier handle or anchor point updates Walk Seam checks and the 3D garment together.
 
 8
-00:00:55,108 --> 00:01:02,188
+00:00:57,148 --> 00:01:03,820
 Through plugins, LunarStitch also supports 3D surface ornaments and custom STL parts with physical weight.
 
 9
-00:01:02,608 --> 00:01:08,872
-The same workflow also covers structured leather bags with accordion gussets, zippers, and saddle stitching.
+00:01:04,240 --> 00:01:11,080
+The same architecture extends to structured leather bags with accordion gussets, zippers, and saddle stitching.
 
 10
-00:01:09,622 --> 00:01:16,462
-For paperless cutting, the dockable Projector panel sits beside Draft and calibrates to any cutting mat or A4 sheet.
+00:01:11,830 --> 00:01:18,886
+For paperless cutting, the dockable Projector panel sits beside Draft and calibrates to any cutting mat or desk surface.
 
 11
-00:01:16,882 --> 00:01:23,170
-You can isolate the front or back bodice, pan across smaller mats, and mark fabric flaws to avoid cutting over them.
+00:01:19,306 --> 00:01:26,794
+Individual pieces can be isolated, panned across compact mats, and nested around marked material flaws.
 
 12
-00:01:23,590 --> 00:01:31,438
-On a second display, the projector window outputs 1:1 pattern outlines, darts, and Draft changes directly onto the cutting table.
+00:01:27,214 --> 00:01:34,846
+On a second display, the projector window projects 1:1 pattern outlines, darts, and live Draft edits directly onto the cutting table.
 
 13
-00:01:32,188 --> 00:01:40,228
-LunarStitch connects to an LLM agent harness with thirty-one tools, and lets you start from a blank canvas with a hand-drawn sketch or SVG.
+00:01:35,596 --> 00:01:43,468
+LunarStitch connects to a tool-driven LLM agent harness, letting you start from a blank canvas with a hand-drawn sketch or SVG.
 
 14
-00:01:40,648 --> 00:01:51,736
+00:01:43,888 --> 00:01:53,728
 From a rough paper drawing, the assistant generates the full 2D pattern and 3D trousers with a patch pocket, and a follow-up request shortens them into relaxed shorts.
 
 15
-00:01:52,156 --> 00:01:58,012
-When ready to cut, you can export 1:1 patterns in different formats directly from the browser.
+00:01:54,148 --> 00:02:01,396
+Finished patterns and project files export directly from the browser in standard 1:1 formats for printing or CAD.
