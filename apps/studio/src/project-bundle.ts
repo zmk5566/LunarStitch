@@ -30,6 +30,8 @@ export interface LunarProjectBundle {
   patternDraftOverrides: PatternDraftOverrides;
   embellishments?: EmbellishmentState;
   projectorNest?: ProjectorNestState;
+  thumbnailDataUrl?: string;
+  thumbnail2dDataUrl?: string;
 }
 
 export function serializeProjectBundle(input: Omit<LunarProjectBundle, 'schemaVersion' | 'savedAt'>): string {
@@ -101,6 +103,15 @@ export function parseProjectBundle(rawText: string): LunarProjectBundle {
       ? parseProjectorNestState(JSON.stringify(rawProj))
       : undefined;
 
+  const thumbnailDataUrl =
+    typeof obj.thumbnailDataUrl === 'string' && obj.thumbnailDataUrl.startsWith('data:image/')
+      ? obj.thumbnailDataUrl
+      : undefined;
+  const thumbnail2dDataUrl =
+    typeof obj.thumbnail2dDataUrl === 'string' && obj.thumbnail2dDataUrl.startsWith('data:image/')
+      ? obj.thumbnail2dDataUrl
+      : undefined;
+
   return {
     schemaVersion: 'lunarstitch.project-bundle/1',
     savedAt: typeof obj.savedAt === 'string' ? obj.savedAt : new Date().toISOString(),
@@ -120,5 +131,7 @@ export function parseProjectBundle(rawText: string): LunarProjectBundle {
     patternDraftOverrides,
     embellishments,
     ...(projectorNest ? { projectorNest } : {}),
+    ...(thumbnailDataUrl ? { thumbnailDataUrl } : {}),
+    ...(thumbnail2dDataUrl ? { thumbnail2dDataUrl } : {}),
   };
 }

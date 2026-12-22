@@ -296,14 +296,22 @@ export function HomeLauncherModal({
       : null;
 
   const hero2dUrl = selectedGuest
-    ? selectedGuest.sourceTemplateId
-      ? example2dPreviewUrl(selectedGuest.sourceTemplateId)
-      : null
+    ? (selectedGuest.thumbnail2dDataUrl ??
+      (selectedGuest.sourceTemplateId
+        ? example2dPreviewUrl(selectedGuest.sourceTemplateId)
+        : null))
     : selectedExample
       ? example2dPreviewUrl(selectedExample.id)
       : null;
 
-  const effectiveStageMode: StageMode = stageMode === '2d' && hero2dUrl ? '2d' : '3d';
+  const effectiveStageMode: StageMode =
+    stageMode === '2d' && hero2dUrl
+      ? '2d'
+      : hero3dUrl
+        ? '3d'
+        : hero2dUrl
+          ? '2d'
+          : '3d';
 
   const activeRetention = selectedGuest
     ? formatLocalizedRetention(
@@ -587,7 +595,9 @@ export function HomeLauncherModal({
                         );
                         const thumb =
                           proj.thumbnailDataUrl ??
-                          (proj.sourceTemplateId ? example3dPreviewUrl(proj.sourceTemplateId) : null);
+                          (proj.sourceTemplateId ? example3dPreviewUrl(proj.sourceTemplateId) : null) ??
+                          proj.thumbnail2dDataUrl ??
+                          null;
 
                         return (
                           <button

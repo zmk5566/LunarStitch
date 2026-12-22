@@ -35,6 +35,7 @@ import {
 import {
   createEmptyGuestWorkspaceIndex,
   deleteGuestProjectPayload,
+  encodeSvgPreviewDataUrl,
   formatRelativeTime,
   formatRetentionCountdown,
   GUEST_PROJECT_SCHEMA,
@@ -46,6 +47,7 @@ import {
   pruneExpiredGuestProjects,
   readGuestProjectPayload,
   saveGuestWorkspaceIndex,
+  styleBlueprintSvgForPreview,
   writeGuestProjectPayload,
   type GuestProjectPayload,
   type GuestWorkspaceIndex,
@@ -845,6 +847,7 @@ test('Guest workspace 120h retention pruner, countdown formatter, and OPFS-style
       customAssets: {},
     },
     thumbnailDataUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+    thumbnail2dDataUrl: 'data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3C%2Fsvg%3E',
   });
 
   await writeGuestProjectPayload(runtime.vfs, mkPayload('fresh_1', 'Shiba Bandana Copy'));
@@ -862,6 +865,35 @@ test('Guest workspace 120h retention pruner, countdown formatter, and OPFS-style
   assert.equal(restoredFresh?.mannequinPreset, 'shiba-inu');
   assert.equal(restoredFresh?.mannequinMeasurements.chest, 420);
   assert.match(restoredFresh?.thumbnailDataUrl ?? '', /^data:image\/webp;base64,/);
+  assert.match(restoredFresh?.thumbnail2dDataUrl ?? '', /^data:image\/svg\+xml;/);
+
+  // Blueprint SVG auto-preview styling & encoding helpers
+  const samplePatternSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><g id="CUT"><path d="M 0 0 L 200 0 L 200 100 L 0 100 Z"/></g></svg>';
+  const styledSvg = styleBlueprintSvgForPreview(samplePatternSvg);
+  assert.ok(styledSvg && styledSvg.includes('#f8f4ec') && styledSvg.includes('ls-grid'));
+  const encoded2d = encodeSvgPreviewDataUrl(samplePatternSvg);
+  assert.match(encoded2d ?? '', /^data:image\/svg\+xml;charset=utf-8,/);
+  // Empty canvas SVG with no paths returns null/undefined so blank fallback stays clean
+  assert.equal(styleBlueprintSvgForPreview('<svg viewBox="0 0 100 100"></svg>'), null);
+  assert.equal(encodeSvgPreviewDataUrl('<svg viewBox="0 0 100 100"></svg>'), undefined);
+
+  // Project bundle preserves optional 3D & 2D thumbnails across serialize/parse
+  const bundledJson = serializeProjectBundle({
+    exampleId: 'wide-leg-trousers',
+    projectLabel: 'Saved Patchwork Trousers',
+    source: 'lunarstitch 0.2;\nproject "Trousers" { units mm; }\n',
+    mannequinPreset: null,
+    mannequinMeasurements: {},
+    armDisplayMode: 'off',
+    legDisplayMode: 'half',
+    patternDraftOverrides: createEmptyDraftOverrides(),
+    thumbnailDataUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+    thumbnail2dDataUrl: encoded2d,
+  });
+  const parsedBundle = parseProjectBundle(bundledJson);
+  assert.match(parsedBundle.thumbnailDataUrl ?? '', /^data:image\/webp;base64,/);
+  assert.equal(parsedBundle.thumbnail2dDataUrl, encoded2d);
 
   await deleteGuestProjectPayload(runtime.vfs, 'fresh_1');
   assert.equal(await readGuestProjectPayload(runtime.vfs, 'fresh_1'), null);
@@ -878,6 +910,8 @@ test('Guest workspace 120h retention pruner, countdown formatter, and OPFS-style
     'dis-vest',
     'capelet',
     'skirt',
+    'wide-leg-trousers',
+    'blank',
     'shiba-bandana',
     'shiba-dog-coat',
     'sleeve',

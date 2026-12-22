@@ -154,13 +154,13 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
     label: 'Wide-Leg Tailored Trousers',
     domain: 'apparel',
     description:
-      'Full-length tailored wide-leg linen trousers drafted on a bifurcated legged dress form with front/back J-crotch leg panels, a 360° fitted waistband, and a topstitched hip patch pocket.',
+      'Relaxed cropped colorblock patchwork wide-leg linen trousers drafted on a SHANMU Couture half-leg dress form with J-crotch leg panels, a 360° waistband, and collision-free attached hip pocket & knee patch.',
     highlights: [
-      'Bifurcated trouser mannequin with sculpted thighs, knees & calves',
-      'Four length-matched leg panels (front/back × left/right) with J-crotch curves',
-      'Closed 360° waistband & topstitched rounded hip patch pocket',
+      'SHANMU Couture bifurcated half-leg dress form with relaxed dropped-rise fit',
+      'Seven-panel colorblock patchwork with cross-panel mirrored 2D drafting',
+      'Collision-free attach_to rounded hip U-pocket & bonded knee patch',
     ],
-    craftNote: 'Press ▶ Drape to watch the closed waistband hold the wide legs naturally over the bifurcated form.',
+    craftNote: 'Select any trouser leg in Draft to test ⇄ Mirror / ⇄ Split editing, or press ▶ Drape in 3D.',
     source: wideLegTrousersSource,
   },
   {
@@ -168,10 +168,10 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
     label: 'Blank Studio Canvas',
     domain: 'apparel',
     description:
-      'Clean empty studio workspace with a full-length parametric dress form — ideal for uploading a hand-drawn sketch or SVG to Co-Designer and generating a brand-new 2D/3D garment from scratch.',
+      'Clean empty studio workspace with a SHANMU Couture half-leg parametric dress form — ideal for uploading a hand-drawn sketch or SVG to Co-Designer and generating a brand-new 2D/3D garment from scratch.',
     highlights: [
       'Empty 2D & 3D canvas ready for AI sketch-to-pattern creation',
-      'Full-length legged dress form supporting tops, skirts, dresses & trousers',
+      'SHANMU Couture half-leg dress form supporting tops, skirts, dresses & trousers',
       'Upload hand sketches (.png/.jpg) or vector files (.svg) in Co-Designer',
     ],
     craftNote: 'Attach a hand-drawn sketch or describe your design in Co-Designer to author and drape a new project.',

@@ -115,6 +115,7 @@ import { ResumeSessionPrompt } from './ResumeSessionPrompt.tsx';
 import {
   createEmptyGuestWorkspaceIndex,
   deleteGuestProjectPayload,
+  encodeSvgPreviewDataUrl,
   GUEST_PROJECT_SCHEMA,
   hashTemplateSource,
   loadAndPruneGuestWorkspace,
@@ -246,9 +247,9 @@ function captureCompressedGuestThumbnail(rawDataUrl: string | null): Promise<str
     const img = new Image();
     img.onload = () => {
       try {
-        const targetW = Math.min(480, img.naturalWidth || 480);
+        const targetW = Math.min(800, img.naturalWidth || 800);
         const scale = targetW / Math.max(1, img.naturalWidth || targetW);
-        const targetH = Math.max(1, Math.round((img.naturalHeight || 360) * scale));
+        const targetH = Math.max(1, Math.round((img.naturalHeight || 500) * scale));
         const canvas = document.createElement('canvas');
         canvas.width = targetW;
         canvas.height = targetH;
@@ -260,8 +261,8 @@ function captureCompressedGuestThumbnail(rawDataUrl: string | null): Promise<str
         ctx2d.fillStyle = '#12161f';
         ctx2d.fillRect(0, 0, targetW, targetH);
         ctx2d.drawImage(img, 0, 0, targetW, targetH);
-        const webp = canvas.toDataURL('image/webp', 0.82);
-        resolve(webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', 0.82));
+        const webp = canvas.toDataURL('image/webp', 0.84);
+        resolve(webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', 0.84));
       } catch {
         resolve(undefined);
       }
@@ -358,6 +359,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const draftSeqRef = useRef(0);
   const centerStageRef = useRef<HTMLElement | null>(null);
   const capture3DRef = useRef<(() => string | null) | null>(null);
+  const lastCaptured3DThumbRef = useRef<string | undefined>(undefined);
+  const thumbRefreshTimerRef = useRef<number | null>(null);
+  const wasPhysicsActiveRef = useRef(false);
 
   const updateLayout = useCallback((patch: Partial<WorkspaceLayoutState>) => {
     setLayout((prev) => {
@@ -461,6 +465,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const [viewerReadOnly, setViewerReadOnly] = useState(false);
   const [compileResult, setCompileResult] = useState<CompileResult | null>(null);
   const [svgText, setSvgText] = useState('');
+  const svgTextRef = useRef(svgText);
+  svgTextRef.current = svgText;
   const [capabilities, setCapabilities] = useState<LunarCapabilitiesSnapshot | null>(null);
   const [pluginState, setPluginState] = useState<Record<keyof LunarPluginFlags, boolean>>({
     leather: true,
@@ -699,6 +705,100 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     };
   }, [runtime, refreshAll]);
 
+  const captureLatest3DThumbnail = useCallback(async (): Promise<string | undefined> => {
+    const raw = capture3DRef.current?.() ?? null;
+    if (raw) {
+      const compressed = await captureCompressedGuestThumbnail(raw);
+      if (compressed) {
+        lastCaptured3DThumbRef.current = compressed;
+        return compressed;
+      }
+    }
+    return lastCaptured3DThumbRef.current;
+  }, []);
+
+  const captureLatest2DThumbnail = useCallback(async (): Promise<string | undefined> => {
+    try {
+      let rawSvg = svgTextRef.current;
+      if (await runtime.vfs.exists('/out/project.svg')) {
+        rawSvg = await runtime.vfs.readText('/out/project.svg');
+      }
+      return encodeSvgPreviewDataUrl(rawSvg);
+    } catch {
+      return encodeSvgPreviewDataUrl(svgTextRef.current);
+    }
+  }, [runtime]);
+
+  const refreshActiveGuestThumbnail = useCallback(async () => {
+    const guestId = activeGuestProjectIdRef.current;
+    if (!guestId || !opfsMountRef.current) return;
+    const [thumb3d, thumb2d] = await Promise.all([
+      captureLatest3DThumbnail(),
+      captureLatest2DThumbnail(),
+    ]);
+    if (!thumb3d && !thumb2d) return;
+    if (activeGuestProjectIdRef.current !== guestId) return;
+    const existing = guestIndexRef.current.projects.find((p) => p.id === guestId);
+    if (!existing) return;
+    const nextThumb3d = thumb3d ?? existing.thumbnailDataUrl;
+    const nextThumb2d = thumb2d ?? existing.thumbnail2dDataUrl;
+    const nextIndex: GuestWorkspaceIndex = {
+      ...guestIndexRef.current,
+      projects: guestIndexRef.current.projects.map((p) =>
+        p.id === guestId
+          ? { ...p, thumbnailDataUrl: nextThumb3d, thumbnail2dDataUrl: nextThumb2d }
+          : p,
+      ),
+    };
+    guestIndexRef.current = nextIndex;
+    setGuestIndex(nextIndex);
+    try {
+      await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
+      const payload = await readGuestProjectPayload(runtime.vfs, guestId);
+      if (payload) {
+        await writeGuestProjectPayload(runtime.vfs, {
+          ...payload,
+          thumbnailDataUrl: nextThumb3d,
+          thumbnail2dDataUrl: nextThumb2d,
+        });
+      }
+    } catch {
+      // Ignore transient thumbnail refresh errors
+    }
+  }, [runtime, captureLatest3DThumbnail, captureLatest2DThumbnail]);
+
+  const scheduleGuestThumbnailRefresh = useCallback(
+    (delayMs = 420) => {
+      if (typeof window === 'undefined') return;
+      const expectedGuestId = activeGuestProjectIdRef.current;
+      if (!expectedGuestId) return;
+      if (thumbRefreshTimerRef.current !== null) {
+        window.clearTimeout(thumbRefreshTimerRef.current);
+      }
+      thumbRefreshTimerRef.current = window.setTimeout(() => {
+        thumbRefreshTimerRef.current = null;
+        if (activeGuestProjectIdRef.current !== expectedGuestId) return;
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (activeGuestProjectIdRef.current === expectedGuestId) {
+              void refreshActiveGuestThumbnail();
+            }
+          });
+        });
+      }, delayMs);
+    },
+    [refreshActiveGuestThumbnail],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (thumbRefreshTimerRef.current !== null) {
+        window.clearTimeout(thumbRefreshTimerRef.current);
+        thumbRefreshTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const persistActiveGuestState = useCallback(
     async (overrides?: {
       source?: string;
@@ -731,8 +831,12 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         }
       }
 
-      const freshThumb = await captureCompressedGuestThumbnail(capture3DRef.current?.() ?? null);
+      const [freshThumb, freshThumb2d] = await Promise.all([
+        captureLatest3DThumbnail(),
+        captureLatest2DThumbnail(),
+      ]);
       const nextThumb = freshThumb ?? existing.thumbnailDataUrl;
+      const nextThumb2d = freshThumb2d ?? existing.thumbnail2dDataUrl;
 
       const payload: GuestProjectPayload = {
         schemaVersion: GUEST_PROJECT_SCHEMA,
@@ -757,6 +861,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           (runtime.embellishment?.getState() ?? createEmptyEmbellishmentState()),
         projectorNest: overrides?.projectorNest ?? projectorNestRef.current,
         thumbnailDataUrl: nextThumb,
+        thumbnail2dDataUrl: nextThumb2d,
       };
 
       try {
@@ -769,7 +874,13 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         const nextProjects = guestIndexRef.current.projects
           .map((p) =>
             p.id === existing.id
-              ? { ...p, updatedAt: now, lastOpenedAt: now, thumbnailDataUrl: nextThumb }
+              ? {
+                  ...p,
+                  updatedAt: now,
+                  lastOpenedAt: now,
+                  thumbnailDataUrl: nextThumb,
+                  thumbnail2dDataUrl: nextThumb2d,
+                }
               : p,
           )
           .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -780,38 +891,14 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         guestIndexRef.current = nextIndex;
         setGuestIndex(nextIndex);
         await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
+        // Re-capture cleanly once Three.js finishes uploading & rendering the updated meshes
+        scheduleGuestThumbnailRefresh(420);
       } catch {
         // Ignore transient storage errors
       }
     },
-    [runtime],
+    [runtime, captureLatest3DThumbnail, captureLatest2DThumbnail, scheduleGuestThumbnailRefresh],
   );
-
-  const refreshActiveGuestThumbnail = useCallback(async () => {
-    const guestId = activeGuestProjectIdRef.current;
-    if (!guestId || !opfsMountRef.current) return;
-    const thumb = await captureCompressedGuestThumbnail(capture3DRef.current?.() ?? null);
-    if (!thumb) return;
-    const existing = guestIndexRef.current.projects.find((p) => p.id === guestId);
-    if (!existing) return;
-    const nextIndex: GuestWorkspaceIndex = {
-      ...guestIndexRef.current,
-      projects: guestIndexRef.current.projects.map((p) =>
-        p.id === guestId ? { ...p, thumbnailDataUrl: thumb } : p,
-      ),
-    };
-    guestIndexRef.current = nextIndex;
-    setGuestIndex(nextIndex);
-    try {
-      await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
-      const payload = await readGuestProjectPayload(runtime.vfs, guestId);
-      if (payload) {
-        await writeGuestProjectPayload(runtime.vfs, { ...payload, thumbnailDataUrl: thumb });
-      }
-    } catch {
-      // Ignore transient thumbnail refresh errors
-    }
-  }, [runtime]);
 
   const persistActiveProjectToOpfs = useCallback(
     async (_projId: string, sourceText: string) => {
@@ -1315,6 +1402,15 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     };
   }, [simRunning, proSolving, proRunNonce, runtime]);
 
+  // Automatically capture a fresh draped 3D preview whenever Live or Studio Drape finishes on a Guest project
+  useEffect(() => {
+    const active = simRunning || proSolving;
+    if (wasPhysicsActiveRef.current && !active && activeGuestProjectIdRef.current) {
+      scheduleGuestThumbnailRefresh(240);
+    }
+    wasPhysicsActiveRef.current = active;
+  }, [simRunning, proSolving, scheduleGuestThumbnailRefresh]);
+
   const handleChangeSolverMode = useCallback(
     (nextMode: SolverMode) => {
       if (proSolving || nextMode === solverMode) return;
@@ -1482,6 +1578,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   ) => {
     const example = STUDIO_EXAMPLES.find((e) => e.id === nextId);
     if (!example) return;
+    if (activeGuestProjectIdRef.current) {
+      await refreshActiveGuestThumbnail();
+    }
+    lastCaptured3DThumbRef.current = undefined;
     stopAndResetPhysics();
     historyRef.current.reset();
     draftBaselineRef.current = null;
@@ -1537,6 +1637,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
 
   const handleOpenGuestProject = async (projectId: string) => {
     setProposalError(null);
+    if (activeGuestProjectIdRef.current && activeGuestProjectIdRef.current !== projectId) {
+      await refreshActiveGuestThumbnail();
+    }
+    lastCaptured3DThumbRef.current = undefined;
     const payload = await readGuestProjectPayload(runtime.vfs, projectId);
     if (!payload) {
       setProposalError('Saved Guest project could not be loaded from browser storage.');
@@ -1630,6 +1734,11 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     if (payload.domain === 'leather') {
       startProSolve();
     }
+    // Auto-capture a real 3D + 2D preview if this Guest project doesn't have one yet
+    // (e.g. brand-new copy, DXF import, or older .lunarproj bundle).
+    if (!payload.thumbnailDataUrl || !payload.thumbnail2dDataUrl) {
+      scheduleGuestThumbnailRefresh(600);
+    }
   };
 
   const handleProjectSelectChange = (rawValue: string) => {
@@ -1654,6 +1763,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     embellishments: EmbellishmentState;
     projectorNest?: ProjectorNestState;
     thumbnailDataUrl?: string;
+    thumbnail2dDataUrl?: string;
   }): Promise<GuestProjectSummary> => {
     const now = Date.now();
     const id = makeGuestProjectId(now);
@@ -1674,6 +1784,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       lastOpenedAt: now,
       pinned: false,
       thumbnailDataUrl: input.thumbnailDataUrl,
+      thumbnail2dDataUrl: input.thumbnail2dDataUrl,
     };
     const payload: GuestProjectPayload = {
       schemaVersion: GUEST_PROJECT_SCHEMA,
@@ -1691,6 +1802,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       embellishments: input.embellishments,
       ...(input.projectorNest ? { projectorNest: input.projectorNest } : {}),
       thumbnailDataUrl: input.thumbnailDataUrl,
+      thumbnail2dDataUrl: input.thumbnail2dDataUrl,
     };
 
     if (opfsMountRef.current) {
@@ -1711,7 +1823,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const handleSaveCurrentToGuest = async () => {
     const ex = STUDIO_EXAMPLES.find((e) => e.id === exampleId) ?? STUDIO_EXAMPLES[0];
     const snap = captureSnapshot();
-    const thumb = await captureCompressedGuestThumbnail(capture3DRef.current?.() ?? null);
+    const [thumb, thumb2d] = await Promise.all([
+      captureLatest3DThumbnail(),
+      captureLatest2DThumbnail(),
+    ]);
     const summary = await createGuestProjectRecord({
       name: `${ex.label} (Copy)`,
       domain: ex.domain,
@@ -1726,6 +1841,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       embellishments: snap.embellishments ?? createEmptyEmbellishmentState(),
       projectorNest: projectorNestRef.current,
       thumbnailDataUrl: thumb,
+      thumbnail2dDataUrl: thumb2d,
     });
     activeGuestProjectIdRef.current = summary.id;
     setActiveGuestProjectId(summary.id);
@@ -1733,6 +1849,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     setTemplateModified(false);
     setResumePromptProjectId(null);
     setHomeOpen(false);
+    if (!thumb || !thumb2d) {
+      scheduleGuestThumbnailRefresh(350);
+    }
   };
 
   const handleStartCopyFromExample = async (exId: string) => {
@@ -1796,6 +1915,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       patternDraftOverrides: payload.patternDraftOverrides,
       embellishments: payload.embellishments,
       thumbnailDataUrl: payload.thumbnailDataUrl,
+      thumbnail2dDataUrl: payload.thumbnail2dDataUrl,
     });
   };
 
@@ -1889,28 +2009,44 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   );
 
   const handleSaveProjectBundle = useCallback(() => {
-    const snap = captureSnapshot();
-    const activeGuest = activeGuestProjectIdRef.current
-      ? guestIndexRef.current.projects.find((p) => p.id === activeGuestProjectIdRef.current)
-      : null;
-    const ex = STUDIO_EXAMPLES.find((e) => e.id === exampleId);
-    const label = activeGuest?.name ?? ex?.label ?? exampleId;
-    triggerProjectBundleDownload(
-      {
-        exampleId: activeGuest?.sourceTemplateId ?? exampleId,
-        projectLabel: label,
-        source: snap.source,
-        mannequinPreset: snap.mannequinPreset,
-        mannequinMeasurements: snap.mannequinMeasurements,
-        armDisplayMode: snap.armDisplayMode,
-        legDisplayMode: snap.legDisplayMode ?? 'off',
-        patternDraftOverrides: snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
-        embellishments: snap.embellishments ?? createEmptyEmbellishmentState(),
-        projectorNest: projectorNestRef.current,
-      },
-      label,
-    );
-  }, [captureSnapshot, exampleId, triggerProjectBundleDownload]);
+    void (async () => {
+      const snap = captureSnapshot();
+      const activeGuest = activeGuestProjectIdRef.current
+        ? guestIndexRef.current.projects.find((p) => p.id === activeGuestProjectIdRef.current)
+        : null;
+      const ex = STUDIO_EXAMPLES.find((e) => e.id === exampleId);
+      const label = activeGuest?.name ?? ex?.label ?? exampleId;
+      const [thumb3d, thumb2d] = await Promise.all([
+        captureLatest3DThumbnail(),
+        captureLatest2DThumbnail(),
+      ]);
+      const nextThumb3d = thumb3d ?? activeGuest?.thumbnailDataUrl;
+      const nextThumb2d = thumb2d ?? activeGuest?.thumbnail2dDataUrl;
+      triggerProjectBundleDownload(
+        {
+          exampleId: activeGuest?.sourceTemplateId ?? exampleId,
+          projectLabel: label,
+          source: snap.source,
+          mannequinPreset: snap.mannequinPreset,
+          mannequinMeasurements: snap.mannequinMeasurements,
+          armDisplayMode: snap.armDisplayMode,
+          legDisplayMode: snap.legDisplayMode ?? 'off',
+          patternDraftOverrides: snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
+          embellishments: snap.embellishments ?? createEmptyEmbellishmentState(),
+          projectorNest: projectorNestRef.current,
+          ...(nextThumb3d ? { thumbnailDataUrl: nextThumb3d } : {}),
+          ...(nextThumb2d ? { thumbnail2dDataUrl: nextThumb2d } : {}),
+        },
+        label,
+      );
+    })();
+  }, [
+    captureSnapshot,
+    captureLatest3DThumbnail,
+    captureLatest2DThumbnail,
+    exampleId,
+    triggerProjectBundleDownload,
+  ]);
 
   const handleExportGuestProject = async (projectId: string) => {
     if (projectId === activeGuestProjectIdRef.current) {
@@ -1931,6 +2067,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         patternDraftOverrides: payload.patternDraftOverrides,
         embellishments: payload.embellishments,
         ...(payload.projectorNest ? { projectorNest: payload.projectorNest } : {}),
+        ...(payload.thumbnailDataUrl ? { thumbnailDataUrl: payload.thumbnailDataUrl } : {}),
+        ...(payload.thumbnail2dDataUrl ? { thumbnail2dDataUrl: payload.thumbnail2dDataUrl } : {}),
       },
       payload.name,
     );
@@ -1957,6 +2095,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         patternDraftOverrides: bundle.patternDraftOverrides,
         embellishments: bundle.embellishments ?? createEmptyEmbellishmentState(),
         ...(bundle.projectorNest ? { projectorNest: bundle.projectorNest } : {}),
+        thumbnailDataUrl: bundle.thumbnailDataUrl,
+        thumbnail2dDataUrl: bundle.thumbnail2dDataUrl,
       });
       await handleOpenGuestProject(summary.id);
     } catch (error) {
@@ -4972,6 +5112,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const redoLabel = historyRef.current.getRedoLabel();
 
   const setCenterView = (view: CenterViewMode) => {
+    if (view === '2d' && capture3DRef.current) {
+      void captureLatest3DThumbnail();
+    }
     updateLayout({ centerView: view });
   };
 
@@ -5086,14 +5229,16 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
             type="button"
             className="brand brand-home-btn"
             onClick={() => {
-              setInfoOpen(false);
-              setHistoryOpen(false);
-              setExportMenuOpen(false);
-              setLocaleMenuOpen(false);
-              setResumePromptProjectId(null);
-              void refreshActiveGuestThumbnail();
-              setHomeMode('projects');
-              setHomeOpen(true);
+              void (async () => {
+                setInfoOpen(false);
+                setHistoryOpen(false);
+                setExportMenuOpen(false);
+                setLocaleMenuOpen(false);
+                setResumePromptProjectId(null);
+                await refreshActiveGuestThumbnail();
+                setHomeMode('projects');
+                setHomeOpen(true);
+              })();
             }}
             title={t.header.homeTooltip}
             aria-label={t.header.homeTooltip}
@@ -8158,7 +8303,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     captureSnapshotRef={capture3DRef}
                     isMaximized={false}
                     onToggleMaximize={() => setCenterView('3d')}
-                    onCollapsePane={() => setDraftShow3D(false)}
+                    onCollapsePane={() => {
+                      if (capture3DRef.current) void captureLatest3DThumbnail();
+                      setDraftShow3D(false);
+                    }}
                     ornaments={renderedOrnaments}
                     selectedOrnamentId={selectedOrnamentId}
                     pinOrnamentMode={pinOrnamentTarget !== null}

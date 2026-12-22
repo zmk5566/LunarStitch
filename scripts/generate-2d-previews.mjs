@@ -14,6 +14,7 @@ const EXAMPLES = [
   { id: 'dis-vest', file: 'examples/apparel/dis-fit-study-vest.lunar' },
   { id: 'capelet', file: 'examples/apparel/draped-collar-capelet.lunar' },
   { id: 'skirt', file: 'examples/apparel/a-line-skirt.lunar' },
+  { id: 'wide-leg-trousers', file: 'examples/apparel/wide-leg-trousers.lunar' },
   { id: 'shiba-bandana', file: 'examples/apparel/atelier-shiba-bandana.lunar' },
   { id: 'shiba-dog-coat', file: 'examples/apparel/atelier-shiba-dog-coat.lunar' },
   { id: 'sleeve', file: 'examples/leather/macbook-13-sleeve.lunar' },
@@ -64,6 +65,42 @@ ${inner}
 `;
 }
 
+function buildBlankCanvasBlueprintSvg() {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 585" preserveAspectRatio="xMidYMid meet">
+  <defs>
+    <pattern id="ls-grid-minor" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#dfd7c8" stroke-width="0.6" vector-effect="non-scaling-stroke" opacity="0.55" />
+    </pattern>
+    <pattern id="ls-grid-major" width="96" height="96" patternUnits="userSpaceOnUse">
+      <rect width="96" height="96" fill="url(#ls-grid-minor)" />
+      <path d="M 96 0 L 0 0 0 96" fill="none" stroke="#cfc5b3" stroke-width="0.9" vector-effect="non-scaling-stroke" opacity="0.7" />
+    </pattern>
+  </defs>
+  <title>Blank Studio Canvas</title>
+  <desc>Empty LunarStitch 2D drafting sheet ready for sketch-to-pattern, DXF import, or parametric authoring.</desc>
+  <rect x="0" y="0" width="960" height="585" fill="#f8f4ec" />
+  <rect x="0" y="0" width="960" height="585" fill="url(#ls-grid-major)" />
+  <rect x="96" y="72" width="768" height="441" rx="8" fill="#efe7d9" fill-opacity="0.38" stroke="#8c7d6b" stroke-width="1.4" stroke-dasharray="8 6" vector-effect="non-scaling-stroke" />
+  <line x1="480" y1="96" x2="480" y2="489" stroke="#0f766e" stroke-width="0.9" stroke-dasharray="4 4" opacity="0.45" vector-effect="non-scaling-stroke" />
+  <line x1="128" y1="292.5" x2="832" y2="292.5" stroke="#0f766e" stroke-width="0.9" stroke-dasharray="4 4" opacity="0.45" vector-effect="non-scaling-stroke" />
+  <g stroke="#b45309" stroke-width="1.2" opacity="0.75" fill="none" vector-effect="non-scaling-stroke">
+    <path d="M 96 96 L 96 72 L 120 72" />
+    <path d="M 840 72 L 864 72 L 864 96" />
+    <path d="M 96 489 L 96 513 L 120 513" />
+    <path d="M 840 513 L 864 513 L 864 489" />
+  </g>
+  <g fill="#57534e" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" text-anchor="middle">
+    <circle cx="480" cy="292.5" r="24" fill="#f8f4ec" stroke="#b45309" stroke-width="1.2" opacity="0.9" />
+    <line x1="468" y1="292.5" x2="492" y2="292.5" stroke="#b45309" stroke-width="1.4" />
+    <line x1="480" y1="280.5" x2="480" y2="304.5" stroke="#b45309" stroke-width="1.4" />
+    <text x="480" y="346" font-size="16" font-weight="600" letter-spacing="0.06em" fill="#1e2430">BLANK PATTERN SHEET</text>
+    <text x="480" y="370" font-size="12" letter-spacing="0.03em" fill="#64748b">UPLOAD SKETCH · IMPORT DXF · OR ASK CO-DESIGNER</text>
+  </g>
+</svg>
+`;
+}
+
 async function main() {
   for (const ex of EXAMPLES) {
     const src = fs.readFileSync(path.join(ROOT, ex.file), 'utf8');
@@ -83,6 +120,9 @@ async function main() {
     console.log(`✓ ${ex.id}-2d.svg (${(styled.length / 1024).toFixed(1)} KB)`);
     await runtime.dispose();
   }
+  const blankSvg = buildBlankCanvasBlueprintSvg();
+  fs.writeFileSync(path.join(OUT_DIR, 'blank-2d.svg'), blankSvg, 'utf8');
+  console.log(`✓ blank-2d.svg (${(blankSvg.length / 1024).toFixed(1)} KB)`);
 }
 
 main().catch((err) => {

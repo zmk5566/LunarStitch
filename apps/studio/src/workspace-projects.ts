@@ -25,6 +25,7 @@ export interface GuestProjectSummary {
   lastOpenedAt: number;
   pinned?: boolean;
   thumbnailDataUrl?: string;
+  thumbnail2dDataUrl?: string;
 }
 
 export interface GuestProjectPayload {
@@ -43,6 +44,7 @@ export interface GuestProjectPayload {
   embellishments: EmbellishmentState;
   projectorNest?: ProjectorNestState;
   thumbnailDataUrl?: string;
+  thumbnail2dDataUrl?: string;
 }
 
 export interface GuestWorkspaceIndex {
@@ -56,6 +58,72 @@ export interface MinimalVfs {
   readText(path: string): Promise<string>;
   writeText(path: string, content: string): Promise<void>;
   delete(path: string): Promise<void>;
+}
+
+/**
+ * Styles raw compiled LunarStitch pattern SVG into the warm editorial blueprint aesthetic
+ * matching the official starter previews (`apps/studio/public/previews/*-2d.svg`).
+ * Returns `null` if the SVG has no cuttable pattern geometry (e.g. an empty blank canvas).
+ */
+export function styleBlueprintSvgForPreview(rawSvg: string): string | null {
+  if (!rawSvg || typeof rawSvg !== 'string') return null;
+  const vbMatch = rawSvg.match(/viewBox="([^"]+)"/);
+  if (!vbMatch) return null;
+  // Require at least one real path element so an empty Blank Canvas falls back to blank-2d.svg
+  if (!/<path\b/i.test(rawSvg)) return null;
+  const parts = vbMatch[1].trim().split(/\s+/).map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n)) || parts[2] <= 0 || parts[3] <= 0) {
+    return null;
+  }
+  const [vx, vy, vw, vh] = parts;
+  const padX = Math.max(12, vw * 0.08);
+  const padY = Math.max(12, vh * 0.1);
+  const nx = vx - padX;
+  const ny = vy - padY;
+  const nw = vw + padX * 2;
+  const nh = vh + padY * 2;
+  const gridStep = Math.max(10, Math.round(Math.max(nw, nh) / 22 / 5) * 5);
+
+  const inner = rawSvg
+    .replace(/^[\s\S]*?<svg[^>]*>/, '')
+    .replace(/<\/svg>\s*$/, '')
+    .replace(/<text\b[^>]*>[\s\S]*?<\/text>/g, '');
+
+  const fmt = (n: number) => Number(n.toFixed(2));
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="${fmt(nx)} ${fmt(ny)} ${fmt(nw)} ${fmt(nh)}" preserveAspectRatio="xMidYMid meet">
+  <defs>
+    <pattern id="ls-grid" width="${gridStep}" height="${gridStep}" patternUnits="userSpaceOnUse">
+      <path d="M ${gridStep} 0 L 0 0 0 ${gridStep}" fill="none" stroke="#d8cfc0" stroke-width="0.6" vector-effect="non-scaling-stroke" opacity="0.55" />
+    </pattern>
+  </defs>
+  <style>
+    path, circle, line, polyline, polygon { vector-effect: non-scaling-stroke; }
+    #CUT path { fill: #efe7d9; stroke: #1e2430; stroke-width: 1.5; stroke-linejoin: round; }
+    #SEAM_ALLOWANCE path, #SEW path, #SEW_LINE path { fill: none; stroke: #64748b; stroke-width: 0.9; stroke-dasharray: 4 3; opacity: 0.72; }
+    #STITCH_MARK path, #EDGE_FINISH path { fill: none; stroke: #8f4f28; stroke-width: 0.9; stroke-dasharray: 3 2; opacity: 0.78; }
+    #FOLD_LINES path, #DART path { fill: none; stroke: #b45309; stroke-width: 1.1; stroke-dasharray: 5 3; opacity: 0.9; }
+    #GRAINLINE path { fill: none; stroke: #0f766e; stroke-width: 0.95; opacity: 0.55; }
+    #HARDWARE path, #HARDWARE circle, #ZIPPER path, #PUNCH circle, #NOTCH path { fill: none; stroke: #b45309; stroke-width: 1.1; opacity: 0.92; }
+  </style>
+  <rect x="${fmt(nx)}" y="${fmt(ny)}" width="${fmt(nw)}" height="${fmt(nh)}" fill="#f8f4ec" />
+  <rect x="${fmt(nx)}" y="${fmt(ny)}" width="${fmt(nw)}" height="${fmt(nh)}" fill="url(#ls-grid)" />
+${inner}
+</svg>`;
+}
+
+/**
+ * Encodes a compiled LunarStitch pattern SVG into a compact `data:image/svg+xml` preview URL
+ * suitable for storing alongside a Guest project in OPFS.
+ */
+export function encodeSvgPreviewDataUrl(rawSvg: string, maxChars = 240_000): string | undefined {
+  const styled = styleBlueprintSvgForPreview(rawSvg);
+  if (!styled) return undefined;
+  const compact = styled.replace(/>\s+</g, '><').trim();
+  const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(compact)}`;
+  if (dataUrl.length > maxChars) return undefined;
+  return dataUrl;
 }
 
 /**
@@ -263,6 +331,10 @@ export async function readGuestProjectPayload(
       thumbnailDataUrl:
         typeof parsed.thumbnailDataUrl === 'string' && parsed.thumbnailDataUrl.startsWith('data:image/')
           ? parsed.thumbnailDataUrl
+          : undefined,
+      thumbnail2dDataUrl:
+        typeof parsed.thumbnail2dDataUrl === 'string' && parsed.thumbnail2dDataUrl.startsWith('data:image/')
+          ? parsed.thumbnail2dDataUrl
           : undefined,
     };
   } catch {
