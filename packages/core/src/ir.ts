@@ -120,6 +120,41 @@ export interface PanelBodyPlacement {
   layerOrder?: number;
 }
 
+export type PanelAttachmentSide = 'outer' | 'inner';
+export type PanelAttachmentMode = 'drape' | 'bonded';
+
+/**
+ * First-class Surface-Mounted Patch / Patch-Pocket declaration (`attach_to = <host_panel>`).
+ * Eliminates manual 3D guessing and co-planar clipping across both apparel & leathercraft by:
+ * 1. Projecting every 2D patch vertex barycentrically onto the host panel's 3D surface (+normal clearance).
+ * 2. Auto-synthesizing exact 2D stitch guide paths on the host panel + normal-offset `lap` seams.
+ * 3. Enforcing a one-sided directional anti-clipping barrier (or surface lock in `bonded` mode) in AVBD.
+ */
+export interface PanelSurfaceAttachment {
+  /** Target host panel name (e.g., 'front_left', 'front_bodice', 'front'). */
+  hostPanel: string;
+  /** Center X (mm) in the host panel's 2D local coordinate frame (relative to `host.x`). */
+  xMm: number;
+  /** Center Y (mm) in the host panel's 2D local coordinate frame (relative to `host.y`). */
+  yMm: number;
+  /** Which face of the host panel receives the patch (`outer` = exterior patch pocket, `inner` = interior pocket). */
+  side: PanelAttachmentSide;
+  /** Physics coupling: `drape` (open mouth moves freely with one-sided barrier) or `bonded` (barycentrically locked). */
+  mode: PanelAttachmentMode;
+  /** Mid-surface separation clearance (mm) along the host normal (prevents co-planar Z-fighting & clipping). */
+  clearanceMm: number;
+  /** Optional CCW rotation (degrees) in the host panel's 2D frame (default 0). */
+  rotationDeg?: number;
+  /** Named edges of this patch panel stitched onto the host surface as `lap` seams. */
+  edges: string[];
+  /** Auto-synthesized host guide path names corresponding 1:1 with `edges`. */
+  hostPathNames?: string[];
+  /** Optional authored stitch thread override for auto-synthesized `lap` seams. */
+  thread?: string;
+  /** Optional authored stitch pitch (mm) for auto-synthesized `lap` seams. */
+  pitchMm?: number;
+}
+
 export type PanelReinforcementKind = 'none' | 'bontex' | 'salpa' | 'texon' | 'eva';
 
 export interface CompiledPanelReinforcement {
@@ -176,6 +211,8 @@ export interface CompiledPanel {
   namedEdges?: Record<string, Point2D[]>;
   area: number;
   bodyPlacement?: PanelBodyPlacement;
+  /** Optional first-class surface-mounted patch / patch-pocket attachment onto a host panel (`attach_to`). */
+  surfaceAttachment?: PanelSurfaceAttachment;
   /** Optional authored leathercraft stiffener laminated onto this panel (strict single source of truth). */
   reinforcement?: CompiledPanelReinforcement;
   /** Optional authored open-edge finishing craft (rolled hem, turned hem, bias binding, overlock). */
@@ -768,7 +805,23 @@ export interface SolverSeamZipper {
   reversedB: boolean;
   /** True when both sides share 1:1 conforming boundary vertices and are topologically welded in 3D. */
   welded?: boolean;
+  /** Optional outward normal separation target (m) for `lap` / `attach_to` seams so patch rims never Z-fight co-planarly. */
+  normalOffsetM?: number;
+  /** Direction (+1 = along host triB outward normal, -1 = inner face) for `normalOffsetM`. */
+  normalSignB?: 1 | -1;
   pairs: SeamZipperPair[];
+}
+
+export interface SolverSurfaceAttachment {
+  hostPanel: string;
+  side: PanelAttachmentSide;
+  mode: PanelAttachmentMode;
+  clearanceM: number;
+  /** Exact per-local-vertex barycentric anchor onto host panel triangles (in host-local triangle index). */
+  vertexAnchors: Array<{
+    tri: number;
+    bary: [number, number, number];
+  }>;
 }
 
 export interface SolverPanelSpec {
@@ -782,6 +835,8 @@ export interface SolverPanelSpec {
   triangleCount: number;
   /** Stacking layer index for multi-layer garments (0 = inner base layer, 1+ = outer layers). */
   layerOrder?: number;
+  /** Optional first-class surface-mounted patch attachment coupling (`attach_to`). */
+  surfaceAttachment?: SolverSurfaceAttachment;
   mechanics: {
     thicknessM: number;
     arealDensityKgM2: number;

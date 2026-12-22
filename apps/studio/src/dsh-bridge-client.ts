@@ -122,7 +122,13 @@ export async function runDshTurn(params: {
   text: string;
   locale: string;
   context: Record<string, unknown>;
-  attachments?: Array<{ name: string; kind: string; mimeType: string; textPreview?: string }>;
+  attachments?: Array<{
+    name: string;
+    kind: string;
+    mimeType: string;
+    textPreview?: string;
+    visionDataUrl?: string;
+  }>;
   onStatus?: (text: string) => void;
   onToolStart?: (command: DshStudioCommand) => void;
   onToolFinish?: (command: DshStudioCommand, ok: boolean, error?: string) => void;

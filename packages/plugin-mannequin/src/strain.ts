@@ -238,6 +238,9 @@ export function auditMannequinFit(
       p.shape === 'bodice_back',
   );
   const skirtPanels = panels.filter((p) => p.shape === 'skirt_panel');
+  const trouserPanels = panels.filter(
+    (p) => p.shape === 'trouser_front' || p.shape === 'trouser_back',
+  );
   const dogCoatPanels = panels.filter((p) => p.shape === 'dog_coat_back');
   const measurements: SceneFitAudit['measurements'] = [];
 
@@ -351,6 +354,45 @@ export function auditMannequinFit(
     const skirtNames = new Set(skirtPanels.map((p) => p.name));
     const waistDartIntake = darts
       .filter((d) => skirtNames.has(d.panel))
+      .reduce((s, d) => s + d.widthMm, 0);
+    const waistNet = waistRaw - waistDartIntake;
+    const waistEase = waistNet - mannequin.measurementsMm.waist;
+    const hipEase = hipRaw - mannequin.measurementsMm.hip;
+
+    measurements.push(
+      {
+        zone: 'waist',
+        mannequinMm: mannequin.measurementsMm.waist,
+        garmentRawMm: Number(waistRaw.toFixed(1)),
+        dartIntakeMm: Number(waistDartIntake.toFixed(1)),
+        garmentNetMm: Number(waistNet.toFixed(1)),
+        easeMm: Number(waistEase.toFixed(1)),
+        status: classify(waistEase),
+      },
+      {
+        zone: 'hip',
+        mannequinMm: mannequin.measurementsMm.hip,
+        garmentRawMm: Number(hipRaw.toFixed(1)),
+        dartIntakeMm: 0,
+        garmentNetMm: Number(hipRaw.toFixed(1)),
+        easeMm: Number(hipEase.toFixed(1)),
+        status: classify(hipEase),
+      },
+    );
+  }
+
+  if (trouserPanels.length > 0 && skirtPanels.length === 0) {
+    const waistRaw = trouserPanels.reduce(
+      (s, p) => s + Number((p.metadata?.waistWidth as number | undefined) ?? p.width * 0.65),
+      0,
+    );
+    const hipRaw = trouserPanels.reduce(
+      (s, p) => s + Number((p.metadata?.hipWidth as number | undefined) ?? p.width * 0.85),
+      0,
+    );
+    const trouserNames = new Set(trouserPanels.map((p) => p.name));
+    const waistDartIntake = darts
+      .filter((d) => trouserNames.has(d.panel))
       .reduce((s, d) => s + d.widthMm, 0);
     const waistNet = waistRaw - waistDartIntake;
     const waistEase = waistNet - mannequin.measurementsMm.waist;

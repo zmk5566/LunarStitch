@@ -363,6 +363,8 @@ export function buildFastMannequinCollider(mannequin: CompiledMannequin): FastCo
   }
   const slices = mannequin.colliderProxy.slices;
   const arms = mannequin.colliderProxy.arms ?? [];
+  const legs = mannequin.colliderProxy.legs ?? [];
+  const capsules = legs.length > 0 ? [...arms, ...legs] : arms;
   const minY = slices.length > 0 ? slices[0].y : mannequin.colliderProxy.bounds.min.y;
   const maxY = slices.length > 0 ? slices[slices.length - 1].y : mannequin.colliderProxy.bounds.max.y;
   const nY = 96;
@@ -490,8 +492,8 @@ export function buildFastMannequinCollider(mannequin: CompiledMannequin): FastCo
   const pad = 0.12;
   const bMinX = mannequin.colliderProxy.bounds.min.x - pad;
   const bMaxX = mannequin.colliderProxy.bounds.max.x + pad;
-  const bMinY = minY - pad;
-  const bMaxY = maxY + pad;
+  const bMinY = Math.min(minY, mannequin.colliderProxy.bounds.min.y) - pad;
+  const bMaxY = Math.max(maxY, mannequin.colliderProxy.bounds.max.y) + pad;
   const bMinZ = mannequin.colliderProxy.bounds.min.z - pad;
   const bMaxZ = mannequin.colliderProxy.bounds.max.z + pad;
   const winY = Math.ceil(0.09 / Math.max(1e-4, dyStep));
@@ -532,120 +534,128 @@ export function buildFastMannequinCollider(mannequin: CompiledMannequin): FastCo
         inside = rQuery < rSurfAtY;
       }
 
-      // Top/bottom flat cap check
+      // Top/bottom flat cap check (must NOT early-return when leg/arm capsules are present,
+      // because bifurcated legs live strictly beneath `minY` right under the pelvis cap!)
+      let finalDist = Number.POSITIVE_INFINITY;
+      let finalNx = 0;
+      let finalNy = 1;
+      let finalNz = 0;
+      let handledCap = false;
       if (y > maxY) {
         const rCap = surfR[(nY - 1) * nA + ia0] + (surfR[(nY - 1) * nA + ia1] - surfR[(nY - 1) * nA + ia0]) * wa;
         if (Math.hypot(x, z - zOffsets[nY - 1]) <= rCap) {
-          out.distanceM = y - maxY;
-          out.nx = 0;
-          out.ny = 1;
-          out.nz = 0;
-          return true;
+          finalDist = y - maxY;
+          finalNx = 0;
+          finalNy = 1;
+          finalNz = 0;
+          handledCap = true;
         }
       } else if (y < minY) {
         const rCap = surfR[ia0] + (surfR[ia1] - surfR[ia0]) * wa;
         if (Math.hypot(x, z - zOffsets[0]) <= rCap) {
-          out.distanceM = minY - y;
-          out.nx = 0;
-          out.ny = -1;
-          out.nz = 0;
-          return true;
+          finalDist = minY - y;
+          finalNx = 0;
+          finalNy = -1;
+          finalNz = 0;
+          handledCap = true;
         }
       }
 
-      // Exact continuous 3D closest point along the true-polar meridian over [y-9cm, y+9cm]
-      // Uses C-infinity Boltzmann normal blending across near-tied segments so concave creases
-      // (like the neck-shoulder junction) have zero normal-jump chatter!
-      const rStart = Math.max(0, iy0 - winY);
-      const rEnd = Math.min(nY - 2, iy0 + winY);
-      const segCount = rEnd - rStart + 1;
-      let bestDistSq = Number.POSITIVE_INFINITY;
-      let bestNx = 0;
-      let bestNy = 0;
-      let bestNz = 1;
+      if (!handledCap) {
+        // Exact continuous 3D closest point along the true-polar meridian over [y-9cm, y+9cm]
+        // Uses C-infinity Boltzmann normal blending across near-tied segments so concave creases
+        // (like the neck-shoulder junction) have zero normal-jump chatter!
+        const rStart = Math.max(0, iy0 - winY);
+        const rEnd = Math.min(nY - 2, iy0 + winY);
+        const segCount = rEnd - rStart + 1;
+        let bestDistSq = Number.POSITIVE_INFINITY;
+        let bestNx = 0;
+        let bestNy = 0;
+        let bestNz = 1;
 
-      for (let r = rStart; r <= rEnd; r += 1) {
-        const o0 = r * nA;
-        const o1 = (r + 1) * nA;
-        const ax = surfX[o0 + ia0] + (surfX[o0 + ia1] - surfX[o0 + ia0]) * wa;
-        const ay = ringY[r];
-        const az = surfZ[o0 + ia0] + (surfZ[o0 + ia1] - surfZ[o0 + ia0]) * wa;
-        const bx = surfX[o1 + ia0] + (surfX[o1 + ia1] - surfX[o1 + ia0]) * wa;
-        const by = ringY[r + 1];
-        const bz = surfZ[o1 + ia0] + (surfZ[o1 + ia1] - surfZ[o1 + ia0]) * wa;
+        for (let r = rStart; r <= rEnd; r += 1) {
+          const o0 = r * nA;
+          const o1 = (r + 1) * nA;
+          const ax = surfX[o0 + ia0] + (surfX[o0 + ia1] - surfX[o0 + ia0]) * wa;
+          const ay = ringY[r];
+          const az = surfZ[o0 + ia0] + (surfZ[o0 + ia1] - surfZ[o0 + ia0]) * wa;
+          const bx = surfX[o1 + ia0] + (surfX[o1 + ia1] - surfX[o1 + ia0]) * wa;
+          const by = ringY[r + 1];
+          const bz = surfZ[o1 + ia0] + (surfZ[o1 + ia1] - surfZ[o1 + ia0]) * wa;
 
-        const abx = bx - ax;
-        const aby = by - ay;
-        const abz = bz - az;
-        const abLenSq = abx * abx + aby * aby + abz * abz;
-        let t = abLenSq > 1e-12 ? ((x - ax) * abx + (y - ay) * aby + (z - az) * abz) / abLenSq : 0;
-        if (t < 0) t = 0;
-        else if (t > 1) t = 1;
+          const abx = bx - ax;
+          const aby = by - ay;
+          const abz = bz - az;
+          const abLenSq = abx * abx + aby * aby + abz * abz;
+          let t = abLenSq > 1e-12 ? ((x - ax) * abx + (y - ay) * aby + (z - az) * abz) / abLenSq : 0;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
 
-        const cx = ax + abx * t;
-        const cy = ay + aby * t;
-        const cz = az + abz * t;
-        const d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy) + (z - cz) * (z - cz);
-        const n0x = normX[o0 + ia0] + (normX[o0 + ia1] - normX[o0 + ia0]) * wa;
-        const n0y = normY[o0 + ia0] + (normY[o0 + ia1] - normY[o0 + ia0]) * wa;
-        const n0z = normZ[o0 + ia0] + (normZ[o0 + ia1] - normZ[o0 + ia0]) * wa;
-        const n1x = normX[o1 + ia0] + (normX[o1 + ia1] - normX[o1 + ia0]) * wa;
-        const n1y = normY[o1 + ia0] + (normY[o1 + ia1] - normY[o1 + ia0]) * wa;
-        const n1z = normZ[o1 + ia0] + (normZ[o1 + ia1] - normZ[o1 + ia0]) * wa;
-        const snx = n0x + (n1x - n0x) * t;
-        const sny = n0y + (n1y - n0y) * t;
-        const snz = n0z + (n1z - n0z) * t;
+          const cx = ax + abx * t;
+          const cy = ay + aby * t;
+          const cz = az + abz * t;
+          const d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy) + (z - cz) * (z - cz);
+          const n0x = normX[o0 + ia0] + (normX[o0 + ia1] - normX[o0 + ia0]) * wa;
+          const n0y = normY[o0 + ia0] + (normY[o0 + ia1] - normY[o0 + ia0]) * wa;
+          const n0z = normZ[o0 + ia0] + (normZ[o0 + ia1] - normZ[o0 + ia0]) * wa;
+          const n1x = normX[o1 + ia0] + (normX[o1 + ia1] - normX[o1 + ia0]) * wa;
+          const n1y = normY[o1 + ia0] + (normY[o1 + ia1] - normY[o1 + ia0]) * wa;
+          const n1z = normZ[o1 + ia0] + (normZ[o1 + ia1] - normZ[o1 + ia0]) * wa;
+          const snx = n0x + (n1x - n0x) * t;
+          const sny = n0y + (n1y - n0y) * t;
+          const snz = n0z + (n1z - n0z) * t;
 
-        const k = r - rStart;
-        candD[k] = Math.sqrt(d2);
-        candNx[k] = snx;
-        candNy[k] = sny;
-        candNz[k] = snz;
+          const k = r - rStart;
+          candD[k] = Math.sqrt(d2);
+          candNx[k] = snx;
+          candNy[k] = sny;
+          candNz[k] = snz;
 
-        if (d2 < bestDistSq) {
-          bestDistSq = d2;
-          bestNx = snx;
-          bestNy = sny;
-          bestNz = snz;
+          if (d2 < bestDistSq) {
+            bestDistSq = d2;
+            bestNx = snx;
+            bestNy = sny;
+            bestNz = snz;
+          }
         }
-      }
 
-      const dist = Math.sqrt(bestDistSq);
-      // Smoothly blend normals of any meridian segments within 5mm of exact closest distance
-      const blendSigma = 0.0025;
-      let bnx = 0;
-      let bny = 0;
-      let bnz = 0;
-      let wSum = 0;
-      for (let k = 0; k < segCount; k += 1) {
-        const dd = candD[k] - dist;
-        if (dd < 0.01) {
-          const w = Math.exp(-dd / blendSigma);
-          bnx += w * candNx[k];
-          bny += w * candNy[k];
-          bnz += w * candNz[k];
-          wSum += w;
+        const dist = Math.sqrt(bestDistSq);
+        // Smoothly blend normals of any meridian segments within 5mm of exact closest distance
+        const blendSigma = 0.0025;
+        let bnx = 0;
+        let bny = 0;
+        let bnz = 0;
+        let wSum = 0;
+        for (let k = 0; k < segCount; k += 1) {
+          const dd = candD[k] - dist;
+          if (dd < 0.01) {
+            const w = Math.exp(-dd / blendSigma);
+            bnx += w * candNx[k];
+            bny += w * candNy[k];
+            bnz += w * candNz[k];
+            wSum += w;
+          }
         }
+        if (wSum > 1e-8) {
+          bestNx = bnx;
+          bestNy = bny;
+          bestNz = bnz;
+        }
+        const nLen = Math.hypot(bestNx, bestNy, bestNz) || 1;
+        finalDist = inside ? -dist : dist;
+        finalNx = bestNx / nLen;
+        finalNy = bestNy / nLen;
+        finalNz = bestNz / nLen;
       }
-      if (wSum > 1e-8) {
-        bestNx = bnx;
-        bestNy = bny;
-        bestNz = bnz;
-      }
-      const nLen = Math.hypot(bestNx, bestNy, bestNz) || 1;
-      let finalDist = inside ? -dist : dist;
-      let finalNx = bestNx / nLen;
-      let finalNy = bestNy / nLen;
-      let finalNz = bestNz / nLen;
 
-      // Exact union with optional tapered anatomical arm capsules (Boltzmann armpit crease smoothing)
-      if (arms.length > 0) {
-        for (let ai = 0; ai < arms.length; ai += 1) {
-          const armRes = evaluateTaperedCapsuleDistance(arms[ai], x, y, z);
+      // Exact union with optional tapered anatomical arm & leg capsules (Boltzmann crease smoothing)
+      if (capsules.length > 0) {
+        for (let ai = 0; ai < capsules.length; ai += 1) {
+          const armRes = evaluateTaperedCapsuleDistance(capsules[ai], x, y, z);
           const diff = armRes.distanceM - finalDist;
           if (diff < 0.008) {
             if (armRes.distanceM < finalDist) {
-              // Blend smoothly inside concave armpit fillet (within 8mm of both torso & arm)
+              // Blend smoothly inside concave armpit / hip / knee fillet (within 8mm)
               const wTorso = Math.exp(-Math.max(0, -diff) / 0.0028);
               const bx = armRes.nx + wTorso * finalNx;
               const by = armRes.ny + wTorso * finalNy;

@@ -1,0 +1,257 @@
+lunarstitch 0.2;
+
+// Colorblock Patchwork Wide-Leg Trousers ("拼色乞丐裤") on SHANMU Couture Half-Leg dress form:
+// - Relaxed ankle-skimming inseam & generous drop-rise crotch ease (zero tight crotch pull!)
+// - Distinct curated boro patchwork linen color on every single panel
+// - First-class `attach_to` surface-mounted U-pocket (`drape`) + stitched boro knee patch (`bonded`)
+project "Wide-Leg Tailored Trousers" {
+  units mm;
+
+  param waist_circ = 700mm;
+  param hip_circ = 960mm;
+  param inseam_len = 525mm;
+  param rise_len = 320mm;
+  param hip_ease = 116mm;
+  param hem_width = 315mm;
+  param band_h = 44mm;
+  param sa = 14mm;
+
+  mannequin form_m {
+    preset = female-m;
+    legs = true;
+    waist = waist_circ;
+    hip = hip_circ;
+  }
+
+  // Artisanal colorblock boro-linen palette — every panel has its own distinct color
+  material indigo_linen {
+    profile = "fabric.linen-medium@1";
+    base_color = "#5E748B";
+  }
+
+  material oatmeal_linen {
+    profile = "fabric.linen-medium@1";
+    base_color = "#CFC2AC";
+  }
+
+  material sage_linen {
+    profile = "fabric.linen-medium@1";
+    base_color = "#72856B";
+  }
+
+  material terracotta_linen {
+    profile = "fabric.linen-medium@1";
+    base_color = "#B67656";
+  }
+
+  material charcoal_linen {
+    profile = "fabric.linen-medium@1";
+    base_color = "#4B4845";
+  }
+
+  material ochre_linen {
+    profile = "fabric.linen-medium@1";
+    base_color = "#C69854";
+  }
+
+  material boro_navy_linen {
+    profile = "fabric.linen-medium@1";
+    base_color = "#485C74";
+  }
+
+  thread topstitch_40 {
+    diameter = 0.30mm;
+    tail_each = 90mm;
+  }
+
+  part trouser_shell {
+    label = "Trouser Body";
+    role = garment-shell;
+  }
+
+  panel front_left {
+    shape = trouser_front;
+    side = left;
+    part = trouser_shell;
+    material = indigo_linen;
+    waist = waist_circ;
+    hip = hip_circ;
+    inseam = inseam_len;
+    rise = rise_len;
+    ease = hip_ease;
+    hem_width = hem_width;
+    seam_allowance = sa;
+    edge_finish = turned_hem;
+    origin_x = 0mm;
+    origin_y = 0mm;
+    mannequin = form_m;
+    body_zone = trouser_front_left;
+    body_offset = 14mm;
+  }
+
+  panel front_right {
+    shape = trouser_front;
+    side = right;
+    part = trouser_shell;
+    material = oatmeal_linen;
+    waist = waist_circ;
+    hip = hip_circ;
+    inseam = inseam_len;
+    rise = rise_len;
+    ease = hip_ease;
+    hem_width = hem_width;
+    seam_allowance = sa;
+    edge_finish = turned_hem;
+    origin_x = 410mm;
+    origin_y = 0mm;
+    mannequin = form_m;
+    body_zone = trouser_front_right;
+    body_offset = 14mm;
+  }
+
+  panel back_left {
+    shape = trouser_back;
+    side = left;
+    part = trouser_shell;
+    material = sage_linen;
+    waist = waist_circ;
+    hip = hip_circ;
+    inseam = inseam_len;
+    rise = rise_len;
+    ease = hip_ease;
+    hem_width = hem_width + 16mm;
+    seam_allowance = sa;
+    edge_finish = turned_hem;
+    origin_x = 835mm;
+    origin_y = 0mm;
+    mannequin = form_m;
+    body_zone = trouser_back_left;
+    body_offset = 14mm;
+  }
+
+  panel back_right {
+    shape = trouser_back;
+    side = right;
+    part = trouser_shell;
+    material = terracotta_linen;
+    waist = waist_circ;
+    hip = hip_circ;
+    inseam = inseam_len;
+    rise = rise_len;
+    ease = hip_ease;
+    hem_width = hem_width + 16mm;
+    seam_allowance = sa;
+    edge_finish = turned_hem;
+    origin_x = 1300mm;
+    origin_y = 0mm;
+    mannequin = form_m;
+    body_zone = trouser_back_right;
+    body_offset = 14mm;
+  }
+
+  panel waistband {
+    shape = waistband;
+    part = trouser_shell;
+    material = charcoal_linen;
+    length = waist_circ + 24mm;
+    height = band_h;
+    front_width = waist_circ / 4 + 5mm;
+    back_width = waist_circ / 4 + 7mm;
+    seam_allowance = 10mm;
+    origin_x = 0mm;
+    origin_y = inseam_len + rise_len + 90mm;
+    mannequin = form_m;
+    body_zone = waistband;
+    body_offset = 14mm;
+  }
+
+  // Surface-mounted U-shaped hip patch pocket using first-class `attach_to` (`drape` mode)
+  panel hip_pocket {
+    shape = pocket_bag;
+    part = trouser_shell;
+    material = ochre_linen;
+    width = 124mm;
+    depth = 142mm;
+    corner_radius = 14mm;
+    seam_allowance = 10mm;
+    origin_x = 835mm;
+    origin_y = inseam_len + rise_len + 90mm;
+    attach_to = front_left;
+    attach_x = 224mm;
+    attach_y = inseam_len + rise_len - 145mm;
+    attach_side = outer;
+    attach_mode = drape;
+    attach_edges = [side_left, bottom_curve, side_right];
+    attach_thread = topstitch_40;
+    attach_pitch = 2.5mm;
+  }
+
+  // Artisanal contrasting boro patchwork knee reinforcement using `attach_to` (`bonded` mode)
+  panel knee_patch {
+    shape = rounded_rect;
+    part = trouser_shell;
+    material = boro_navy_linen;
+    width = 136mm;
+    height = 108mm;
+    corner_radius = 10mm;
+    seam_allowance = 8mm;
+    origin_x = 1045mm;
+    origin_y = inseam_len + rise_len + 90mm;
+    attach_to = front_right;
+    attach_x = 148mm;
+    attach_y = inseam_len * 0.5;
+    attach_side = outer;
+    attach_mode = bonded;
+    attach_clearance = 2.8mm;
+    attach_edges = [left, bottom, right, top];
+    attach_thread = topstitch_40;
+    attach_pitch = 2.6mm;
+  }
+
+  grainline fl_grain { panel = front_left;  length = 400mm; angle = 90deg; }
+  grainline fr_grain { panel = front_right; length = 400mm; angle = 90deg; }
+  grainline bl_grain { panel = back_left;   length = 400mm; angle = 90deg; }
+  grainline br_grain { panel = back_right;  length = 400mm; angle = 90deg; }
+
+  // Leg outseams & inseams
+  path fl_outseam { kind = panel_edge; panel = front_left;  edge = outseam; }
+  path bl_outseam { kind = panel_edge; panel = back_left;   edge = outseam; }
+  path fr_outseam { kind = panel_edge; panel = front_right; edge = outseam; }
+  path br_outseam { kind = panel_edge; panel = back_right;  edge = outseam; }
+
+  path fl_inseam  { kind = panel_edge; panel = front_left;  edge = inseam; }
+  path bl_inseam  { kind = panel_edge; panel = back_left;   edge = inseam; }
+  path fr_inseam  { kind = panel_edge; panel = front_right; edge = inseam; }
+  path br_inseam  { kind = panel_edge; panel = back_right;  edge = inseam; }
+
+  // Center-front & center-back crotch curves
+  path fl_crotch  { kind = panel_edge; panel = front_left;  edge = crotch_front; }
+  path fr_crotch  { kind = panel_edge; panel = front_right; edge = crotch_front; }
+  path bl_crotch  { kind = panel_edge; panel = back_left;   edge = crotch_back; }
+  path br_crotch  { kind = panel_edge; panel = back_right;  edge = crotch_back; }
+
+  // Waistband join edges
+  path fl_waist   { kind = panel_edge; panel = front_left;  edge = waist; }
+  path fr_waist   { kind = panel_edge; panel = front_right; edge = waist; }
+  path bl_waist   { kind = panel_edge; panel = back_left;   edge = waist; }
+  path br_waist   { kind = panel_edge; panel = back_right;  edge = waist; }
+
+  path wb_fl      { kind = panel_edge; panel = waistband; edge = bottom_front_left; }
+  path wb_fr      { kind = panel_edge; panel = waistband; edge = bottom_front_right; }
+  path wb_bl      { kind = panel_edge; panel = waistband; edge = bottom_back_left; }
+  path wb_br      { kind = panel_edge; panel = waistband; edge = bottom_back_right; }
+  path wb_left    { kind = panel_edge; panel = waistband; edge = left; }
+  path wb_right   { kind = panel_edge; panel = waistband; edge = right; }
+
+  seam left_outseam    { type = lockstitch; path_a = fl_outseam; path_b = bl_outseam; thread = topstitch_40; pitch = 2.6mm; seam_allowance = sa; }
+  seam right_outseam   { type = lockstitch; path_a = fr_outseam; path_b = br_outseam; thread = topstitch_40; pitch = 2.6mm; seam_allowance = sa; }
+  seam left_inseam     { type = lockstitch; path_a = fl_inseam;  path_b = bl_inseam;  thread = topstitch_40; pitch = 2.6mm; seam_allowance = sa; }
+  seam right_inseam    { type = lockstitch; path_a = fr_inseam;  path_b = br_inseam;  thread = topstitch_40; pitch = 2.6mm; seam_allowance = sa; }
+  seam front_crotch    { type = lockstitch; path_a = fl_crotch;  path_b = fr_crotch;  thread = topstitch_40; pitch = 2.5mm; seam_allowance = sa; }
+  seam back_crotch     { type = lockstitch; path_a = bl_crotch;  path_b = br_crotch;  thread = topstitch_40; pitch = 2.5mm; seam_allowance = sa; }
+  seam wb_join_fl      { type = lockstitch; path_a = fl_waist;   path_b = wb_fl;      thread = topstitch_40; pitch = 2.6mm; seam_allowance = 10mm; }
+  seam wb_join_fr      { type = lockstitch; path_a = fr_waist;   path_b = wb_fr;      thread = topstitch_40; pitch = 2.6mm; seam_allowance = 10mm; }
+  seam wb_join_bl      { type = lockstitch; path_a = bl_waist;   path_b = wb_bl;      thread = topstitch_40; pitch = 2.6mm; seam_allowance = 10mm; }
+  seam wb_join_br      { type = lockstitch; path_a = br_waist;   path_b = wb_br;      thread = topstitch_40; pitch = 2.6mm; seam_allowance = 10mm; }
+  seam wb_cb_close     { type = lockstitch; path_a = wb_left;    path_b = wb_right;   thread = topstitch_40; pitch = 2.5mm; seam_allowance = 10mm; }
+}

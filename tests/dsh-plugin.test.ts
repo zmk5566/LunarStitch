@@ -100,6 +100,7 @@ test('plugin-dsh loads directly into a Cordis/DSH host and registers VFS-backed 
     'lunar_update_ornament',
     'lunar_vfs_list',
     'lunar_vfs_read',
+    'lunar_write_project',
   ]);
 
   await host.get('lunar')!.compileFromVfs('/src/project.lunar');

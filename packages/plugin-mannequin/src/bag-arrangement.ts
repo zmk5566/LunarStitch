@@ -10,6 +10,7 @@ import {
   type PanelMesh3D,
   type SimMesh2D,
 } from '@lunarstitch/core';
+import { buildSurfaceAttachedPanelMesh } from './placement.ts';
 
 type Vec3 = [number, number, number];
 type PanelPointMapper = (lxMm: number, lyMm: number) => Vec3;
@@ -1259,8 +1260,43 @@ export function buildSeamGraphFoldedMeshes(
     }
   }
 
-  const meshes = panels.map((panel) =>
-    buildPanelMeshFromMapper(panel, simMeshes?.[panel.name] ?? null, mappers.get(panel.name)!),
+  const meshByPanel = new Map<string, PanelMesh3D>();
+  for (const panel of panels) {
+    if (!panel.surfaceAttachment) {
+      meshByPanel.set(
+        panel.name,
+        buildPanelMeshFromMapper(panel, simMeshes?.[panel.name] ?? null, mappers.get(panel.name)!),
+      );
+    }
+  }
+  const attachedPanels = panels.filter((p) => Boolean(p.surfaceAttachment));
+  let attGuard = attachedPanels.length + 2;
+  while (attachedPanels.some((p) => !meshByPanel.has(p.name)) && attGuard-- > 0) {
+    let progressed = false;
+    for (const panel of attachedPanels) {
+      if (meshByPanel.has(panel.name)) continue;
+      const hostName = panel.surfaceAttachment!.hostPanel;
+      const hostMesh = meshByPanel.get(hostName);
+      if (!hostMesh) continue;
+      const hostFrame = frames.get(hostName);
+      const hintNormal: Vec3 = hostFrame ? hostFrame.normal : [0, 0, 1];
+      meshByPanel.set(
+        panel.name,
+        buildSurfaceAttachedPanelMesh(
+          panel,
+          hostMesh,
+          simMeshes?.[panel.name] ?? null,
+          () => hintNormal,
+        ),
+      );
+      progressed = true;
+    }
+    if (!progressed) break;
+  }
+  const meshes = panels.map(
+    (panel) =>
+      meshByPanel.get(panel.name) ??
+      buildPanelMeshFromMapper(panel, simMeshes?.[panel.name] ?? null, mappers.get(panel.name)!),
   );
 
   // In `hang` posture, lift the entire bag + strap cleanly above the studio tabletop (28 mm)

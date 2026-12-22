@@ -1123,6 +1123,9 @@ export function buildLunarTools(
         if (!curNode) throw new Error(`Unknown node '${nodeId}' on '${panel}'.`);
         const dx = typeof args.dxMm === 'number' ? args.dxMm : 0;
         const dy = typeof args.dyMm === 'number' ? args.dyMm : 0;
+        const partnerBase = base.mirrorPartnerPanel
+          ? editor.getBaseContour(base.mirrorPartnerPanel)
+          : null;
         const next = setAnchorNodePosition(
           base,
           editor.getOverrides(),
@@ -1130,6 +1133,7 @@ export function buildLunarTools(
           curNode.x + dx,
           curNode.y + dy,
           args.mirror !== false,
+          partnerBase,
         );
         editor.setOverrides(next);
         const compiled = await getLunar().compileFromVfs(getLunar().getActiveSourcePath());
@@ -1167,15 +1171,27 @@ export function buildLunarTools(
         const dx = typeof args.dxMm === 'number' ? args.dxMm : 0;
         const dy = typeof args.dyMm === 'number' ? args.dyMm : 0;
         const mirror = args.mirror !== false;
+        const partnerBase = base.mirrorPartnerPanel
+          ? editor.getBaseContour(base.mirrorPartnerPanel)
+          : null;
         const slotRaw = String(args.slot ?? 'c1');
         let next = editor.getOverrides();
         if (slotRaw === 'both') {
-          next = setSegmentHandlePosition(base, next, segmentId, 'c1', curSeg.c1.x + dx, curSeg.c1.y + dy, false);
-          next = setSegmentHandlePosition(base, next, segmentId, 'c2', curSeg.c2.x - dx, curSeg.c2.y + dy, false);
+          next = setSegmentHandlePosition(base, next, segmentId, 'c1', curSeg.c1.x + dx, curSeg.c1.y + dy, mirror, partnerBase);
+          next = setSegmentHandlePosition(base, next, segmentId, 'c2', curSeg.c2.x - dx, curSeg.c2.y + dy, mirror, partnerBase);
         } else {
           const slot: 'c1' | 'c2' = slotRaw === 'c2' ? 'c2' : 'c1';
           const pt = slot === 'c2' ? curSeg.c2 : curSeg.c1;
-          next = setSegmentHandlePosition(base, next, segmentId, slot, pt.x + dx, pt.y + dy, mirror);
+          next = setSegmentHandlePosition(
+            base,
+            next,
+            segmentId,
+            slot,
+            pt.x + dx,
+            pt.y + dy,
+            mirror,
+            partnerBase,
+          );
         }
         editor.setOverrides(next);
         const compiled = await getLunar().compileFromVfs(getLunar().getActiveSourcePath());
@@ -1960,6 +1976,53 @@ export function buildLunarTools(
           ok: compiled.ok,
           material: targetMat,
           panel: typeof args.panel === 'string' ? args.panel : null,
+          diagnostics: compiled.diagnostics,
+        };
+      },
+    },
+    {
+      name: 'lunar_write_project',
+      description:
+        'Author or replace the entire /src/project.lunar design from scratch, compiling and validating immediately (automatically rolling back if compilation fails and returning exact diagnostics).',
+      parameters: {
+        projectLabel: { type: 'string', required: true, description: 'Designer-facing project title.' },
+        source: { type: 'string', required: true, description: 'Complete valid lunarstitch 0.2 .lunar source code.' },
+      },
+      async execute(args) {
+        const vfs = getVfs();
+        const lunar = getLunar();
+        const entryPath = lunar.getActiveSourcePath() || '/src/project.lunar';
+        const nextSource = typeof args.source === 'string' ? args.source.trim() : '';
+        if (!nextSource) throw new Error('source must be a non-empty .lunar string.');
+        const prevSource = (await vfs.exists(entryPath)) ? await vfs.readText(entryPath) : '';
+        await vfs.writeText(entryPath, nextSource + '\n');
+        const compiled = await lunar.compileFromVfs(entryPath);
+        if (!compiled.ok || !compiled.ir) {
+          if (prevSource) {
+            await vfs.writeText(entryPath, prevSource);
+            await lunar.compileFromVfs(entryPath);
+          }
+          return { ok: false, diagnostics: compiled.diagnostics };
+        }
+        ctx.get('patternEditor')?.clearAllOverrides();
+        ctx.get('embellishment')?.clearPlacements();
+        ctx.get('mannequin')?.setPresetOverride(null);
+        ctx.get('mannequin')?.resetMeasurementOverrides();
+        const panels = Object.values(compiled.ir.panels);
+        if (ctx.get('projector') && panels.length > 0) {
+          ctx.get('projector')?.resetNestForPieces(
+            panels.map((p) => ({
+              panelName: p.name,
+              widthMm: Math.max(20, p.width),
+              heightMm: Math.max(20, p.height),
+            })),
+          );
+        }
+        return {
+          ok: true,
+          projectName: compiled.ir.project.name || String(args.projectLabel ?? 'AI Authored Design'),
+          panelCount: panels.length,
+          seamCount: Object.keys(compiled.ir.seams).length,
           diagnostics: compiled.diagnostics,
         };
       },

@@ -192,6 +192,24 @@ interface SeamZipperPair {
   lz: number;
   /** True when one side of this seam is a dedicated strap driven by `RoutedStrapRuntime`. */
   routedManaged?: boolean;
+  /** Optional signed outward-normal separation target (m) for surface-mounted `attach_to` lap seams. */
+  normalOffsetM?: number;
+  /** Winding sign (+1 or -1) orienting triB's cross-product normal toward the patch side. */
+  normalSignB?: 1 | -1;
+}
+
+interface SurfaceAttachedVertex {
+  v: number;
+  h0: number;
+  h1: number;
+  h2: number;
+  w0: number;
+  w1: number;
+  w2: number;
+  normalSign: 1 | -1;
+  clearanceM: number;
+  minClearM: number;
+  bonded: boolean;
 }
 
 interface SeamFoldSpring {
@@ -634,6 +652,9 @@ export class UnifiedAvbdThinShellSolver {
   private readonly foldedMasterTriList: Array<{ v0: number; v1: number; v2: number }> = [];
   private readonly foldedMasterVerts: number[] = [];
   private readonly foldedNormScratch: Float64Array;
+  /** First-class `attach_to` surface-mounted patch vertices (one-sided anti-clip barrier & bonded lock). */
+  private readonly bondedAttachedMask: Uint8Array;
+  private readonly surfaceAttachedVertices: SurfaceAttachedVertex[] = [];
 
   // Elements
   private readonly membraneTris: MembraneTri[] = [];
@@ -820,6 +841,7 @@ export class UnifiedAvbdThinShellSolver {
     this.routedStrapVertexMask = new Uint8Array(this.vertexCount);
     this.foldedSlaveMask = new Uint8Array(this.vertexCount);
     this.foldedNormScratch = new Float64Array(this.vertexCount * 3);
+    this.bondedAttachedMask = new Uint8Array(this.vertexCount);
 
     for (const m of mannequins) {
       this.colliders.push(buildFastMannequinCollider(m));
@@ -949,9 +971,10 @@ export class UnifiedAvbdThinShellSolver {
       this.inertiaTarget.set(this.pos);
     }
 
-    // Build unified Closure-Routed EOL Sliding Ribbons & diagonal-folded 2-ply square mirror coupling
+    // Build unified Closure-Routed EOL Sliding Ribbons, diagonal-folded mirrors, and `attach_to` patch couplings
     this.initRoutedStraps();
     this.initDiagonalFoldMirrors();
+    this.initSurfaceAttachments();
 
     // Apply solver-agnostic fixture pins from SolverIR (e.g., hanging strap apex on hook)
     // AND build Long-Range Attachment (LRA) inextensible tethers along each pinned strap panel
@@ -1536,6 +1559,37 @@ export class UnifiedAvbdThinShellSolver {
         const by = wb0 * this.pos[b0 * 3 + 1] + wb1 * this.pos[b1 * 3 + 1] + wb2 * this.pos[b2 * 3 + 1];
         const bz = wb0 * this.pos[b0 * 3 + 2] + wb1 * this.pos[b1 * 3 + 2] + wb2 * this.pos[b2 * 3 + 2];
 
+        const hasNormalOffset = Boolean(sz.normalOffsetM && sz.normalOffsetM > 1e-6);
+        let pairNormalSignB: 1 | -1 | undefined;
+        let pairInitialDistM = Math.hypot(bx - ax, by - ay, bz - az);
+        let pairTargetGapM = targetGapM;
+        if (hasNormalOffset && sz.normalOffsetM) {
+          const b03 = b0 * 3, b13 = b1 * 3, b23 = b2 * 3;
+          const e1x = this.pos[b13] - this.pos[b03];
+          const e1y = this.pos[b13 + 1] - this.pos[b03 + 1];
+          const e1z = this.pos[b13 + 2] - this.pos[b03 + 2];
+          const e2x = this.pos[b23] - this.pos[b03];
+          const e2y = this.pos[b23 + 1] - this.pos[b03 + 1];
+          const e2z = this.pos[b23 + 2] - this.pos[b03 + 2];
+          let nbx = e1y * e2z - e1z * e2y;
+          let nby = e1z * e2x - e1x * e2z;
+          let nbz = e1x * e2y - e1y * e2x;
+          const nLen = Math.hypot(nbx, nby, nbz);
+          if (nLen > 1e-10) {
+            nbx /= nLen;
+            nby /= nLen;
+            nbz /= nLen;
+            const dotAB = nbx * (ax - bx) + nby * (ay - by) + nbz * (az - bz);
+            pairNormalSignB =
+              Math.abs(dotAB) > 1e-5 ? (dotAB >= 0 ? 1 : -1) : (sz.normalSignB ?? 1);
+            const tx = bx + pairNormalSignB * nbx * sz.normalOffsetM;
+            const ty = by + pairNormalSignB * nby * sz.normalOffsetM;
+            const tz = bz + pairNormalSignB * nbz * sz.normalOffsetM;
+            pairInitialDistM = Math.hypot(ax - tx, ay - ty, az - tz);
+            pairTargetGapM = 0;
+          }
+        }
+
         this.seamPairs.push({
           seamName: sz.seamName,
           a0,
@@ -1550,13 +1604,16 @@ export class UnifiedAvbdThinShellSolver {
           wb0,
           wb1,
           wb2,
-          initialDistM: Math.hypot(bx - ax, by - ay, bz - az),
-          targetGapM,
+          initialDistM: pairInitialDistM,
+          targetGapM: pairTargetGapM,
           baseMu: seamBaseMu,
           mu: seamBaseMu,
           lx: 0,
           ly: 0,
           lz: 0,
+          ...(hasNormalOffset && pairNormalSignB !== undefined
+            ? { normalOffsetM: sz.normalOffsetM, normalSignB: pairNormalSignB }
+            : {}),
         });
       }
     }
@@ -3245,7 +3302,11 @@ export class UnifiedAvbdThinShellSolver {
           this.foldedSlaveMask[c.v] ||
           this.foldedSlaveMask[c.a] ||
           this.foldedSlaveMask[c.b] ||
-          this.foldedSlaveMask[c.c]
+          this.foldedSlaveMask[c.c] ||
+          this.bondedAttachedMask[c.v] ||
+          this.bondedAttachedMask[c.a] ||
+          this.bondedAttachedMask[c.b] ||
+          this.bondedAttachedMask[c.c]
         ) {
           continue;
         }
@@ -3270,7 +3331,14 @@ export class UnifiedAvbdThinShellSolver {
     frictionScale: number,
   ): boolean {
     const mV = this.mass[vi];
-    if (mV <= 1e-12 || this.routedStrapVertexMask[vi] === 1 || this.foldedSlaveMask[vi] === 1) return false;
+    if (
+      mV <= 1e-12 ||
+      this.routedStrapVertexMask[vi] === 1 ||
+      this.foldedSlaveMask[vi] === 1 ||
+      this.bondedAttachedMask[vi] === 1
+    ) {
+      return false;
+    }
     const pinned = this.pinnedVertices.get(vi);
     const v3 = vi * 3;
     const pos = this.pos;
@@ -3508,9 +3576,27 @@ export class UnifiedAvbdThinShellSolver {
       const ax = sp.wa0 * pos[a0] + sp.wa1 * pos[a1] + sp.wa2 * pos[a2];
       const ay = sp.wa0 * pos[a0 + 1] + sp.wa1 * pos[a1 + 1] + sp.wa2 * pos[a2 + 1];
       const az = sp.wa0 * pos[a0 + 2] + sp.wa1 * pos[a1 + 2] + sp.wa2 * pos[a2 + 2];
-      const bx = sp.wb0 * pos[b0] + sp.wb1 * pos[b1] + sp.wb2 * pos[b2];
-      const by = sp.wb0 * pos[b0 + 1] + sp.wb1 * pos[b1 + 1] + sp.wb2 * pos[b2 + 1];
-      const bz = sp.wb0 * pos[b0 + 2] + sp.wb1 * pos[b1 + 2] + sp.wb2 * pos[b2 + 2];
+      let bx = sp.wb0 * pos[b0] + sp.wb1 * pos[b1] + sp.wb2 * pos[b2];
+      let by = sp.wb0 * pos[b0 + 1] + sp.wb1 * pos[b1 + 1] + sp.wb2 * pos[b2 + 1];
+      let bz = sp.wb0 * pos[b0 + 2] + sp.wb1 * pos[b1 + 2] + sp.wb2 * pos[b2 + 2];
+      if (sp.normalOffsetM && sp.normalSignB) {
+        const e1x = pos[b1] - pos[b0];
+        const e1y = pos[b1 + 1] - pos[b0 + 1];
+        const e1z = pos[b1 + 2] - pos[b0 + 2];
+        const e2x = pos[b2] - pos[b0];
+        const e2y = pos[b2 + 1] - pos[b0 + 1];
+        const e2z = pos[b2 + 2] - pos[b0 + 2];
+        const nbx = e1y * e2z - e1z * e2y;
+        const nby = e1z * e2x - e1x * e2z;
+        const nbz = e1x * e2y - e1y * e2x;
+        const nLen = Math.hypot(nbx, nby, nbz);
+        if (nLen > 1e-10) {
+          const sOff = (sp.normalSignB * sp.normalOffsetM) / nLen;
+          bx += nbx * sOff;
+          by += nby * sOff;
+          bz += nbz * sOff;
+        }
+      }
 
       const rx = ax - bx;
       const ry = ay - by;
@@ -3993,21 +4079,30 @@ export class UnifiedAvbdThinShellSolver {
       const b0 = sp.b0 * 3;
       const b1 = sp.b1 * 3;
       const b2 = sp.b2 * 3;
-      const rx =
-        sp.wa0 * pos[a0] +
-        sp.wa1 * pos[a1] +
-        sp.wa2 * pos[a2] -
-        (sp.wb0 * pos[b0] + sp.wb1 * pos[b1] + sp.wb2 * pos[b2]);
-      const ry =
-        sp.wa0 * pos[a0 + 1] +
-        sp.wa1 * pos[a1 + 1] +
-        sp.wa2 * pos[a2 + 1] -
-        (sp.wb0 * pos[b0 + 1] + sp.wb1 * pos[b1 + 1] + sp.wb2 * pos[b2 + 1]);
-      const rz =
-        sp.wa0 * pos[a0 + 2] +
-        sp.wa1 * pos[a1 + 2] +
-        sp.wa2 * pos[a2 + 2] -
-        (sp.wb0 * pos[b0 + 2] + sp.wb1 * pos[b1 + 2] + sp.wb2 * pos[b2 + 2]);
+      let bxOff = sp.wb0 * pos[b0] + sp.wb1 * pos[b1] + sp.wb2 * pos[b2];
+      let byOff = sp.wb0 * pos[b0 + 1] + sp.wb1 * pos[b1 + 1] + sp.wb2 * pos[b2 + 1];
+      let bzOff = sp.wb0 * pos[b0 + 2] + sp.wb1 * pos[b1 + 2] + sp.wb2 * pos[b2 + 2];
+      if (sp.normalOffsetM && sp.normalSignB) {
+        const e1x = pos[b1] - pos[b0];
+        const e1y = pos[b1 + 1] - pos[b0 + 1];
+        const e1z = pos[b1 + 2] - pos[b0 + 2];
+        const e2x = pos[b2] - pos[b0];
+        const e2y = pos[b2 + 1] - pos[b0 + 1];
+        const e2z = pos[b2 + 2] - pos[b0 + 2];
+        const nbx = e1y * e2z - e1z * e2y;
+        const nby = e1z * e2x - e1x * e2z;
+        const nbz = e1x * e2y - e1y * e2x;
+        const nLen = Math.hypot(nbx, nby, nbz);
+        if (nLen > 1e-10) {
+          const sOff = (sp.normalSignB * sp.normalOffsetM) / nLen;
+          bxOff += nbx * sOff;
+          byOff += nby * sOff;
+          bzOff += nbz * sOff;
+        }
+      }
+      const rx = sp.wa0 * pos[a0] + sp.wa1 * pos[a1] + sp.wa2 * pos[a2] - bxOff;
+      const ry = sp.wa0 * pos[a0 + 1] + sp.wa1 * pos[a1 + 1] + sp.wa2 * pos[a2 + 1] - byOff;
+      const rz = sp.wa0 * pos[a0 + 2] + sp.wa1 * pos[a1 + 2] + sp.wa2 * pos[a2 + 2] - bzOff;
       sp.lx = sp.lx * warmGamma + sp.mu * rx * 0.15;
       sp.ly = sp.ly * warmGamma + sp.mu * ry * 0.15;
       sp.lz = sp.lz * warmGamma + sp.mu * rz * 0.15;
@@ -4669,7 +4764,11 @@ export class UnifiedAvbdThinShellSolver {
         prevPos[i3 + 1] = pos[i3 + 1];
         prevPos[i3 + 2] = pos[i3 + 2];
 
-        if (this.routedStrapVertexMask[i] === 1 || this.foldedSlaveMask[i] === 1) {
+        if (
+          this.routedStrapVertexMask[i] === 1 ||
+          this.foldedSlaveMask[i] === 1 ||
+          this.bondedAttachedMask[i] === 1
+        ) {
           yTarget[i3] = pos[i3];
           yTarget[i3 + 1] = pos[i3 + 1];
           yTarget[i3 + 2] = pos[i3 + 2];
@@ -4766,6 +4865,9 @@ export class UnifiedAvbdThinShellSolver {
       if (this.foldedMirrorPairs.length > 0) {
         this.syncDiagonalFoldMirrors();
       }
+      if (this.surfaceAttachedVertices.length > 0) {
+        this.enforceSurfaceAttachedPatches();
+      }
 
       // 6. Implicit Euler velocity update v^(n+1) = (x^(n+1) - x^n) / h
       this.finalizeDynamicBodies(invH);
@@ -4777,7 +4879,8 @@ export class UnifiedAvbdThinShellSolver {
           this.invMass[i] === 0 ||
           this.pinnedVertices.has(i) ||
           this.routedStrapVertexMask[i] === 1 ||
-          this.foldedSlaveMask[i] === 1
+          this.foldedSlaveMask[i] === 1 ||
+          this.bondedAttachedMask[i] === 1
         ) {
           vel[i3] = 0;
           vel[i3 + 1] = 0;
@@ -4810,7 +4913,8 @@ export class UnifiedAvbdThinShellSolver {
         this.pinnedVertices.has(i) ||
         this.parkedTailVertex[i] === 1 ||
         this.routedStrapVertexMask[i] === 1 ||
-        this.foldedSlaveMask[i] === 1
+        this.foldedSlaveMask[i] === 1 ||
+        this.bondedAttachedMask[i] === 1
       ) {
         continue;
       }
@@ -6560,6 +6664,158 @@ export class UnifiedAvbdThinShellSolver {
       pos[s3] = pos[m3] + nx * pair.liftM;
       pos[s3 + 1] = pos[m3 + 1] + ny * pair.liftM;
       pos[s3 + 2] = pos[m3 + 2] + nz * pair.liftM;
+    }
+  }
+
+  /**
+   * Initializes first-class `attach_to` surface-mounted patches (`drape` one-sided anti-clip barrier
+   * and `bonded` surface-locked appliqués) using exact Stage A host triangle winding orientation.
+   */
+  private initSurfaceAttachments(): void {
+    const ir = this.solverIr;
+    const panelByName = new Map(ir.panels.map((p) => [p.panelName, p]));
+    const bondedPanelNames = new Set<string>();
+
+    for (const pSpec of ir.panels) {
+      const att = pSpec.surfaceAttachment;
+      if (!att || att.vertexAnchors.length === 0) continue;
+      const hostSpec = panelByName.get(att.hostPanel);
+      if (!hostSpec || hostSpec.triangleCount <= 0) continue;
+
+      const isBonded = att.mode === 'bonded';
+      if (isBonded) bondedPanelNames.add(pSpec.panelName);
+      const minClearM = Math.max(0.0014, att.clearanceM * 0.72);
+      const count = Math.min(pSpec.vertexCount, att.vertexAnchors.length);
+
+      for (let lv = 0; lv < count; lv += 1) {
+        const anchor = att.vertexAnchors[lv];
+        const v = this.dofOfVertex[pSpec.vertexOffset + lv];
+        const tIdx = (hostSpec.triangleOffset + anchor.tri) * 3;
+        if (tIdx + 2 >= ir.triangles.length) continue;
+        const h0 = this.dofOfVertex[ir.triangles[tIdx]];
+        const h1 = this.dofOfVertex[ir.triangles[tIdx + 1]];
+        const h2 = this.dofOfVertex[ir.triangles[tIdx + 2]];
+        const [w0, w1, w2] = anchor.bary;
+
+        const v3 = v * 3, a3 = h0 * 3, b3 = h1 * 3, c3 = h2 * 3;
+        const hx = w0 * this.pos[a3] + w1 * this.pos[b3] + w2 * this.pos[c3];
+        const hy = w0 * this.pos[a3 + 1] + w1 * this.pos[b3 + 1] + w2 * this.pos[c3 + 1];
+        const hz = w0 * this.pos[a3 + 2] + w1 * this.pos[b3 + 2] + w2 * this.pos[c3 + 2];
+        const e1x = this.pos[b3] - this.pos[a3];
+        const e1y = this.pos[b3 + 1] - this.pos[a3 + 1];
+        const e1z = this.pos[b3 + 2] - this.pos[a3 + 2];
+        const e2x = this.pos[c3] - this.pos[a3];
+        const e2y = this.pos[c3 + 1] - this.pos[a3 + 1];
+        const e2z = this.pos[c3 + 2] - this.pos[a3 + 2];
+        const nx = e1y * e2z - e1z * e2y;
+        const ny = e1z * e2x - e1x * e2z;
+        const nz = e1x * e2y - e1y * e2x;
+        const dot0 = nx * (this.pos[v3] - hx) + ny * (this.pos[v3 + 1] - hy) + nz * (this.pos[v3 + 2] - hz);
+        const normalSign: 1 | -1 = dot0 >= 0 ? 1 : -1;
+
+        if (isBonded) {
+          this.bondedAttachedMask[v] = 1;
+        }
+        this.surfaceAttachedVertices.push({
+          v,
+          h0,
+          h1,
+          h2,
+          w0,
+          w1,
+          w2,
+          normalSign,
+          clearanceM: att.clearanceM,
+          minClearM,
+          bonded: isBonded,
+        });
+      }
+    }
+
+    if (bondedPanelNames.size > 0) {
+      for (const mt of this.membraneTris) {
+        if (
+          this.bondedAttachedMask[mt.i0] === 1 ||
+          this.bondedAttachedMask[mt.i1] === 1 ||
+          this.bondedAttachedMask[mt.i2] === 1
+        ) {
+          mt.ku = 0;
+          mt.kv = 0;
+          mt.ks = 0;
+        }
+      }
+      for (const bh of this.hinges) {
+        if (
+          this.bondedAttachedMask[bh.v0] === 1 ||
+          this.bondedAttachedMask[bh.v1] === 1 ||
+          this.bondedAttachedMask[bh.v2] === 1 ||
+          this.bondedAttachedMask[bh.v3] === 1
+        ) {
+          bh.kIso = 0;
+        }
+      }
+      for (const sp of this.seamPairs) {
+        if (
+          this.bondedAttachedMask[sp.a0] === 1 ||
+          this.bondedAttachedMask[sp.b0] === 1
+        ) {
+          sp.routedManaged = true;
+        }
+      }
+    }
+  }
+
+  /**
+   * Enforces first-class `attach_to` anti-clipping invariants each substep:
+   * - `bonded` mode: locks every patch vertex cleanly onto its live host surface (`+clearanceM * nHost`).
+   * - `drape` mode: allows open pocket mouths & bodies to flex freely outward while strictly preventing
+   *   any vertex from ever dipping closer than `minClearM` or passing behind its host panel!
+   */
+  private enforceSurfaceAttachedPatches(): void {
+    const pos = this.pos;
+    for (let k = 0; k < this.surfaceAttachedVertices.length; k += 1) {
+      const entry = this.surfaceAttachedVertices[k];
+      const v3 = entry.v * 3;
+      const a3 = entry.h0 * 3;
+      const b3 = entry.h1 * 3;
+      const c3 = entry.h2 * 3;
+
+      const hx = entry.w0 * pos[a3] + entry.w1 * pos[b3] + entry.w2 * pos[c3];
+      const hy = entry.w0 * pos[a3 + 1] + entry.w1 * pos[b3 + 1] + entry.w2 * pos[c3 + 1];
+      const hz = entry.w0 * pos[a3 + 2] + entry.w1 * pos[b3 + 2] + entry.w2 * pos[c3 + 2];
+
+      const e1x = pos[b3] - pos[a3];
+      const e1y = pos[b3 + 1] - pos[a3 + 1];
+      const e1z = pos[b3 + 2] - pos[a3 + 2];
+      const e2x = pos[c3] - pos[a3];
+      const e2y = pos[c3 + 1] - pos[a3 + 1];
+      const e2z = pos[c3 + 2] - pos[a3 + 2];
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const nLen = Math.hypot(nx, ny, nz);
+      if (nLen < 1e-10) continue;
+      const invLen = entry.normalSign / nLen;
+      nx *= invLen;
+      ny *= invLen;
+      nz *= invLen;
+
+      if (entry.bonded) {
+        pos[v3] = hx + nx * entry.clearanceM;
+        pos[v3 + 1] = hy + ny * entry.clearanceM;
+        pos[v3 + 2] = hz + nz * entry.clearanceM;
+      } else {
+        const signedH =
+          (pos[v3] - hx) * nx +
+          (pos[v3 + 1] - hy) * ny +
+          (pos[v3 + 2] - hz) * nz;
+        if (signedH < entry.minClearM) {
+          const push = entry.minClearM - signedH;
+          pos[v3] += nx * push;
+          pos[v3 + 1] += ny * push;
+          pos[v3 + 2] += nz * push;
+        }
+      }
     }
   }
 }

@@ -7,6 +7,7 @@ import {
   type SimMesh2D,
 } from '@lunarstitch/core';
 import { enforceMannequinClearance } from './collision.ts';
+import { evaluateMannequinSdf } from './sdf.ts';
 import { interpolateCanineSlice, sampleCanineRingPoint } from './canine.ts';
 import {
   sampleMannequinRingPoint,
@@ -443,6 +444,195 @@ function panelDartWidthAtY(
 }
 
 /**
+ * Locates the exact containing (or nearest clamped) triangle & barycentric weights
+ * for a 2D host-local coordinate `(hxMm, hyMm)` in `hostMesh.panelCoordsMm`.
+ */
+export function findClosestHostBarycentric2D(
+  hostMesh: PanelMesh3D,
+  hxMm: number,
+  hyMm: number,
+): { tri: number; bary: [number, number, number] } {
+  const coords = hostMesh.panelCoordsMm;
+  const indices = hostMesh.indices;
+  const triCount = Math.floor(indices.length / 3);
+  let bestTri = 0;
+  let bestW0 = 1 / 3;
+  let bestW1 = 1 / 3;
+  let bestW2 = 1 / 3;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+
+  for (let t = 0; t < triCount; t += 1) {
+    const i0 = indices[t * 3];
+    const i1 = indices[t * 3 + 1];
+    const i2 = indices[t * 3 + 2];
+    const x0 = coords[i0 * 2];
+    const y0 = coords[i0 * 2 + 1];
+    const x1 = coords[i1 * 2];
+    const y1 = coords[i1 * 2 + 1];
+    const x2 = coords[i2 * 2];
+    const y2 = coords[i2 * 2 + 1];
+
+    const v0x = x1 - x0;
+    const v0y = y1 - y0;
+    const v1x = x2 - x0;
+    const v1y = y2 - y0;
+    const v2x = hxMm - x0;
+    const v2y = hyMm - y0;
+    const d00 = v0x * v0x + v0y * v0y;
+    const d01 = v0x * v1x + v0y * v1y;
+    const d11 = v1x * v1x + v1y * v1y;
+    const denom = d00 * d11 - d01 * d01;
+    if (Math.abs(denom) < 1e-10) continue;
+
+    const d20 = v2x * v0x + v2y * v0y;
+    const d21 = v2x * v1x + v2y * v1y;
+    const b1 = (d11 * d20 - d01 * d21) / denom;
+    const b2 = (d00 * d21 - d01 * d20) / denom;
+    const b0 = 1 - b1 - b2;
+
+    if (b0 >= -1e-4 && b1 >= -1e-4 && b2 >= -1e-4) {
+      const c0 = Math.max(0, b0);
+      const c1 = Math.max(0, b1);
+      const c2 = Math.max(0, b2);
+      const s = c0 + c1 + c2 || 1;
+      return { tri: t, bary: [c0 / s, c1 / s, c2 / s] };
+    }
+
+    const c0 = Math.max(0, b0);
+    const c1 = Math.max(0, b1);
+    const c2 = Math.max(0, b2);
+    const s = c0 + c1 + c2 || 1;
+    const nb0 = c0 / s;
+    const nb1 = c1 / s;
+    const nb2 = c2 / s;
+    const px = nb0 * x0 + nb1 * x1 + nb2 * x2;
+    const py = nb0 * y0 + nb1 * y1 + nb2 * y2;
+    const d2 = (hxMm - px) * (hxMm - px) + (hyMm - py) * (hyMm - py);
+    if (d2 < bestDistSq) {
+      bestDistSq = d2;
+      bestTri = t;
+      bestW0 = nb0;
+      bestW1 = nb1;
+      bestW2 = nb2;
+    }
+  }
+  return { tri: bestTri, bary: [bestW0, bestW1, bestW2] };
+}
+
+/**
+ * Projects a surface-mounted patch panel (`attach_to = <host_panel>`) barycentrically onto
+ * the host panel's already-wrapped 3D mesh, offsetting cleanly along the host's true outward
+ * unit normal (`+clearanceM` for `outer`, `-clearanceM` for `inner`) -> 0.00 mm Stage A misalignment!
+ */
+export function buildSurfaceAttachedPanelMesh(
+  patchPanel: CompiledPanel,
+  hostMesh: PanelMesh3D,
+  simMesh: SimMesh2D | null,
+  getOutwardHint: (cx: number, cy: number, cz: number) => [number, number, number],
+): PanelMesh3D {
+  const att = patchPanel.surfaceAttachment!;
+  const patchBounds = boundsOfPointSets([patchPanel.sewOutline ?? patchPanel.outline]);
+  const pCx = (patchBounds.minX + patchBounds.maxX) * 0.5;
+  const pCy = (patchBounds.minY + patchBounds.maxY) * 0.5;
+  const rotRad = ((att.rotationDeg ?? 0) * Math.PI) / 180;
+  const cosR = Math.cos(rotRad);
+  const sinR = Math.sin(rotRad);
+  const sideSign = att.side === 'inner' ? -1 : 1;
+  const clearanceM = att.clearanceMm * 0.001;
+
+  // Compute smooth area-weighted per-vertex outward unit normals on `hostMesh`
+  const hPos = hostMesh.positions;
+  const hIdx = hostMesh.indices;
+  const hVCount = Math.floor(hPos.length / 3);
+  const hNorm = new Float64Array(hVCount * 3);
+  for (let t = 0; t + 2 < hIdx.length; t += 3) {
+    const i0 = hIdx[t];
+    const i1 = hIdx[t + 1];
+    const i2 = hIdx[t + 2];
+    const a0 = i0 * 3;
+    const a1 = i1 * 3;
+    const a2 = i2 * 3;
+    const e1x = hPos[a1] - hPos[a0];
+    const e1y = hPos[a1 + 1] - hPos[a0 + 1];
+    const e1z = hPos[a1 + 2] - hPos[a0 + 2];
+    const e2x = hPos[a2] - hPos[a0];
+    const e2y = hPos[a2 + 1] - hPos[a0 + 1];
+    const e2z = hPos[a2 + 2] - hPos[a0 + 2];
+    let nx = e1y * e2z - e1z * e2y;
+    let ny = e1z * e2x - e1x * e2z;
+    let nz = e1x * e2y - e1y * e2x;
+    const cx = (hPos[a0] + hPos[a1] + hPos[a2]) / 3;
+    const cy = (hPos[a0 + 1] + hPos[a1 + 1] + hPos[a2 + 1]) / 3;
+    const cz = (hPos[a0 + 2] + hPos[a1 + 2] + hPos[a2 + 2]) / 3;
+    const [hx, hy, hz] = getOutwardHint(cx, cy, cz);
+    if (nx * hx + ny * hy + nz * hz < 0) {
+      nx = -nx;
+      ny = -ny;
+      nz = -nz;
+    }
+    hNorm[a0] += nx;
+    hNorm[a0 + 1] += ny;
+    hNorm[a0 + 2] += nz;
+    hNorm[a1] += nx;
+    hNorm[a1 + 1] += ny;
+    hNorm[a1 + 2] += nz;
+    hNorm[a2] += nx;
+    hNorm[a2 + 1] += ny;
+    hNorm[a2 + 2] += nz;
+  }
+  for (let v = 0; v < hVCount; v += 1) {
+    const v3 = v * 3;
+    const len = Math.hypot(hNorm[v3], hNorm[v3 + 1], hNorm[v3 + 2]);
+    if (len > 1e-10) {
+      hNorm[v3] /= len;
+      hNorm[v3 + 1] /= len;
+      hNorm[v3 + 2] /= len;
+    } else {
+      const [hx, hy, hz] = getOutwardHint(hPos[v3], hPos[v3 + 1], hPos[v3 + 2]);
+      const hl = Math.hypot(hx, hy, hz) || 1;
+      hNorm[v3] = hx / hl;
+      hNorm[v3 + 1] = hy / hl;
+      hNorm[v3 + 2] = hz / hl;
+    }
+  }
+
+  const mapPoint = (
+    _u: number,
+    _v: number,
+    pxMm: number,
+    pyMm: number,
+  ): [number, number, number] => {
+    const dx = pxMm - pCx;
+    const dy = pyMm - pCy;
+    const hxLocal = att.xMm + dx * cosR - dy * sinR;
+    const hyLocal = att.yMm + dx * sinR + dy * cosR;
+    const { tri, bary } = findClosestHostBarycentric2D(hostMesh, hxLocal, hyLocal);
+    const i0 = hIdx[tri * 3] * 3;
+    const i1 = hIdx[tri * 3 + 1] * 3;
+    const i2 = hIdx[tri * 3 + 2] * 3;
+    const [w0, w1, w2] = bary;
+
+    const bx = w0 * hPos[i0] + w1 * hPos[i1] + w2 * hPos[i2];
+    const by = w0 * hPos[i0 + 1] + w1 * hPos[i1 + 1] + w2 * hPos[i2 + 1];
+    const bz = w0 * hPos[i0 + 2] + w1 * hPos[i1 + 2] + w2 * hPos[i2 + 2];
+
+    let nx = w0 * hNorm[i0] + w1 * hNorm[i1] + w2 * hNorm[i2];
+    let ny = w0 * hNorm[i0 + 1] + w1 * hNorm[i1 + 1] + w2 * hNorm[i2 + 1];
+    let nz = w0 * hNorm[i0 + 2] + w1 * hNorm[i1 + 2] + w2 * hNorm[i2 + 2];
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    nx = (nx / nLen) * sideSign;
+    ny = (ny / nLen) * sideSign;
+    nz = (nz / nLen) * sideSign;
+
+    return [bx + nx * clearanceM, by + ny * clearanceM, bz + nz * clearanceM];
+  };
+
+  return simMesh && simMesh.indices.length > 0
+    ? embedSimMesh2D(patchPanel, simMesh, mapPoint)
+    : buildScanlinePanelMesh(patchPanel, 18, 16, mapPoint);
+}
+
+/**
  * Generates collision-free, boundary-exact static 3D preview meshes for every
  * panel in the compiled IR.
  */
@@ -453,11 +643,13 @@ export function buildScenePanelMeshes(
 ): PanelMesh3D[] {
   const defaultMannequin = Object.values(mannequins)[0] ?? null;
   const panels = Object.values(ir.panels);
+  if (panels.length === 0) return [];
   const allBounds = boundsOfPointSets(panels.map((p) => p.outline));
   const sheetCenterX = (allBounds.minX + allBounds.maxX) / 2;
   const sheetCenterY = (allBounds.minY + allBounds.maxY) / 2;
 
-  return panels.map((panel) => {
+  const meshByPanel = new Map<string, PanelMesh3D>();
+  const buildPrimaryPanelMesh = (panel: CompiledPanel): PanelMesh3D => {
     const simMesh = simMeshes?.[panel.name] ?? null;
     const buildMesh = (
       rows: number,
@@ -502,6 +694,13 @@ export function buildScenePanelMeshes(
       const isBack = bp.zone.includes('back');
       const isSkirt = bp.zone.includes('skirt');
       const isSleeve = bp.zone.includes('sleeve');
+      const isWaistband = bp.zone === 'waistband' || panel.shape === 'waistband';
+      const isPocket = bp.zone.startsWith('pocket') || panel.shape === 'pocket_bag';
+      const isTrouser =
+        bp.zone.includes('trouser') ||
+        bp.zone.includes('pant') ||
+        panel.shape === 'trouser_front' ||
+        panel.shape === 'trouser_back';
 
       // Dedicated quadruped canine garment placement (`dog_back`, `dog_collar`, `dog_belly_strap`, `dog_chest_strap`)
       if (
@@ -1223,6 +1422,244 @@ export function buildScenePanelMeshes(
         return enforceMannequinClearance(mannequin, raw, minClearanceM);
       }
 
+      if (isWaistband) {
+        // 360° anatomical waistband centered at Center Front (u=0.5 -> theta=0) with ends meeting at CB (theta=+-PI)
+        const yBottom = yWaist - 0.014;
+        const raw = buildMesh(10, 48, (_u, _v, pxMm, pyMm) => {
+          const uBand = Math.max(0, Math.min(1, (pxMm - b.minX) / Math.max(1e-3, b.maxX - b.minX)));
+          const theta = (uBand - 0.5) * Math.PI * 2;
+          const y = yBottom + (pyMm - b.minY) * 0.001;
+          const slice = sliceAtY(slices, Math.max(yHip, Math.min(yShoulder, y)));
+          const bodyCircM =
+            halfSlicePerimeterM(slice, false, offsetM) + halfSlicePerimeterM(slice, true, offsetM);
+          const extraRadialM =
+            widthM > bodyCircM ? Math.min(0.03, (widthM - bodyCircM) / (Math.PI * 2)) : 0;
+          const [wx, _sy, wz] = sampleOffsetMannequinPoint(slice, theta, offsetM + extraRadialM);
+          return [wx, y, wz];
+        });
+        return enforceMannequinClearance(mannequin, raw, minClearanceM);
+      }
+
+      if (isPocket) {
+        // Patch / hip pocket nested cleanly outside the front or back trouser hip shell
+        const pocketIsBack = bp.zone.includes('back');
+        const pocketIsLeft = bp.side === 'left' || bp.zone.includes('left');
+        const sign = pocketIsLeft ? 1 : -1;
+        const pocketTopY = yWaist - 0.078;
+        const pocketCenterTheta = pocketIsBack
+          ? Math.PI - sign * 0.88
+          : sign * 0.92;
+        const pocketOffM = Math.max(offsetM + 0.008, 0.022);
+        const raw = buildMesh(18, 16, (_u, _v, pxMm, pyMm) => {
+          const y = pocketTopY - (b.maxY - pyMm) * 0.001;
+          const slice = sliceAtY(slices, Math.max(slices[0]?.y ?? yHip - 0.07, y));
+          const halfArcM = halfSlicePerimeterM(slice, pocketIsBack, pocketOffM);
+          const dxM = (pxMm - panelCenterX) * 0.001;
+          const dTheta = (dxM / Math.max(0.18, halfArcM)) * Math.PI;
+          const theta = pocketCenterTheta + (pocketIsBack ? -dTheta : dTheta);
+          const [wx, _sy, wz] = sampleOffsetMannequinPoint(slice, theta, pocketOffM);
+          return [wx, y, wz];
+        });
+        return enforceMannequinClearance(mannequin, raw, minClearanceM);
+      }
+
+      if (isTrouser) {
+        // Smooth C1-continuous bifurcated trouser wrap:
+        // - Uses exact named edge boundaries (`outseam` vs `inseam`/`crotch`) to compute transverse `s in [0,1]`
+        //   so sloped front/back waistlines NEVER collapse scanline spans at the waist corners!
+        // - Above crotch: pelvis quadrant (front/back × left/right) matching waistband at ~0-10mm gap
+        // - Below crotch: elliptical leg semi-cylinder sharing exact common `rX` at inseam/outseam (0mm gap!)
+        //   while blooming each panel's full wide-leg ease into `rZ` and keeping >=7mm clearance from x=0!
+        const meta = (panel.metadata ?? {}) as Record<string, unknown>;
+        const trouserIsBack = isBack || panel.shape === 'trouser_back';
+        const trouserIsLeft =
+          bp.side === 'left' ||
+          bp.zone.includes('left') ||
+          meta.side === 'left' ||
+          (!bp.zone.includes('right') && meta.side !== 'right');
+        const sign = trouserIsLeft ? 1 : -1;
+        const inOnLeft =
+          typeof meta.inOnLeft === 'boolean'
+            ? meta.inOnLeft
+            : (!trouserIsBack && trouserIsLeft) || (trouserIsBack && !trouserIsLeft);
+
+        const yWaistTop = yWaist - 0.014;
+        const yCrotchMan = mannequin.landmarks.cf_crotch?.position.y ?? (yHip - 0.072);
+        const yKneeMan =
+          (trouserIsLeft
+            ? mannequin.landmarks.knee_l?.position.y
+            : mannequin.landmarks.knee_r?.position.y) ?? (yCrotchMan - 0.34);
+        const yAnkleMan =
+          (trouserIsLeft
+            ? mannequin.landmarks.ankle_l?.position.y
+            : mannequin.landmarks.ankle_r?.position.y) ?? 0.092;
+
+        const sideCaps = (mannequin.colliderProxy.legs ?? []).filter(
+          (c) => c.side === (trouserIsLeft ? 'left' : 'right'),
+        );
+        const fallbackHipX = sliceAtY(slices, yHip).rx * 0.535;
+        const sampleLegAxis = (y: number): { cx: number; cz: number; r: number } => {
+          if (sideCaps.length > 0) {
+            for (const cap of sideCaps) {
+              if (y <= cap.start.y && y >= cap.end.y) {
+                const t = Math.max(
+                  0,
+                  Math.min(1, (cap.start.y - y) / Math.max(1e-4, cap.start.y - cap.end.y)),
+                );
+                return {
+                  cx: cap.start.x + (cap.end.x - cap.start.x) * t,
+                  cz: cap.start.z + (cap.end.z - cap.start.z) * t,
+                  r: cap.startRadius + (cap.endRadius - cap.startRadius) * t,
+                };
+              }
+            }
+            const first = sideCaps[0];
+            if (y > first.start.y) {
+              return { cx: first.start.x, cz: first.start.z, r: first.startRadius };
+            }
+            const last = sideCaps[sideCaps.length - 1];
+            return { cx: last.end.x, cz: last.end.z, r: last.endRadius };
+          }
+          const frac = Math.max(0, Math.min(1, (yCrotchMan - y) / Math.max(0.2, yCrotchMan - yAnkleMan)));
+          return {
+            cx: sign * (fallbackHipX * (1 - frac * 0.04)),
+            cz: -0.012,
+            r: 0.078 - frac * 0.041,
+          };
+        };
+
+        const inseamMm =
+          typeof meta.inseamMm === 'number' ? meta.inseamMm : panel.height * 0.72;
+        const riseMm =
+          typeof meta.riseMm === 'number' ? meta.riseMm : panel.height - inseamMm;
+        const waistOutYAbsMm =
+          b.minY + (typeof meta.waistOutYLocalMm === 'number' ? meta.waistOutYLocalMm : inseamMm + riseMm);
+
+        // Extract exact monotone inner (inseam + crotch) and outer (outseam) edge polylines
+        // so `xIn(pyMm)` and `xOut(pyMm)` stay 100% smooth right up to the curved/sloped waist corners!
+        const sampleEdgeXAtY = (pts: readonly Point2D[] | undefined, targetY: number, fallbackX: number): number => {
+          if (!pts || pts.length < 2) return fallbackX;
+          let minPt = pts[0];
+          let maxPt = pts[0];
+          for (let i = 0; i < pts.length; i += 1) {
+            if (pts[i].y < minPt.y) minPt = pts[i];
+            if (pts[i].y > maxPt.y) maxPt = pts[i];
+          }
+          if (targetY <= minPt.y) return minPt.x;
+          if (targetY >= maxPt.y) return maxPt.x;
+          for (let i = 0; i < pts.length - 1; i += 1) {
+            const a = pts[i];
+            const bPt = pts[i + 1];
+            if ((a.y <= targetY && bPt.y >= targetY) || (bPt.y <= targetY && a.y >= targetY)) {
+              const dy = bPt.y - a.y;
+              if (Math.abs(dy) < 1e-6) return (a.x + bPt.x) * 0.5;
+              const t = (targetY - a.y) / dy;
+              return a.x + (bPt.x - a.x) * t;
+            }
+          }
+          return fallbackX;
+        };
+
+        const outseamPts = panel.namedEdges?.outseam;
+        const inseamPts = panel.namedEdges?.inseam;
+        const waistPts = panel.namedEdges?.waist;
+        const crotchPts = panel.namedEdges?.crotch ?? panel.namedEdges?.crotch_front ?? panel.namedEdges?.crotch_back;
+        const crotchJoinYAbsMm =
+          b.minY + (typeof meta.crotchTipYLocalMm === 'number' ? meta.crotchTipYLocalMm : inseamMm);
+
+        // Sample the actual 2D waist curve Y at transverse `s in [0,1]` so front waist dip & back waist rise
+        // align flush to the waistband bottom (`yWaistTop`) with zero horizontal hairline slit!
+        let waistInYAbsMm = waistOutYAbsMm;
+        if (waistPts && waistPts.length >= 2) {
+          const p0 = waistPts[0];
+          const pN = waistPts[waistPts.length - 1];
+          const xOutTop = sampleEdgeXAtY(outseamPts, waistOutYAbsMm, inOnLeft ? b.maxX : b.minX);
+          waistInYAbsMm = Math.abs(p0.x - xOutTop) > Math.abs(pN.x - xOutTop) ? p0.y : pN.y;
+        }
+
+        const raw = buildMesh(56, 26, (_u, _v, pxMm, pyMm, rowSpan) => {
+          const xOut = sampleEdgeXAtY(outseamPts, pyMm, inOnLeft ? rowSpan.xMax : rowSpan.xMin);
+          const xIn =
+            pyMm <= crotchJoinYAbsMm
+              ? sampleEdgeXAtY(inseamPts, pyMm, inOnLeft ? rowSpan.xMin : rowSpan.xMax)
+              : sampleEdgeXAtY(crotchPts, pyMm, inOnLeft ? rowSpan.xMin : rowSpan.xMax);
+          const spanSigned = xOut - xIn;
+          const spanAbs = Math.max(1e-3, Math.abs(spanSigned));
+          // Normalized transverse coord: s = 0 at inner edge (crotch / inseam), s = 1 at outer outseam
+          const s = Math.max(0, Math.min(1, (pxMm - xIn) / (spanSigned || 1e-3)));
+          const rowWM = spanAbs * 0.001;
+          // Smoothly align sloped waist corners to `yWaistTop` near the waist without disturbing lower leg length
+          const localTopYAbsMm = waistInYAbsMm + (waistOutYAbsMm - waistInYAbsMm) * s;
+          const waistAlignShiftMm =
+            (waistOutYAbsMm - localTopYAbsMm) *
+            smoothstep((pyMm - crotchJoinYAbsMm) / Math.max(40, waistOutYAbsMm - crotchJoinYAbsMm));
+          const y = yWaistTop - (waistOutYAbsMm - (pyMm + waistAlignShiftMm)) * 0.001;
+
+          // 1. Upper pelvis quadrant wrap (above crotch -> matches waistband 0..PI/2 cleanly!)
+          const pelvisSlice = sliceAtY(slices, Math.max(slices[0]?.y ?? yCrotchMan, Math.min(yWaist + 0.04, y)));
+          const hipSlice = sliceAtY(slices, yHip);
+          const quadArcM = halfSlicePerimeterM(pelvisSlice, trouserIsBack, offsetM) * 0.5;
+          // Fade pelvis ease to 0 near waist so trouser waist meets waistband at identical radius,
+          // and keep pelvis ease modest so wide crotch forks drape smoothly down instead of ballooning sideways!
+          const waistFade = 1 - smoothstep((y - (yHip + 0.06)) / Math.max(0.08, yWaistTop - (yHip + 0.06)));
+          const pelvisEaseM =
+            (rowWM > quadArcM * 1.02
+              ? Math.min(0.022, ((rowWM - quadArcM * 1.02) / (Math.PI * 0.5)) * 0.42)
+              : 0) * waistFade;
+          const thetaPelvis = trouserIsBack
+            ? Math.PI - sign * s * (Math.PI / 2)
+            : sign * s * (Math.PI / 2);
+          const [wxPelvis, _py, wzPelvis] = sampleOffsetMannequinPoint(
+            pelvisSlice,
+            thetaPelvis,
+            offsetM + pelvisEaseM,
+          );
+
+          // 2. Lower bifurcated leg semi-ellipse wrap (below crotch):
+          //    Span from inner crotch clearance (`innerX = 8mm`) seamlessly out to the plumb hip outseam
+          //    (`outerX ≈ hipSlice.rx + offsetM + 14mm`) so wide-leg trousers hang straight down from the hip
+          //    with ZERO hip-to-thigh inward step or horizontal shelf crease!
+          const leg = sampleLegAxis(y);
+          const kneeFrac = Math.max(0, Math.min(1, (yCrotchMan - y) / Math.max(0.15, yCrotchMan - yKneeMan)));
+          const innerX = Math.max(0.008, Math.abs(leg.cx) - (leg.r + offsetM + 0.022));
+          const minOuterForLeg = Math.abs(leg.cx) + leg.r + offsetM + 0.014;
+          const plumbHipOuterX = hipSlice.rx + offsetM + 0.015 + kneeFrac * 0.004;
+          const outerX = Math.max(minOuterForLeg, plumbHipOuterX);
+          const legMidX = sign * (innerX + outerX) * 0.5;
+          const rX = (outerX - innerX) * 0.5;
+          const rZ = Math.max(
+            leg.r + offsetM + 0.014,
+            Math.min(0.155, (2 * rowWM) / Math.PI - rX),
+          );
+          const alpha = (1 - s) * Math.PI; // s=0 (inseam) -> PI, s=0.5 (crease) -> PI/2, s=1 (outseam) -> 0
+          const wxLeg = legMidX + sign * rX * Math.cos(alpha);
+          const wzLeg = leg.cz + (trouserIsBack ? -1 : 1) * rZ * Math.sin(alpha);
+
+          // 3. Smooth C1 blend from bifurcated leg cylinder below crotch into pelvis quadrant above crotch,
+          //    centered on the garment's ACTUAL drafted crotch height (`yCrotchCloth`) so relaxed/dropped rises
+          //    drape softly below the body crotch with ZERO upward tension or tight crotch wedgie!
+          const yCrotchCloth = Math.min(
+            yCrotchMan - 0.008,
+            yWaistTop - (waistOutYAbsMm - crotchJoinYAbsMm) * 0.001,
+          );
+          const baseBlend = smoothstep((y - (yCrotchCloth - 0.015)) / 0.112);
+          const forkZeroMask =
+            pyMm <= crotchJoinYAbsMm + 6
+              ? smoothstep(s / 0.22) * smoothstep((pyMm - (crotchJoinYAbsMm - 16)) / 22)
+              : 1;
+          const blend = baseBlend * forkZeroMask;
+          const crotchTipPin =
+            (1 - smoothstep(s / 0.14)) *
+            Math.exp(-Math.pow((y - (yCrotchCloth - 0.004)) / 0.030, 2));
+          const wxRaw = wxLeg * (1 - blend) + wxPelvis * blend;
+          const wx = wxRaw * (1 - crotchTipPin * 0.85);
+          const wz = wzLeg * (1 - blend) + wzPelvis * blend;
+          return [wx, y, wz];
+        });
+
+        return enforceMannequinClearance(mannequin, raw, minClearanceM);
+      }
+
       const centerTheta = isBack ? Math.PI : 0;
 
       if (isSkirt) {
@@ -1429,7 +1866,60 @@ export function buildScenePanelMeshes(
       const wy = 0.015 + (panel.layer === 'lining' ? 0.004 : 0);
       return [wx, wy, wz];
     });
-  });
+  };
+
+  // Pass 1: Build all primary (non-attached) panels first
+  for (const panel of panels) {
+    if (!panel.surfaceAttachment) {
+      meshByPanel.set(panel.name, buildPrimaryPanelMesh(panel));
+    }
+  }
+
+  // Pass 2: Project `attach_to` surface-mounted panels in topological dependency order onto their host 3D surface!
+  const pendingAttached = panels.filter((p) => Boolean(p.surfaceAttachment));
+  let guard = pendingAttached.length + 2;
+  while (pendingAttached.some((p) => !meshByPanel.has(p.name)) && guard-- > 0) {
+    let progressed = false;
+    for (const panel of pendingAttached) {
+      if (meshByPanel.has(panel.name)) continue;
+      const att = panel.surfaceAttachment!;
+      const hostMesh = meshByPanel.get(att.hostPanel);
+      if (!hostMesh) continue;
+      const hostPanel = ir.panels[att.hostPanel];
+      const hostMannequin = hostPanel?.bodyPlacement?.mannequin
+        ? mannequins[hostPanel.bodyPlacement.mannequin] ?? defaultMannequin
+        : defaultMannequin;
+      const getOutwardHint = hostMannequin
+        ? (cx: number, cy: number, cz: number): [number, number, number] => {
+            const n = evaluateMannequinSdf(hostMannequin, cx, cy, cz).normal;
+            // Guard against ellipse polar-angle sign flip very close to the body surface
+            if (hostMannequin.species !== 'canine') {
+              const centerZ =
+                (hostMannequin.colliderProxy.bounds.min.z + hostMannequin.colliderProxy.bounds.max.z) * 0.5;
+              if (n[0] * cx + n[2] * (cz - centerZ) < 0) {
+                return [-n[0], -n[1], -n[2]];
+              }
+            }
+            return n;
+          }
+        : (): [number, number, number] => [0, 1, 0];
+      meshByPanel.set(
+        panel.name,
+        buildSurfaceAttachedPanelMesh(panel, hostMesh, simMeshes?.[panel.name] ?? null, getOutwardHint),
+      );
+      progressed = true;
+    }
+    if (!progressed) break;
+  }
+
+  // Safety fallback if any attached panel's host was missing
+  for (const panel of panels) {
+    if (!meshByPanel.has(panel.name)) {
+      meshByPanel.set(panel.name, buildPrimaryPanelMesh(panel));
+    }
+  }
+
+  return panels.map((p) => meshByPanel.get(p.name)!);
 }
 
 export type { Point2D };

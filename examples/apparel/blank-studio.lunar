@@ -1,0 +1,17 @@
+lunarstitch 0.2;
+
+// Blank Studio canvas with a parametric full-length dress form ready for
+// AI Co-Designer sketch-to-pattern creation or manual pattern drafting.
+project "Blank Studio" {
+  units mm;
+
+  mannequin form_m {
+    preset = female-m;
+    legs = true;
+  }
+
+  material studio_linen {
+    profile = "fabric.linen-medium@1";
+    base_color = "#DDD4C7";
+  }
+}

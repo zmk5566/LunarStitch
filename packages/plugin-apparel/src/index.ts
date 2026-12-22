@@ -20,9 +20,12 @@ import {
   buildDogCoatBack,
   buildDogCollar,
   buildDogNeckCord,
+  buildPocketBagPanel,
   buildSkirtPanel,
   buildSleevePanel,
   buildSplitBodiceFront,
+  buildTrouserPanel,
+  buildWaistbandPanel,
 } from './slopers.ts';
 
 export interface CompiledDart {
@@ -126,6 +129,26 @@ export function apply(ctx: Context): void {
   ctx.lunar.registerShape(
     'dog_neck_cord',
     ({ panelName, properties, x, y }) => buildDogNeckCord(panelName, properties, x, y),
+    ctx,
+  );
+  ctx.lunar.registerShape(
+    'trouser_front',
+    ({ panelName, properties, x, y }) => buildTrouserPanel('front', panelName, properties, x, y),
+    ctx,
+  );
+  ctx.lunar.registerShape(
+    'trouser_back',
+    ({ panelName, properties, x, y }) => buildTrouserPanel('back', panelName, properties, x, y),
+    ctx,
+  );
+  ctx.lunar.registerShape(
+    'waistband',
+    ({ panelName, properties, x, y }) => buildWaistbandPanel(panelName, properties, x, y),
+    ctx,
+  );
+  ctx.lunar.registerShape(
+    'pocket_bag',
+    ({ panelName, properties, x, y }) => buildPocketBagPanel(panelName, properties, x, y),
     ctx,
   );
 

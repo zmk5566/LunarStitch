@@ -224,3 +224,115 @@ test('Draft curve and dart edits propagate into exported SVG/DXF and are callabl
   await runtime.dispose();
 });
 
+test('plugin-pattern-editor supports semantic trouser/waistband/pocket contours and Mirror vs Split cross-panel editing', async () => {
+  const trousersSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'examples/apparel/wide-leg-trousers.lunar'),
+    'utf8',
+  );
+  const runtime = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': trousersSrc },
+    autoCompile: false,
+  });
+  await runtime.ready;
+  const baseRes = await runtime.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(baseRes.ok, true);
+
+  const flBase = runtime.patternEditor!.getBaseContour('front_left')!;
+  const frBase = runtime.patternEditor!.getBaseContour('front_right')!;
+  const blBase = runtime.patternEditor!.getBaseContour('back_left')!;
+  const brBase = runtime.patternEditor!.getBaseContour('back_right')!;
+  const wbBase = runtime.patternEditor!.getBaseContour('waistband')!;
+  const pktBase = runtime.patternEditor!.getBaseContour('hip_pocket')!;
+
+  // 1. Semantic trouser, waistband, and pocket contours with exact cross-panel pairing
+  assert.equal(flBase.nodes.length, 6);
+  assert.equal(frBase.nodes.length, 6);
+  assert.equal(flBase.mirrorPartnerPanel, 'front_right');
+  assert.equal(frBase.mirrorPartnerPanel, 'front_left');
+  assert.equal(blBase.mirrorPartnerPanel, 'back_right');
+  assert.equal(brBase.mirrorPartnerPanel, 'back_left');
+  assert.equal(wbBase.symmetric, true);
+  assert.equal(wbBase.nodes.length, 7);
+  assert.equal(pktBase.symmetric, true);
+  assert.ok(pktBase.segments.some((s) => s.id === 'corner_bl') && pktBase.segments.some((s) => s.id === 'top'));
+
+  // 2. Mirror ON: pulling front_left Hem Out outward (+25mm, +15mm) mirrors front_right Hem Out (-25mm, +15mm)
+  const flHemOut = flBase.nodes.find((n) => n.label === 'Hem Out')!;
+  assert.ok(flHemOut.crossMirrorNodeId, 'Hem Out should have a cross-panel mirror node id');
+  const frHemOutMirrorId = flHemOut.crossMirrorNodeId!;
+  const frHemOutBase = frBase.nodes.find((n) => n.id === frHemOutMirrorId)!;
+  assert.equal(frHemOutBase.label, 'Hem Out');
+
+  let ov = setAnchorNodePosition(
+    flBase,
+    runtime.patternEditor!.getOverrides(),
+    flHemOut.id,
+    flHemOut.baseX + 25,
+    flHemOut.baseY + 15,
+    true,
+    frBase,
+  );
+  assert.equal(ov.panels.front_left.nodes[flHemOut.id].dx, 25);
+  assert.equal(ov.panels.front_left.nodes[flHemOut.id].dy, 15);
+  assert.equal(ov.panels.front_right.nodes[frHemOutMirrorId].dx, -25);
+  assert.equal(ov.panels.front_right.nodes[frHemOutMirrorId].dy, 15);
+
+  // Mirror ON Bézier curve sculpting on front_left outseam_lower mirrors front_right outseam_lower (c1 <-> c2 with -dx)
+  const flOutLower = flBase.segments.find((s) => s.id === 'outseam_lower')!;
+  assert.equal(flOutLower.crossMirrorSegmentId, 'outseam_lower');
+  ov = setSegmentHandlePosition(
+    flBase,
+    ov,
+    'outseam_lower',
+    'c1',
+    flOutLower.baseC1.x + 25 + 18,
+    flOutLower.baseC1.y + 15,
+    true,
+    frBase,
+  );
+  assert.equal(ov.panels.front_left.segments.outseam_lower.dc1x, 18);
+  assert.equal(ov.panels.front_right.segments.outseam_lower.dc2x, -18);
+
+  runtime.patternEditor!.setOverrides(ov);
+  const mirroredRes = await runtime.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(mirroredRes.ok, true);
+  assert.ok(
+    Math.abs(mirroredRes.ir!.panels.front_left.width - mirroredRes.ir!.panels.front_right.width) < 0.5,
+    'Mirrored front_left and front_right widths should stay matched',
+  );
+
+  // 3. Split Mode (mirror=false): editing front_left Hem Out independently creates asymmetric leg without touching front_right!
+  const splitOv = setAnchorNodePosition(
+    flBase,
+    runtime.patternEditor!.getOverrides(),
+    flHemOut.id,
+    flHemOut.baseX + 60,
+    flHemOut.baseY + 40,
+    false,
+    frBase,
+  );
+  assert.equal(splitOv.panels.front_left.nodes[flHemOut.id].dx, 60);
+  assert.equal(splitOv.panels.front_left.nodes[flHemOut.id].dy, 40);
+  // front_right retains its prior (-25, +15) delta untouched!
+  assert.equal(splitOv.panels.front_right.nodes[frHemOutMirrorId].dx, -25);
+  assert.equal(splitOv.panels.front_right.nodes[frHemOutMirrorId].dy, 15);
+
+  // 4. Pocket Draft edit keeps host `attach_guide` path synchronized cleanly
+  const pktTopRight = pktBase.nodes.find((n) => n.label === 'Top Right')!;
+  const pktOv = setAnchorNodePosition(
+    pktBase,
+    splitOv,
+    pktTopRight.id,
+    pktTopRight.baseX + 12,
+    pktTopRight.baseY + 14,
+    true,
+  );
+  runtime.patternEditor!.setOverrides(pktOv);
+  const splitRes = await runtime.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(splitRes.ok, true);
+  assert.ok(splitRes.ir!.panels.front_left.width > splitRes.ir!.panels.front_right.width + 20);
+  assert.ok(splitRes.ir!.paths.__attach_host_hip_pocket_bottom_curve.points.length >= 4);
+
+  await runtime.dispose();
+});
+

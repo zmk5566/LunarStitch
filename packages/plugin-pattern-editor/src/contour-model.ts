@@ -23,6 +23,8 @@ export interface DraftAnchorNode {
   baseY: number;
   /** Paired opposite node id for horizontal L/R symmetry (or own id for centerline nodes). */
   mirrorNodeId?: string;
+  /** Paired opposite node id on `mirrorPartnerPanel` for cross-panel L/R mirror editing. */
+  crossMirrorNodeId?: string;
 }
 
 export interface DraftCurveSegment {
@@ -45,6 +47,8 @@ export interface DraftCurveSegment {
   lengthMm: number;
   /** Paired opposite segment id for horizontal L/R symmetry (or own id for self-symmetric edges). */
   mirrorSegmentId?: string;
+  /** Paired opposite segment id on `mirrorPartnerPanel` for cross-panel L/R mirror editing. */
+  crossMirrorSegmentId?: string;
 }
 
 export interface DraftDartModel {
@@ -69,6 +73,8 @@ export interface PanelDraftContour {
   originY: number;
   seamAllowanceMm: number;
   symmetric: boolean;
+  /** Paired horizontal-mirror panel name on the same drafting sheet (e.g. front_left <-> front_right). */
+  mirrorPartnerPanel?: string;
   nodes: DraftAnchorNode[];
   segments: DraftCurveSegment[];
   compositeEdges: Array<{ name: string; segmentIds: string[] }>;
@@ -407,6 +413,305 @@ function extractRawSegmentsForPanel(panel: CompiledPanel): {
           { id: 'cap_left', edgeName: 'cap_left', aliases: [], label: 'Cap Left', startLabel: 'Cap Crown', points: ne.cap_left, sampleSteps: 14, mirrorSegmentId: 'cap_right' },
           { id: 'underarm_left', edgeName: 'underarm_left', aliases: [], label: 'Underarm Left', startLabel: 'Bicep Left', points: ne.underarm_left, sampleSteps: 10, mirrorSegmentId: 'underarm_right' },
         ],
+      };
+    }
+  }
+
+  if (panel.shape === 'trouser_front' || panel.shape === 'trouser_back') {
+    const req = ['hem', 'outseam', 'waist', 'crotch', 'inseam'];
+    if (req.every((k) => ne[k] && ne[k].length >= 2)) {
+      const isBack = panel.shape === 'trouser_back';
+      const crotchAlias = isBack ? 'crotch_back' : 'crotch_front';
+      const hem = ne.hem;
+      const outseam = ne.outseam;
+      const waist = ne.waist;
+      const crotch = ne.crotch;
+      const inseam = ne.inseam;
+
+      // Determine CCW winding orientation directly from edge endpoints (robust even without metadata)
+      const inOnLeft =
+        distance2D(hem[hem.length - 1], outseam[0]) <= distance2D(hem[hem.length - 1], inseam[0]);
+
+      // Split the composite outseam cleanly at the anatomical Hip Side vertex for authentic tailoring control
+      const inseamMm = Number(panel.metadata?.inseamMm ?? panel.height * 0.68);
+      const riseMm = Number(panel.metadata?.riseMm ?? panel.height * 0.3);
+      const targetHipY = panel.y + inseamMm + Math.min(riseMm * 0.36, 86);
+      let splitIdx = inOnLeft ? 12 : 10;
+      if (outseam.length !== 23) {
+        let bestIdx = Math.max(1, Math.min(outseam.length - 2, Math.floor(outseam.length * 0.55)));
+        let bestDy = Infinity;
+        for (let i = 1; i < outseam.length - 1; i += 1) {
+          const dy = Math.abs(outseam[i].y - targetHipY);
+          if (dy < bestDy) {
+            bestDy = dy;
+            bestIdx = i;
+          }
+        }
+        splitIdx = bestIdx;
+      }
+
+      const canSplitOutseam = outseam.length >= 4 && splitIdx >= 1 && splitIdx <= outseam.length - 2;
+
+      if (inOnLeft) {
+        const segs: RawSegmentSpec[] = [
+          { id: 'hem', edgeName: 'hem', aliases: [], label: 'Hem', startLabel: 'Hem In', points: hem, sampleSteps: 10 },
+        ];
+        if (canSplitOutseam) {
+          segs.push(
+            {
+              id: 'outseam_lower',
+              edgeName: 'outseam_lower',
+              aliases: [],
+              label: 'Outseam Lower',
+              startLabel: 'Hem Out',
+              points: outseam.slice(0, splitIdx + 1),
+              sampleSteps: 12,
+            },
+            {
+              id: 'outseam_upper',
+              edgeName: 'outseam_upper',
+              aliases: [],
+              label: 'Outseam Hip',
+              startLabel: 'Hip Side',
+              points: outseam.slice(splitIdx),
+              sampleSteps: 10,
+            },
+          );
+        } else {
+          segs.push({
+            id: 'outseam',
+            edgeName: 'outseam',
+            aliases: [],
+            label: 'Outseam',
+            startLabel: 'Hem Out',
+            points: outseam,
+            sampleSteps: 18,
+          });
+        }
+        segs.push(
+          { id: 'waist', edgeName: 'waist', aliases: [], label: 'Waist', startLabel: 'Waist Side', points: waist, sampleSteps: 10 },
+          {
+            id: 'crotch',
+            edgeName: 'crotch',
+            aliases: [crotchAlias],
+            label: isBack ? 'Back Rise' : 'Front Rise',
+            startLabel: 'Waist Center',
+            points: crotch,
+            sampleSteps: 16,
+          },
+          { id: 'inseam', edgeName: 'inseam', aliases: [], label: 'Inseam', startLabel: 'Crotch Point', points: inseam, sampleSteps: 14 },
+        );
+        return {
+          symmetric: false,
+          mirrorNodeIndexMap: mirrorMap,
+          compositeEdges: canSplitOutseam
+            ? [{ name: 'outseam', segmentIds: ['outseam_lower', 'outseam_upper'] }]
+            : [],
+          segments: segs,
+        };
+      }
+
+      // Mirrored CCW winding (`!inOnLeft`: front_right / back_left)
+      const segs: RawSegmentSpec[] = [
+        { id: 'hem', edgeName: 'hem', aliases: [], label: 'Hem', startLabel: 'Hem Out', points: hem, sampleSteps: 10 },
+        { id: 'inseam', edgeName: 'inseam', aliases: [], label: 'Inseam', startLabel: 'Hem In', points: inseam, sampleSteps: 14 },
+        {
+          id: 'crotch',
+          edgeName: 'crotch',
+          aliases: [crotchAlias],
+          label: isBack ? 'Back Rise' : 'Front Rise',
+          startLabel: 'Crotch Point',
+          points: crotch,
+          sampleSteps: 16,
+        },
+        { id: 'waist', edgeName: 'waist', aliases: [], label: 'Waist', startLabel: 'Waist Center', points: waist, sampleSteps: 10 },
+      ];
+      if (canSplitOutseam) {
+        segs.push(
+          {
+            id: 'outseam_upper',
+            edgeName: 'outseam_upper',
+            aliases: [],
+            label: 'Outseam Hip',
+            startLabel: 'Waist Side',
+            points: outseam.slice(0, splitIdx + 1),
+            sampleSteps: 10,
+          },
+          {
+            id: 'outseam_lower',
+            edgeName: 'outseam_lower',
+            aliases: [],
+            label: 'Outseam Lower',
+            startLabel: 'Hip Side',
+            points: outseam.slice(splitIdx),
+            sampleSteps: 12,
+          },
+        );
+      } else {
+        segs.push({
+          id: 'outseam',
+          edgeName: 'outseam',
+          aliases: [],
+          label: 'Outseam',
+          startLabel: 'Waist Side',
+          points: outseam,
+          sampleSteps: 18,
+        });
+      }
+      return {
+        symmetric: false,
+        mirrorNodeIndexMap: mirrorMap,
+        compositeEdges: canSplitOutseam
+          ? [{ name: 'outseam', segmentIds: ['outseam_upper', 'outseam_lower'] }]
+          : [],
+        segments: segs,
+      };
+    }
+  }
+
+  if (panel.shape === 'waistband') {
+    const keys = [
+      'bottom_back_right',
+      'bottom_front_right',
+      'bottom_front_left',
+      'bottom_back_left',
+      'right',
+      'top',
+      'left',
+    ];
+    if (keys.every((k) => ne[k] && ne[k].length >= 2)) {
+      pair(0, 4); // Bottom Left <-> Bottom Right
+      pair(1, 3); // Side Seam R <-> Side Seam L
+      pair(2, 2); // Center Front on centerline
+      pair(6, 5); // Top Left <-> Top Right
+      return {
+        symmetric: true,
+        mirrorNodeIndexMap: mirrorMap,
+        compositeEdges: [
+          {
+            name: 'bottom',
+            segmentIds: [
+              'bottom_back_right',
+              'bottom_front_right',
+              'bottom_front_left',
+              'bottom_back_left',
+            ],
+          },
+        ],
+        segments: [
+          { id: 'bottom_back_right', edgeName: 'bottom_back_right', aliases: [], label: 'Waist Back R', startLabel: 'CB Right', points: ne.bottom_back_right, sampleSteps: 8, mirrorSegmentId: 'bottom_back_left' },
+          { id: 'bottom_front_right', edgeName: 'bottom_front_right', aliases: [], label: 'Waist Front R', startLabel: 'Side Seam R', points: ne.bottom_front_right, sampleSteps: 8, mirrorSegmentId: 'bottom_front_left' },
+          { id: 'bottom_front_left', edgeName: 'bottom_front_left', aliases: [], label: 'Waist Front L', startLabel: 'Center Front', points: ne.bottom_front_left, sampleSteps: 8, mirrorSegmentId: 'bottom_front_right' },
+          { id: 'bottom_back_left', edgeName: 'bottom_back_left', aliases: [], label: 'Waist Back L', startLabel: 'Side Seam L', points: ne.bottom_back_left, sampleSteps: 8, mirrorSegmentId: 'bottom_back_right' },
+          { id: 'right', edgeName: 'right', aliases: [], label: 'End Right', startLabel: 'CB Left', points: ne.right, sampleSteps: 6, mirrorSegmentId: 'left' },
+          { id: 'top', edgeName: 'top', aliases: [], label: 'Top Fold', startLabel: 'Top Right', points: ne.top, sampleSteps: 12, mirrorSegmentId: 'top' },
+          { id: 'left', edgeName: 'left', aliases: [], label: 'End Left', startLabel: 'Top Left', points: ne.left, sampleSteps: 6, mirrorSegmentId: 'right' },
+        ],
+      };
+    }
+  }
+
+  if (panel.shape === 'pocket_bag') {
+    const req = ['bottom_curve', 'side_right', 'top', 'side_left'];
+    if (req.every((k) => ne[k] && ne[k].length >= 2)) {
+      const bc = ne.bottom_curve;
+      let minY = Infinity;
+      for (const p of bc) {
+        if (p.y < minY) minY = p.y;
+      }
+      let iBL = -1;
+      let iBR = -1;
+      for (let i = 0; i < bc.length; i += 1) {
+        if (bc[i].y <= minY + 0.08) {
+          if (iBL < 0) iBL = i;
+          iBR = i;
+        }
+      }
+
+      const segs: RawSegmentSpec[] = [];
+      const bottomIds: string[] = [];
+      if (iBL > 0 && iBR < bc.length - 1) {
+        const hasFlat = distance2D(bc[iBL], bc[iBR]) > 0.5;
+        segs.push({
+          id: 'corner_bl',
+          edgeName: 'corner_bl',
+          aliases: [],
+          label: 'Bottom Curve L',
+          startLabel: 'Left Lower',
+          points: bc.slice(0, iBL + 1),
+          sampleSteps: 10,
+          mirrorSegmentId: 'corner_br',
+        });
+        bottomIds.push('corner_bl');
+        if (hasFlat) {
+          segs.push({
+            id: 'bottom_flat',
+            edgeName: 'bottom_flat',
+            aliases: [],
+            label: 'Bottom Edge',
+            startLabel: 'Bottom Left',
+            points: [bc[iBL], bc[iBR]],
+            sampleSteps: 8,
+            mirrorSegmentId: 'bottom_flat',
+          });
+          bottomIds.push('bottom_flat');
+        }
+        segs.push({
+          id: 'corner_br',
+          edgeName: 'corner_br',
+          aliases: [],
+          label: 'Bottom Curve R',
+          startLabel: hasFlat ? 'Bottom Right' : 'Bottom Center',
+          points: bc.slice(iBR),
+          sampleSteps: 10,
+          mirrorSegmentId: 'corner_bl',
+        });
+        bottomIds.push('corner_br');
+      } else {
+        segs.push({
+          id: 'bottom_curve',
+          edgeName: 'bottom_curve',
+          aliases: [],
+          label: 'Bottom Curve',
+          startLabel: 'Bottom Left',
+          points: bc,
+          sampleSteps: 16,
+          mirrorSegmentId: 'bottom_curve',
+        });
+        bottomIds.push('bottom_curve');
+      }
+
+      segs.push(
+        { id: 'side_right', edgeName: 'side_right', aliases: [], label: 'Side Right', startLabel: 'Right Lower', points: ne.side_right, sampleSteps: 10, mirrorSegmentId: 'side_left' },
+        { id: 'top', edgeName: 'top', aliases: [], label: 'Pocket Opening', startLabel: 'Top Right', points: ne.top, sampleSteps: 10, mirrorSegmentId: 'top' },
+        { id: 'side_left', edgeName: 'side_left', aliases: [], label: 'Side Left', startLabel: 'Top Left', points: ne.side_left, sampleSteps: 10, mirrorSegmentId: 'side_right' },
+      );
+
+      const cx = panel.x + panel.width / 2;
+      for (let i = 0; i < segs.length; i += 1) {
+        const pi = segs[i].points[0];
+        let bestJ = i;
+        let bestDist = Infinity;
+        for (let j = 0; j < segs.length; j += 1) {
+          const pj = segs[j].points[0];
+          const d = Math.hypot((cx - (pi.x - cx)) - pj.x, pi.y - pj.y);
+          if (d < bestDist) {
+            bestDist = d;
+            bestJ = j;
+          }
+        }
+        if (bestDist < 2.5) pair(i, bestJ);
+      }
+
+      return {
+        symmetric: true,
+        mirrorNodeIndexMap: mirrorMap,
+        compositeEdges: [
+          { name: 'bottom_curve', segmentIds: bottomIds },
+          { name: 'curve', segmentIds: bottomIds },
+          { name: 'outer_stitch', segmentIds: ['side_left', ...bottomIds, 'side_right'] },
+        ],
+        segments: segs,
       };
     }
   }
@@ -824,7 +1129,157 @@ function prunePanelOverride(ov: PatternDraftOverrides, panelName: string): void 
 }
 
 /**
- * Pure helper: updates an anchor vertex delta (optionally mirroring across L/R symmetry).
+ * Automatically pairs horizontally mirrored sibling panels (e.g. `front_left <-> front_right`,
+ * `back_left <-> back_right`, `bodice_front_left <-> bodice_front_right`, `sleeve_left <-> sleeve_right`)
+ * and annotates every anchor node and segment with its exact cross-panel mirror mate.
+ */
+export function attachCrossPanelMirrors(
+  contoursByPanel: Map<string, PanelDraftContour>,
+  ir: LunarIr,
+): void {
+  const panelNames = Array.from(contoursByPanel.keys());
+  const paired = new Set<string>();
+
+  const swapLeftRightName = (name: string): string | null => {
+    if (/(^|_)left(_|$)/.test(name)) {
+      return name.replace(/(^|_)left(_|$)/, '$1right$2');
+    }
+    if (/(^|_)right(_|$)/.test(name)) {
+      return name.replace(/(^|_)right(_|$)/, '$1left$2');
+    }
+    return null;
+  };
+
+  const shapesCompatible = (sA: string, sB: string): boolean => {
+    if (sA === sB) return true;
+    if (
+      (sA === 'bodice_front_left' && sB === 'bodice_front_right') ||
+      (sA === 'bodice_front_right' && sB === 'bodice_front_left')
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const tryLinkPair = (nameA: string, nameB: string): boolean => {
+    if (nameA === nameB || paired.has(nameA) || paired.has(nameB)) return false;
+    const cA = contoursByPanel.get(nameA);
+    const cB = contoursByPanel.get(nameB);
+    if (!cA || !cB) return false;
+    if (cA.nodes.length === 0 || cA.nodes.length !== cB.nodes.length) return false;
+
+    const span = (nodes: DraftAnchorNode[]) => {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const n of nodes) {
+        if (n.baseX < minX) minX = n.baseX;
+        if (n.baseX > maxX) maxX = n.baseX;
+        if (n.baseY < minY) minY = n.baseY;
+        if (n.baseY > maxY) maxY = n.baseY;
+      }
+      return { minX, maxX, minY, maxY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) };
+    };
+
+    const sA = span(cA.nodes);
+    const sB = span(cB.nodes);
+    if (Math.abs(sA.w - sB.w) > Math.max(25, sA.w * 0.12)) return false;
+    if (Math.abs(sA.h - sB.h) > Math.max(25, sA.h * 0.12)) return false;
+
+    const tol = Math.max(12, Math.max(sA.w, sA.h) * 0.045);
+    const aToB = new Map<string, string>();
+    const bToA = new Map<string, string>();
+    const usedB = new Set<string>();
+
+    for (const nA of cA.nodes) {
+      const targetBX = sB.minX + (sA.w - (nA.baseX - sA.minX)) * (sB.w / sA.w);
+      const targetBY = sB.minY + (nA.baseY - sA.minY) * (sB.h / sA.h);
+      let best: DraftAnchorNode | null = null;
+      let bestDist = Infinity;
+      for (const nB of cB.nodes) {
+        if (usedB.has(nB.id)) continue;
+        const d = Math.hypot(nB.baseX - targetBX, nB.baseY - targetBY);
+        if (d < bestDist) {
+          bestDist = d;
+          best = nB;
+        }
+      }
+      if (!best || bestDist > tol) return false;
+      usedB.add(best.id);
+      aToB.set(nA.id, best.id);
+      bToA.set(best.id, nA.id);
+    }
+
+    // Complete 1-to-1 mirrored vertex bijection confirmed!
+    cA.mirrorPartnerPanel = cB.panelName;
+    cB.mirrorPartnerPanel = cA.panelName;
+    for (const nA of cA.nodes) {
+      nA.crossMirrorNodeId = aToB.get(nA.id);
+    }
+    for (const nB of cB.nodes) {
+      nB.crossMirrorNodeId = bToA.get(nB.id);
+    }
+
+    // Match segments under horizontal reflection (reverses CCW orientation: start <-> end)
+    for (const segA of cA.segments) {
+      const mStart = aToB.get(segA.startNodeId);
+      const mEnd = aToB.get(segA.endNodeId);
+      if (!mStart || !mEnd) continue;
+      const segB = cB.segments.find(
+        (s) => s.startNodeId === mEnd && s.endNodeId === mStart,
+      );
+      if (segB) {
+        segA.crossMirrorSegmentId = segB.id;
+        segB.crossMirrorSegmentId = segA.id;
+      }
+    }
+
+    paired.add(nameA);
+    paired.add(nameB);
+    return true;
+  };
+
+  // Pass 1: Explicit left/right name swaps with compatible shapes
+  for (const nameA of panelNames) {
+    if (paired.has(nameA)) continue;
+    const pA = ir.panels[nameA];
+    if (!pA) continue;
+    const swapped = swapLeftRightName(nameA);
+    if (swapped && ir.panels[swapped] && shapesCompatible(pA.shape, ir.panels[swapped].shape)) {
+      tryLinkPair(nameA, swapped);
+    }
+  }
+
+  // Pass 2: Explicit opposite-side pairs for split bodices & trousers (even with custom names)
+  for (let i = 0; i < panelNames.length; i += 1) {
+    const nameA = panelNames[i];
+    if (paired.has(nameA)) continue;
+    const pA = ir.panels[nameA];
+    if (!pA) continue;
+    for (let j = i + 1; j < panelNames.length; j += 1) {
+      const nameB = panelNames[j];
+      if (paired.has(nameB)) continue;
+      const pB = ir.panels[nameB];
+      if (!pB) continue;
+      const isSplitBodicePair =
+        (pA.shape === 'bodice_front_left' && pB.shape === 'bodice_front_right') ||
+        (pA.shape === 'bodice_front_right' && pB.shape === 'bodice_front_left');
+      const isOppositeTrouserPair =
+        (pA.shape === 'trouser_front' || pA.shape === 'trouser_back') &&
+        pA.shape === pB.shape &&
+        ((pA.metadata?.side === 'left' && pB.metadata?.side === 'right') ||
+          (pA.metadata?.side === 'right' && pB.metadata?.side === 'left'));
+      if (isSplitBodicePair || isOppositeTrouserPair) {
+        if (tryLinkPair(nameA, nameB)) break;
+      }
+    }
+  }
+}
+
+/**
+ * Pure helper: updates an anchor vertex delta (optionally mirroring across intra-panel
+ * AND/OR cross-panel L/R symmetry when `mirrorSymmetry` is enabled).
  */
 export function setAnchorNodePosition(
   baseContour: PanelDraftContour,
@@ -833,6 +1288,7 @@ export function setAnchorNodePosition(
   targetLocalX: number,
   targetLocalY: number,
   mirrorSymmetry: boolean,
+  partnerBaseContour?: PanelDraftContour | null,
 ): PatternDraftOverrides {
   const next = cloneDraftOverrides(overrides);
   const node = baseContour.nodes.find((n) => n.id === nodeId);
@@ -852,13 +1308,33 @@ export function setAnchorNodePosition(
     else panelOv.nodes[node.mirrorNodeId] = { dx: mdx, dy };
   }
 
+  // Cross-panel horizontal mirror sync (e.g. front_left <-> front_right, sleeve_left <-> sleeve_right)
+  if (mirrorSymmetry && partnerBaseContour && node.crossMirrorNodeId) {
+    const partnerOv = ensurePanelOverride(next, partnerBaseContour.panelName);
+    const cdx = round2(-dx);
+    if (isZeroDelta(cdx, dy)) delete partnerOv.nodes[node.crossMirrorNodeId];
+    else partnerOv.nodes[node.crossMirrorNodeId] = { dx: cdx, dy };
+
+    // If the active piece is ALSO internally symmetric (e.g. sleeve_left <-> sleeve_right),
+    // mirror the intra-panel mate onto the partner panel as well so both pieces stay identical!
+    if (baseContour.symmetric && node.mirrorNodeId && node.mirrorNodeId !== node.id) {
+      const intraMate = baseContour.nodes.find((n) => n.id === node.mirrorNodeId);
+      if (intraMate?.crossMirrorNodeId && intraMate.crossMirrorNodeId !== node.crossMirrorNodeId) {
+        if (isZeroDelta(dx, dy)) delete partnerOv.nodes[intraMate.crossMirrorNodeId];
+        else partnerOv.nodes[intraMate.crossMirrorNodeId] = { dx, dy };
+      }
+    }
+    prunePanelOverride(next, partnerBaseContour.panelName);
+  }
+
   prunePanelOverride(next, baseContour.panelName);
   return next;
 }
 
 /**
  * Pure helper: updates a cubic Bézier tangent handle (`c1` or `c2`) on a segment,
- * automatically marking straight edges as curved and optionally mirroring across L/R symmetry.
+ * automatically marking straight edges as curved and optionally mirroring across
+ * intra-panel and/or cross-panel L/R symmetry.
  */
 export function setSegmentHandlePosition(
   baseContour: PanelDraftContour,
@@ -868,6 +1344,7 @@ export function setSegmentHandlePosition(
   targetLocalX: number,
   targetLocalY: number,
   mirrorSymmetry: boolean,
+  partnerBaseContour?: PanelDraftContour | null,
 ): PatternDraftOverrides {
   const next = cloneDraftOverrides(overrides);
   const seg = baseContour.segments.find((s) => s.id === segmentId);
@@ -937,6 +1414,67 @@ export function setSegmentHandlePosition(
         panelOv.segments[mirrorId] = mateOv;
       }
     }
+  }
+
+  // Cross-panel horizontal mirror sync (reversed CCW direction: c1 <-> c2 with (-dx, +dy))
+  if (mirrorSymmetry && partnerBaseContour && seg.crossMirrorSegmentId) {
+    const partnerOv = ensurePanelOverride(next, partnerBaseContour.panelName);
+    const pSeg = partnerBaseContour.segments.find((s) => s.id === seg.crossMirrorSegmentId);
+    if (pSeg) {
+      const pSegOv = partnerOv.segments[pSeg.id] ?? {
+        dc1x: 0,
+        dc1y: 0,
+        dc2x: 0,
+        dc2y: 0,
+        curved: pSeg.curved,
+      };
+      if (handleSlot === 'c1') {
+        pSegOv.dc2x = round2(-dValX);
+        pSegOv.dc2y = dValY;
+      } else {
+        pSegOv.dc1x = round2(-dValX);
+        pSegOv.dc1y = dValY;
+      }
+      // If active segment is also self-symmetric (e.g. cuff on sleeve_left <-> sleeve_right), mirror both slots
+      if (baseContour.symmetric && seg.mirrorSegmentId === segmentId) {
+        if (handleSlot === 'c1') {
+          pSegOv.dc1x = dValX;
+          pSegOv.dc1y = dValY;
+        } else {
+          pSegOv.dc2x = dValX;
+          pSegOv.dc2y = dValY;
+        }
+      }
+      pSegOv.curved = true;
+      partnerOv.segments[pSeg.id] = pSegOv;
+    }
+
+    if (baseContour.symmetric && seg.mirrorSegmentId && seg.mirrorSegmentId !== segmentId) {
+      const intraMate = baseContour.segments.find((s) => s.id === seg.mirrorSegmentId);
+      const pIntra = intraMate?.crossMirrorSegmentId
+        ? partnerBaseContour.segments.find((s) => s.id === intraMate.crossMirrorSegmentId)
+        : undefined;
+      if (pIntra && pIntra.id !== seg.crossMirrorSegmentId) {
+        const pIntraOv = partnerOv.segments[pIntra.id] ?? {
+          dc1x: 0,
+          dc1y: 0,
+          dc2x: 0,
+          dc2y: 0,
+          curved: pIntra.curved,
+        };
+        if (handleSlot === 'c1') {
+          pIntraOv.dc1x = dValX;
+          pIntraOv.dc1y = dValY;
+        } else {
+          pIntraOv.dc2x = dValX;
+          pIntraOv.dc2y = dValY;
+        }
+        pIntraOv.curved = true;
+        partnerOv.segments[pIntra.id] = pIntraOv;
+      }
+    }
+
+    prunePanelOverride(next, partnerBaseContour.panelName);
   }
 
   prunePanelOverride(next, baseContour.panelName);
@@ -1119,6 +1657,36 @@ export function applyDraftOverridesToIr(ir: LunarIr, overrides: PatternDraftOver
           if (kept.length >= 2) {
             pathObj.points = kept;
           }
+        }
+      }
+    }
+
+    // 3b. Re-sync auto-synthesized `attach_guide` stitch marks on host panels when an attached patch/pocket is drafted!
+    if (panel.surfaceAttachment) {
+      const att = panel.surfaceAttachment;
+      const host = ir.panels[att.hostPanel];
+      if (host) {
+        const patchBounds = boundsOfPointSets([panel.sewOutline ?? panel.outline]);
+        const pCx = (patchBounds.minX + patchBounds.maxX) * 0.5;
+        const pCy = (patchBounds.minY + patchBounds.maxY) * 0.5;
+        const hostOriginX = host.x + att.xMm;
+        const hostOriginY = host.y + att.yMm;
+        const rotRad = ((att.rotationDeg ?? 0) * Math.PI) / 180;
+        const cosR = Math.cos(rotRad);
+        const sinR = Math.sin(rotRad);
+        for (const pathObj of Object.values(ir.paths)) {
+          if (pathObj.kind !== 'attach_guide' || pathObj.metadata?.attachedPanel !== panelName) continue;
+          const edgeName = String(pathObj.metadata?.attachedEdge ?? '');
+          const edgePts = newNamedEdges[edgeName];
+          if (!edgePts || edgePts.length < 2) continue;
+          pathObj.points = edgePts.map((pt) => {
+            const dx = pt.x - pCx;
+            const dy = pt.y - pCy;
+            return {
+              x: Number((hostOriginX + dx * cosR - dy * sinR).toFixed(3)),
+              y: Number((hostOriginY + dx * sinR + dy * cosR).toFixed(3)),
+            };
+          });
         }
       }
     }

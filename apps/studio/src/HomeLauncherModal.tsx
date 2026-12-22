@@ -375,6 +375,15 @@ export function HomeLauncherModal({
                 <button
                   type="button"
                   className="home-quiet-btn"
+                  data-new-blank-btn="true"
+                  onClick={() => handleChooseExample('blank')}
+                  title="Start a clean Blank Studio canvas for AI sketch-to-pattern creation"
+                >
+                  + Blank Canvas
+                </button>
+                <button
+                  type="button"
+                  className="home-quiet-btn"
                   onClick={() => {
                     onChangeMode('onboarding');
                     setOnboardingStep(0);

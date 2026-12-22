@@ -18,6 +18,7 @@ export type AstExpression =
   | { kind: 'identifier'; name: string }
   | { kind: 'number'; value: number; unit: string }
   | { kind: 'reference'; name: string }
+  | { kind: 'list'; items: AstExpression[] }
   | { kind: 'binary'; operator: '+' | '-' | '*' | '/'; left: AstExpression; right: AstExpression };
 
 export interface AstBlock {
@@ -111,7 +112,7 @@ export function tokenizeLunar(source: string): Token[] {
       continue;
     }
 
-    if ('{}();=+-*/'.includes(rest[0])) {
+    if ('{}()[],;=+-*/'.includes(rest[0])) {
       tokens.push({ type: 'symbol', value: rest[0], ...start });
       advance(rest[0]);
       continue;
@@ -203,6 +204,29 @@ export function parseLunar(source: string): LunarAst {
   return ast;
 
   function parsePropertyValue(): AstExpression {
+    if (match('[')) {
+      take();
+      const items: AstExpression[] = [];
+      if (!match(']')) {
+        while (true) {
+          if (current().type === 'string') {
+            items.push({ kind: 'string', value: String(take().value) });
+          } else if (current().type === 'identifier') {
+            items.push({ kind: 'identifier', name: String(take().value) });
+          } else {
+            items.push(parseExpression());
+          }
+          if (match(',')) {
+            take();
+            if (match(']')) break;
+          } else {
+            break;
+          }
+        }
+      }
+      expect(']');
+      return { kind: 'list', items };
+    }
     if (current().type === 'string') {
       return { kind: 'string', value: String(take().value) };
     }
@@ -257,6 +281,14 @@ export function evaluateExpression(
     return quantityFromLiteral(expression.value, expression.unit);
   }
   if (expression.kind === 'string') return expression.value;
+  if (expression.kind === 'list') {
+    return expression.items
+      .map((item) => {
+        const v = evaluateExpression(item, environment, resolving);
+        return typeof v === 'string' ? v : String(v.value);
+      })
+      .join(',');
+  }
   if (expression.kind === 'identifier') {
     if (expression.name in environment) {
       return evaluateExpression({ kind: 'reference', name: expression.name }, environment, resolving);

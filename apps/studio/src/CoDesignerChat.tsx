@@ -22,7 +22,7 @@ import {
 } from './dsh-bridge-client.ts';
 import { linearRgbToHex } from './source-patcher.ts';
 
-export type ChatAttachmentKind = 'image' | 'dxf' | 'stl' | 'lunar' | 'text' | 'file';
+export type ChatAttachmentKind = 'image' | 'svg' | 'dxf' | 'stl' | 'lunar' | 'text' | 'file';
 
 export interface ChatAttachment {
   id: string;
@@ -31,6 +31,8 @@ export interface ChatAttachment {
   sizeBytes: number;
   kind: ChatAttachmentKind;
   dataUrl?: string;
+  /** Rasterized PNG data URL used for vision APIs that do not accept image/svg+xml directly. */
+  visionDataUrl?: string;
   textPreview?: string;
   file?: File;
   width?: number;
@@ -87,7 +89,7 @@ const PROVIDER_DEFAULTS: Record<
   dsh: {
     label: 'DSH',
     baseUrl: 'https://api.deepseek.com/anthropic',
-    model: 'deepseek-chat',
+    model: 'deepseek-flash',
     requiresKey: false,
   },
   builtin: {
@@ -99,7 +101,7 @@ const PROVIDER_DEFAULTS: Record<
   deepseek: {
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
-    model: 'deepseek-chat',
+    model: 'deepseek-flash',
     requiresKey: true,
   },
   openai: {
@@ -264,7 +266,8 @@ function saveLlmSettings(settings: LlmConnectionSettings): void {
 
 function classifyAttachment(file: File): ChatAttachmentKind {
   const lower = file.name.toLowerCase();
-  if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg)$/.test(lower)) return 'image';
+  if (file.type === 'image/svg+xml' || lower.endsWith('.svg')) return 'svg';
+  if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/.test(lower)) return 'image';
   if (lower.endsWith('.dxf')) return 'dxf';
   if (lower.endsWith('.stl')) return 'stl';
   if (lower.endsWith('.lunar')) return 'lunar';
@@ -295,27 +298,116 @@ function readImageDimensions(dataUrl: string): Promise<{ width: number; height: 
   });
 }
 
+function rasterizeSvgToPng(
+  svgDataUrl: string,
+  maxSide = 1024,
+): Promise<{ pngDataUrl: string; width: number; height: number } | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const natW = img.naturalWidth || 640;
+      const natH = img.naturalHeight || 640;
+      const scale = Math.min(1, maxSide / Math.max(natW, natH));
+      const w = Math.max(1, Math.round(natW * scale));
+      const h = Math.max(1, Math.round(natH * scale));
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve({ pngDataUrl: canvas.toDataURL('image/png'), width: natW, height: natH });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = svgDataUrl;
+  });
+}
+
+function downscaleImageForVision(
+  dataUrl: string,
+  maxSide = 1280,
+): Promise<{ visionDataUrl: string; width: number; height: number } | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const natW = img.naturalWidth || 640;
+      const natH = img.naturalHeight || 640;
+      if (Math.max(natW, natH) <= maxSide && dataUrl.length <= 450_000) {
+        resolve({ visionDataUrl: dataUrl, width: natW, height: natH });
+        return;
+      }
+      const scale = Math.min(1, maxSide / Math.max(natW, natH));
+      const w = Math.max(1, Math.round(natW * scale));
+      const h = Math.max(1, Math.round(natH * scale));
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve({ visionDataUrl: dataUrl, width: natW, height: natH });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve({ visionDataUrl: canvas.toDataURL('image/jpeg', 0.86), width: natW, height: natH });
+      } catch {
+        resolve({ visionDataUrl: dataUrl, width: natW, height: natH });
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+
 async function fileToAttachment(file: File): Promise<ChatAttachment> {
   const kind = classifyAttachment(file);
   const att: ChatAttachment = {
     id: uid('att'),
     name: file.name,
-    mimeType: file.type || 'application/octet-stream',
+    mimeType: file.type || (kind === 'svg' ? 'image/svg+xml' : 'application/octet-stream'),
     sizeBytes: file.size,
     kind,
     file,
   };
-  if (kind === 'image') {
+  if (kind === 'svg') {
+    const rawSvg = await file.text();
+    att.textPreview = rawSvg.slice(0, 6000);
+    const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(rawSvg)}`;
+    att.dataUrl = svgDataUrl;
+    const raster = await rasterizeSvgToPng(svgDataUrl);
+    if (raster) {
+      att.visionDataUrl = raster.pngDataUrl;
+      att.width = raster.width;
+      att.height = raster.height;
+    }
+  } else if (kind === 'image') {
     const dataUrl = await readFileAsDataUrl(file);
     att.dataUrl = dataUrl;
-    const dims = await readImageDimensions(dataUrl);
-    if (dims) {
-      att.width = dims.width;
-      att.height = dims.height;
+    const scaled = await downscaleImageForVision(dataUrl, 1280);
+    if (scaled) {
+      att.visionDataUrl = scaled.visionDataUrl;
+      att.width = scaled.width;
+      att.height = scaled.height;
+    } else {
+      att.visionDataUrl = dataUrl;
+      const dims = await readImageDimensions(dataUrl);
+      if (dims) {
+        att.width = dims.width;
+        att.height = dims.height;
+      }
     }
   } else if (kind === 'lunar' || kind === 'text' || kind === 'dxf') {
     const rawText = await file.text();
-    att.textPreview = rawText.slice(0, 4000);
+    att.textPreview = rawText.slice(0, 6000);
   }
   return att;
 }
@@ -689,8 +781,9 @@ export function CoDesignerChat({
           const combinedText = [msg.text, fileNotes].filter(Boolean).join('\n\n');
           if (combinedText) blocks.push({ type: 'text', text: combinedText });
           for (const att of msg.attachments ?? []) {
-            if (att.kind === 'image' && att.dataUrl) {
-              const imgBlock = parseImageDataUrl(att.dataUrl);
+            const vUrl = att.visionDataUrl ?? (att.kind === 'image' ? att.dataUrl : undefined);
+            if ((att.kind === 'image' || att.kind === 'svg') && vUrl) {
+              const imgBlock = parseImageDataUrl(vUrl);
               if (imgBlock) blocks.push(imgBlock);
             }
           }
@@ -711,8 +804,9 @@ export function CoDesignerChat({
       const currentCombined = [userText, currentFileNotes].filter(Boolean).join('\n\n');
       if (currentCombined) currentBlocks.push({ type: 'text', text: currentCombined });
       for (const att of attachments) {
-        if (att.kind === 'image' && att.dataUrl) {
-          const imgBlock = parseImageDataUrl(att.dataUrl);
+        const vUrl = att.visionDataUrl ?? (att.kind === 'image' ? att.dataUrl : undefined);
+        if ((att.kind === 'image' || att.kind === 'svg') && vUrl) {
+          const imgBlock = parseImageDataUrl(vUrl);
           if (imgBlock) currentBlocks.push(imgBlock);
         }
       }
@@ -786,8 +880,9 @@ export function CoDesignerChat({
           const combinedText = [msg.text, fileNotes].filter(Boolean).join('\n\n');
           if (combinedText) parts.push({ type: 'text', text: combinedText });
           for (const att of msg.attachments ?? []) {
-            if (att.kind === 'image' && att.dataUrl) {
-              parts.push({ type: 'image_url', image_url: { url: att.dataUrl } });
+            const vUrl = att.visionDataUrl ?? (att.kind === 'image' ? att.dataUrl : undefined);
+            if ((att.kind === 'image' || att.kind === 'svg') && vUrl) {
+              parts.push({ type: 'image_url', image_url: { url: vUrl } });
             }
           }
           apiMessages.push({
@@ -808,8 +903,9 @@ export function CoDesignerChat({
       const currentCombined = [userText, currentFileNotes].filter(Boolean).join('\n\n');
       if (currentCombined) currentParts.push({ type: 'text', text: currentCombined });
       for (const att of attachments) {
-        if (att.kind === 'image' && att.dataUrl) {
-          currentParts.push({ type: 'image_url', image_url: { url: att.dataUrl } });
+        const vUrl = att.visionDataUrl ?? (att.kind === 'image' ? att.dataUrl : undefined);
+        if ((att.kind === 'image' || att.kind === 'svg') && vUrl) {
+          currentParts.push({ type: 'image_url', image_url: { url: vUrl } });
         }
       }
       apiMessages.push({
@@ -1108,23 +1204,40 @@ export function CoDesignerChat({
       }
     }
 
-    // 8. Multimodal attachment summary (images / reference files)
+    // 8. Multimodal attachment summary (images / SVGs / reference files)
     if (attachments.length > 0) {
       const imgCount = attachments.filter((a) => a.kind === 'image').length;
-      const otherNames = attachments.filter((a) => a.kind !== 'image').map((a) => a.name);
+      const svgAtts = attachments.filter((a) => a.kind === 'svg');
+      const otherNames = attachments
+        .filter((a) => a.kind !== 'image' && a.kind !== 'svg')
+        .map((a) => a.name);
       const parts: string[] = [];
+      if (svgAtts.length > 0) {
+        const svgSummaries = svgAtts.map((s) => {
+          const pathCount = (
+            s.textPreview?.match(/<(?:path|polygon|polyline|rect|circle|ellipse)\b/gi) ?? []
+          ).length;
+          const vb = s.textPreview?.match(/viewBox=["']([^"']+)["']/i)?.[1];
+          return `**${s.name}** (${pathCount} vector shapes${vb ? `, viewBox ${vb}` : ''})`;
+        });
+        parts.push(
+          isZh
+            ? `已读取 SVG 矢量设计：${svgSummaries.join('、')}。连接 LLM Agent Harness 或视觉模型后即可直接按其中的矢量轮廓协同改版。`
+            : `Read SVG vector attachment${svgAtts.length > 1 ? 's' : ''}: ${svgSummaries.join(', ')}. Connect an LLM Agent Harness or vision model in **⚙** to iterate directly from these vector contours.`,
+        );
+      }
       if (imgCount > 0) {
         parts.push(
           isZh
-            ? `已收到 **${imgCount} 张参考图/视图截图**。当前内置本地模式支持版型参数微调、配色切换与合体度试算；如果你希望 AI 直接看图分析廓形与风格细节，点右上角 **⚙** 填入 DeepSeek / OpenAI / 本地 Ollama 视觉模型即可开启多模态看图对话。`
-            : `Received **${imgCount} image attachment${imgCount > 1 ? 's' : ''}**. Built-in local mode handles fit diagnostics, pattern ease tweaks, and material color swaps; to run full vision critique on uploaded photos/sketches, click **⚙** above to connect OpenAI, DeepSeek, or local Ollama vision.`,
+            ? `已收到 **${imgCount} 张参考图/手稿**。当前内置本地模式支持版型参数微调、配色切换与合体度试算；点右上角 **⚙** 连接多模态模型即可直接看图分析手稿与廓形。`
+            : `Received **${imgCount} image/sketch attachment${imgCount > 1 ? 's' : ''}**. Connect a vision-capable model in **⚙** to inspect sketches and adjust the pattern from visual references.`,
         );
       }
       if (otherNames.length > 0) {
         parts.push(
           isZh
-            ? `已附加文件：${otherNames.join('、')}。如果是 \`.dxf\` 纸样或 \`.stl\` 内撑模具，可直接点击附件上的 **Load into Studio** 载入工作区。`
-            : `Attached files: ${otherNames.join(', ')}. For \`.dxf\` patterns or \`.stl\` forms, click **Load into Studio** right on the file pill.`,
+            ? `已附加文件：${otherNames.join('、')}。如果是 \`.dxf\` 纸样或 \`.stl\` 挂件/模具，可直接点击附件上的 **Load / Pin / Form** 载入工作区。`
+            : `Attached files: ${otherNames.join(', ')}. For \`.dxf\` patterns or \`.stl\` meshes, click **Load / Pin / Form** right on the file pill.`,
         );
       }
       return {
@@ -1215,6 +1328,7 @@ export function CoDesignerChat({
               kind: a.kind,
               mimeType: a.mimeType,
               textPreview: a.textPreview,
+              visionDataUrl: a.visionDataUrl ?? (a.kind === 'image' ? a.dataUrl : undefined),
             })),
             onStatus: (statusTxt) => setLiveStatusText(statusTxt),
             onToolStart: (cmd) => {
@@ -1529,7 +1643,7 @@ export function CoDesignerChat({
                       id="dsh-model"
                       value={settings.model}
                       onChange={(e) => updateSettings({ model: e.target.value })}
-                      placeholder="deepseek-chat"
+                      placeholder="deepseek-flash"
                     />
                   </div>
                   <div className="control-stack">
@@ -1586,7 +1700,7 @@ export function CoDesignerChat({
                   placeholder={
                     settings.provider === 'anthropic'
                       ? 'claude-sonnet-4-20250514'
-                      : 'deepseek-chat / gpt-4o-mini'
+                      : 'deepseek-flash / gpt-4o-mini'
                   }
                 />
               </div>
@@ -1619,8 +1733,8 @@ export function CoDesignerChat({
             <div className="chat-empty-mark">✦</div>
             <p className="chat-empty-title">Atelier Co-Designer</p>
             <p className="chat-empty-sub">
-              Discuss silhouette, fit, fabrics, or drop reference photos, sketches, <code>.dxf</code>{' '}
-              patterns, or <code>.stl</code> forms here.
+              Discuss silhouette, fit, fabrics, or drop sketches, <code>.svg</code> /{' '}
+              <code>.dxf</code> patterns, or <code>.stl</code> forms here.
             </p>
             <div className="chat-starter-grid">
               {starterChips.map((chip) => (
@@ -1645,7 +1759,7 @@ export function CoDesignerChat({
                   {msg.attachments && msg.attachments.length > 0 && (
                     <div className="chat-msg-attachments">
                       {msg.attachments.map((att) =>
-                        att.kind === 'image' && att.dataUrl ? (
+                        (att.kind === 'image' || att.kind === 'svg') && att.dataUrl ? (
                           <button
                             key={att.id}
                             type="button"
@@ -1832,7 +1946,7 @@ export function CoDesignerChat({
           <div className="chat-pending-strip" aria-label="Pending attachments">
             {pendingAttachments.map((att) => (
               <div key={att.id} className="chat-pending-chip">
-                {att.kind === 'image' && att.dataUrl ? (
+                {(att.kind === 'image' || att.kind === 'svg') && att.dataUrl ? (
                   <img src={att.dataUrl} alt={att.name} className="chat-pending-thumb" />
                 ) : (
                   <span className="chat-file-ext">{att.kind.toUpperCase()}</span>
@@ -1877,7 +1991,7 @@ export function CoDesignerChat({
               ref={fileInputRef}
               type="file"
               multiple
-              accept="image/*,.dxf,.stl,.lunar,.json,.txt,.md,.pdf"
+              accept="image/*,.svg,.dxf,.stl,.lunar,.json,.txt,.md,.pdf"
               style={{ display: 'none' }}
               onChange={(e) => {
                 if (e.target.files?.length) {
@@ -1890,7 +2004,7 @@ export function CoDesignerChat({
               type="button"
               className="chat-tool-btn"
               onClick={() => fileInputRef.current?.click()}
-              title="Attach images, reference PDFs, DXF patterns, or STL forms (multiple allowed)"
+              title="Attach sketches, images, SVG/DXF patterns, or STL forms (multiple allowed)"
             >
               + Attach
             </button>
@@ -1918,7 +2032,7 @@ export function CoDesignerChat({
         <div className="chat-drop-overlay" aria-hidden="true">
           <div className="chat-drop-box">
             <strong>Drop to attach</strong>
-            <span>Reference images · DXF patterns · STL forms · Notes</span>
+            <span>Sketches & photos · SVG / DXF patterns · STL forms · Notes</span>
           </div>
         </div>
       )}

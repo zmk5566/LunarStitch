@@ -35,8 +35,11 @@ import {
   type LunarIr,
   type LunarService,
   type NestingPlacement,
+  type PanelAttachmentMode,
+  type PanelAttachmentSide,
   type PanelBodyPlacement,
   type PanelReinforcementKind,
+  type PanelSurfaceAttachment,
   type ParsedBlock,
   type Quantity,
   type ResolvedMaterial,
@@ -206,6 +209,10 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
 
   // Panels (shape compilation delegated to ctx.lunar shape plugins)
   const panels: Record<string, CompiledPanel> = {};
+  const pendingAttachments: Array<{
+    panelName: string;
+    props: Record<string, ResolvedPropertyValue>;
+  }> = [];
   for (const block of grouped.get('panel') ?? []) {
     const props = block.properties;
     const materialName = nonEmptyText(props.material, `panel ${block.name}.material`);
@@ -239,6 +246,9 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
     const reinforcement = compilePanelReinforcement(props, block.name);
     const edgeFinish = compilePanelEdgeFinish(props, block.name);
     const gussetFold = compilePanelGussetFold(props, block.name);
+    if (props.attach_to !== undefined) {
+      pendingAttachments.push({ panelName: block.name, props });
+    }
     const panel: CompiledPanel = {
       name: block.name,
       shape: shapeName,
@@ -267,6 +277,140 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
       ...(shapeResult.metadata ? { metadata: shapeResult.metadata } : {}),
     };
     panels[panel.name] = panel;
+  }
+
+  // Resolve & validate first-class surface-mounted patch attachments (`attach_to = <host_panel>`)
+  for (const item of pendingAttachments) {
+    const panel = panels[item.panelName];
+    const props = item.props;
+    const hostName = nonEmptyText(props.attach_to, `panel ${panel.name}.attach_to`);
+    const host = panels[hostName];
+    if (!host) {
+      throw new Error(`panel ${panel.name}.attach_to references unknown host panel '${hostName}'`);
+    }
+    if (host.name === panel.name) {
+      throw new Error(`panel '${panel.name}' cannot attach_to itself`);
+    }
+    const side = oneOf(
+      String(props.attach_side ?? 'outer').toLowerCase(),
+      ['outer', 'inner'] as const,
+      `${panel.name}.attach_side`,
+    ) as PanelAttachmentSide;
+    const mode = oneOf(
+      String(props.attach_mode ?? 'drape').toLowerCase(),
+      ['drape', 'bonded'] as const,
+      `${panel.name}.attach_mode`,
+    ) as PanelAttachmentMode;
+    const xMm =
+      props.attach_x !== undefined
+        ? lengthMm(props.attach_x, `${panel.name}.attach_x`)
+        : Number((host.width * 0.5).toFixed(2));
+    const yMm =
+      props.attach_y !== undefined
+        ? lengthMm(props.attach_y, `${panel.name}.attach_y`)
+        : Number((host.height * 0.5).toFixed(2));
+    const matPatch = materials[panel.material];
+    const matHost = materials[host.material];
+    const defaultClearanceMm = Number(
+      Math.max(2.2, ((matPatch?.thickness ?? 0.5) + (matHost?.thickness ?? 0.5)) * 0.5 + 1.6).toFixed(2),
+    );
+    const clearanceMm =
+      props.attach_clearance !== undefined
+        ? nonNegativeLengthMm(props.attach_clearance, `${panel.name}.attach_clearance`)
+        : defaultClearanceMm;
+    const rotationDeg =
+      props.attach_rotation !== undefined
+        ? Number(((expectDimension(props.attach_rotation, 'angle', `${panel.name}.attach_rotation`) * 180) / Math.PI).toFixed(2))
+        : 0;
+
+    let edges: string[];
+    if (props.attach_edges !== undefined) {
+      const rawEdges = String(props.attach_edges)
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && s !== 'none');
+      edges = rawEdges;
+    } else if (mode === 'bonded') {
+      edges = [];
+    } else if (
+      panel.namedEdges?.side_left &&
+      panel.namedEdges?.bottom_curve &&
+      panel.namedEdges?.side_right
+    ) {
+      edges = ['side_left', 'bottom_curve', 'side_right'];
+    } else if (panel.namedEdges?.left && panel.namedEdges?.bottom && panel.namedEdges?.right) {
+      edges = ['left', 'bottom', 'right'];
+    } else if (panel.namedEdges) {
+      edges = Object.keys(panel.namedEdges).filter(
+        (k) => k !== 'top' && k !== 'outer_stitch' && k !== 'curve',
+      );
+    } else {
+      edges = [];
+    }
+
+    for (const edgeName of edges) {
+      if (!panel.namedEdges?.[edgeName] || panel.namedEdges[edgeName].length < 2) {
+        throw new Error(
+          `panel '${panel.name}' attach_edges references unknown edge '${edgeName}' (available: ${Object.keys(panel.namedEdges ?? {}).join(', ') || 'none'})`,
+        );
+      }
+    }
+
+    const threadRef =
+      props.attach_thread !== undefined
+        ? nonEmptyText(props.attach_thread, `${panel.name}.attach_thread`)
+        : undefined;
+    if (threadRef && !threads[threadRef]) {
+      throw new Error(`panel ${panel.name}.attach_thread references unknown thread '${threadRef}'`);
+    }
+    const pitchMm =
+      props.attach_pitch !== undefined
+        ? positiveLengthMm(props.attach_pitch, `${panel.name}.attach_pitch`)
+        : undefined;
+
+    const attachment: PanelSurfaceAttachment = {
+      hostPanel: host.name,
+      xMm: Number(xMm.toFixed(2)),
+      yMm: Number(yMm.toFixed(2)),
+      side,
+      mode,
+      clearanceMm: Number(clearanceMm.toFixed(2)),
+      ...(Math.abs(rotationDeg) > 1e-4 ? { rotationDeg } : {}),
+      edges,
+      ...(threadRef ? { thread: threadRef } : {}),
+      ...(pitchMm !== undefined ? { pitchMm: Number(pitchMm.toFixed(2)) } : {}),
+    };
+    panel.surfaceAttachment = attachment;
+  }
+
+  // Detect any cyclic attach_to chains & propagate stacking layerOrder from host -> attached patch
+  for (const item of pendingAttachments) {
+    const start = panels[item.panelName];
+    const visited = new Set<string>([start.name]);
+    let cur = start.surfaceAttachment?.hostPanel;
+    let depth = 1;
+    while (cur) {
+      if (visited.has(cur)) {
+        throw new Error(`Cyclic attach_to chain detected involving panel '${start.name}'`);
+      }
+      visited.add(cur);
+      const nextPanel = panels[cur];
+      cur = nextPanel?.surfaceAttachment?.hostPanel;
+      if (cur) depth += 1;
+    }
+    const host = panels[start.surfaceAttachment!.hostPanel];
+    const hostLayer = host.bodyPlacement?.layerOrder ?? 0;
+    const nextLayer =
+      start.surfaceAttachment!.side === 'outer' ? Math.max(hostLayer + depth, 1) : hostLayer;
+    if (host.bodyPlacement || start.bodyPlacement) {
+      start.bodyPlacement = {
+        ...(host.bodyPlacement?.mannequin ? { mannequin: host.bodyPlacement.mannequin } : {}),
+        zone: start.bodyPlacement?.zone ?? `attached:${host.name}`,
+        offsetMm: start.bodyPlacement?.offsetMm ?? (host.bodyPlacement?.offsetMm ?? 14) + start.surfaceAttachment!.clearanceMm,
+        ...(start.bodyPlacement?.side ? { side: start.bodyPlacement.side } : {}),
+        layerOrder: Math.max(start.bodyPlacement?.layerOrder ?? 0, nextLayer),
+      };
+    }
   }
 
   const parts = compileParts(explicitParts, panels);
@@ -919,6 +1063,122 @@ export function compileLunarSource(source: string, lunar: LunarService): LunarIr
       ...baseSeam,
       ...assemblyMeta,
     };
+  }
+
+  // Auto-synthesize exact host 2D stitch guide paths & `lap` topstitch seams for `attach_to` panels!
+  // Ensures 0.00mm 2D-to-3D alignment, automatic 2D pattern/projector stitch guides, and full BOM thread tracking.
+  const firstThreadName = Object.keys(threads)[0];
+  for (const panel of Object.values(panels)) {
+    const att = panel.surfaceAttachment;
+    if (!att || att.edges.length === 0) continue;
+    const host = panels[att.hostPanel];
+    if (!host) continue;
+
+    const patchBounds = boundsOfPointSets([panel.sewOutline ?? panel.outline]);
+    const pCx = (patchBounds.minX + patchBounds.maxX) * 0.5;
+    const pCy = (patchBounds.minY + patchBounds.maxY) * 0.5;
+    const hostOrigin = { x: host.x + att.xMm, y: host.y + att.yMm };
+    const rotRad = ((att.rotationDeg ?? 0) * Math.PI) / 180;
+    const cosR = Math.cos(rotRad);
+    const sinR = Math.sin(rotRad);
+
+    const materialA = materials[panel.material];
+    const materialB = materials[host.material];
+    const isLeatherPair =
+      (materialA?.family === 'leather' || (materialA?.profileRef ?? '').startsWith('leather.')) &&
+      (materialB?.family === 'leather' || (materialB?.profileRef ?? '').startsWith('leather.'));
+    const preferredSeamType = isLeatherPair ? 'saddle_stitch' : 'lockstitch';
+    const planner =
+      lunar.getSeamPlanner(preferredSeamType) ??
+      lunar.getSeamPlanner('lockstitch') ??
+      lunar.getSeamPlanner('saddle_stitch');
+    const threadName = att.thread ?? firstThreadName;
+    const hostPathNames: string[] = [];
+
+    for (const edgeName of att.edges) {
+      const edgePts = panel.namedEdges?.[edgeName];
+      if (!edgePts || edgePts.length < 2) continue;
+
+      // Skip auto-synthesizing if the author already declared an explicit seam on this patch panel + edge
+      const alreadyManuallySewn = Object.values(seams).some((s) => {
+        const pA = paths[s.pathA];
+        const pB = paths[s.pathB];
+        return (
+          (pA?.panel === panel.name && pA?.edge === edgeName) ||
+          (pB?.panel === panel.name && pB?.edge === edgeName)
+        );
+      });
+
+      const hostGuidePts = edgePts.map((pt) => {
+        const dx = pt.x - pCx;
+        const dy = pt.y - pCy;
+        return {
+          x: Number((hostOrigin.x + dx * cosR - dy * sinR).toFixed(3)),
+          y: Number((hostOrigin.y + dx * sinR + dy * cosR).toFixed(3)),
+        };
+      });
+
+      const hostPathName = `__attach_host_${panel.name}_${edgeName}`;
+      paths[hostPathName] = {
+        name: hostPathName,
+        kind: 'attach_guide',
+        panel: host.name,
+        fabrication: 'mark',
+        points: hostGuidePts,
+        metadata: { attachedPanel: panel.name, attachedEdge: edgeName },
+      };
+      hostPathNames.push(hostPathName);
+
+      if (alreadyManuallySewn || !planner) continue;
+
+      const patchPathName = `__attach_src_${panel.name}_${edgeName}`;
+      paths[patchPathName] = {
+        name: patchPathName,
+        kind: 'panel_edge',
+        panel: panel.name,
+        fabrication: 'none',
+        edge: edgeName,
+        points: edgePts.map((pt) => ({ x: pt.x, y: pt.y })),
+        metadata: { attachedHost: host.name, autoSynthesized: true },
+      };
+
+      const seamName = `__attach_seam_${panel.name}_${edgeName}`;
+      const pitchVal = att.pitchMm ?? (isLeatherPair ? 3.85 : 2.6);
+      const seamProps: Record<string, ResolvedPropertyValue> = {
+        type: preferredSeamType,
+        construction: 'lap',
+        path_a: patchPathName,
+        path_b: hostPathName,
+        pitch: { value: pitchVal, dimension: 'length' },
+        ...(threadName ? { thread: threadName } : {}),
+      };
+      const baseSeam = planner({
+        seamName,
+        properties: seamProps,
+        pathA: paths[patchPathName],
+        pathB: paths[hostPathName],
+        panelA: panel,
+        panelB: host,
+        materialA,
+        materialB,
+        threads,
+        extensions,
+      });
+      domains.add(baseSeam.craftDomain);
+      seams[seamName] = {
+        ...baseSeam,
+        metadata: {
+          ...(baseSeam.metadata ?? {}),
+          autoAttached: true,
+          attachedPanel: panel.name,
+          hostPanel: host.name,
+          attachSide: att.side,
+          attachClearanceMm: att.clearanceMm,
+        },
+      };
+    }
+
+    att.hostPathNames = hostPathNames;
   }
 
   // Run plugin post-seam block compilers

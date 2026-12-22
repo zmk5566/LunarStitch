@@ -967,6 +967,7 @@ export function generateParametricCanineMannequin(options: {
     },
     mesh: torsoMesh,
     defaultArmMode: 'off',
+    defaultLegMode: 'off',
     armVisuals: {
       halfLinen: emptyMesh,
       halfEndCaps: emptyMesh,

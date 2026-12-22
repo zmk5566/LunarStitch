@@ -33,6 +33,14 @@ export class FabricationService extends Service {
             'README.txt': 'No compiled LunarStitch project is active. Write /src/project.lunar to generate outputs.\n',
           };
         }
+        if (Object.keys(ir.panels).length === 0) {
+          return {
+            'README.txt': 'Blank project: no pattern panels authored yet.\n',
+            'project.svg':
+              '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400" width="600mm" height="400mm" data-bounds-max-y="390" data-margin="10"></svg>\n',
+            'bom.json': JSON.stringify(ir.bom, null, 2) + '\n',
+          };
+        }
         const contributors = ctx.lunar.listExportLayers();
         const files: Record<string, string | Uint8Array> = {
           'project.svg': exportLayeredSvg(ir, contributors),
@@ -54,6 +62,14 @@ export class FabricationService extends Service {
   exportSvg(options?: ScopeOptions & { margin?: number }): string {
     const ir = this.ctx.lunar.getActiveIr();
     if (!ir) throw new Error('No compiled IR available for SVG export');
+    if (
+      Object.keys(ir.panels).length === 0 &&
+      !options?.material &&
+      !options?.partNames &&
+      !options?.panelNames
+    ) {
+      return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400" width="600mm" height="400mm" data-bounds-max-y="390" data-margin="10"></svg>\n';
+    }
     return exportLayeredSvg(ir, this.ctx.lunar.listExportLayers(), options);
   }
 

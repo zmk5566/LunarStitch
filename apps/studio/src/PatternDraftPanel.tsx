@@ -18,6 +18,7 @@ interface PatternDraftPanelProps {
   panelNames: string[];
   activePanelName: string | null;
   allContours: Record<string, PanelDraftContour>;
+  allBaseContours: Record<string, PanelDraftContour>;
   baseContour: PanelDraftContour | null;
   activeContour: PanelDraftContour | null;
   overrides: PatternDraftOverrides;
@@ -188,6 +189,17 @@ function seamStatusColor(status: 'matched' | 'ease' | 'mismatch'): string {
   return '#ef4444';
 }
 
+function segmentMatchesEdgeName(
+  contour: PanelDraftContour,
+  seg: DraftCurveSegment,
+  edgeName: string,
+): boolean {
+  if (seg.edgeName === edgeName || seg.aliases.includes(edgeName)) return true;
+  return contour.compositeEdges.some(
+    (comp) => comp.name === edgeName && comp.segmentIds.includes(seg.id),
+  );
+}
+
 const DRAFT_SKIP_SVG_LAYERS = new Set(['CUT', 'SEW_LINE', 'DART']);
 
 /**
@@ -256,6 +268,7 @@ export function PatternDraftPanel({
   panelNames,
   activePanelName,
   allContours,
+  allBaseContours,
   baseContour,
   activeContour,
   overrides,
@@ -278,10 +291,17 @@ export function PatternDraftPanel({
   const [showAllHandles, setShowAllHandles] = useState(true);
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [hoveredSegmentId, setHoveredSegmentId] = useState<string | null>(null);
   const [hoveredSiblingPanel, setHoveredSiblingPanel] = useState<string | null>(null);
   const [hoveredSeamName, setHoveredSeamName] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const partnerPanelName = activeContour?.mirrorPartnerPanel ?? null;
+  const partnerBaseContour = partnerPanelName ? (allBaseContours[partnerPanelName] ?? null) : null;
+  const partnerEditableContour = partnerPanelName ? (allContours[partnerPanelName] ?? null) : null;
+  const hasMirrorCapability = Boolean(activeContour?.symmetric || partnerBaseContour);
+  const effMirror = mirrorSymmetry && hasMirrorCapability;
 
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
@@ -404,6 +424,7 @@ export function PatternDraftPanel({
     if (prevActivePanelRef.current !== activePanelName) {
       prevActivePanelRef.current = activePanelName;
       setSelectedNodeId(null);
+      setHoveredNodeId(null);
       setSelectedSegmentId(null);
       setHoveredSegmentId(null);
       setStatusMessage(null);
@@ -513,7 +534,15 @@ export function PatternDraftPanel({
         ev: PointerEvent,
       ): { next: PatternDraftOverrides; label: string; status: string } | null => {
         const cur = clientToLocalMm(ev.clientX, ev.clientY);
-        const effMirror = mirrorSymmetry && activeContour.symmetric;
+        const effMirrorDrag = mirrorSymmetry && Boolean(activeContour.symmetric || partnerBaseContour);
+        const mirrorSuffix =
+          effMirrorDrag && partnerBaseContour
+            ? ` · ⇄ mirrored on ${humanize(partnerBaseContour.panelName)}`
+            : effMirrorDrag && activeContour.symmetric
+              ? ' · ⇄ mirrored L/R'
+              : hasMirrorCapability
+                ? ' · Split (independent)'
+                : '';
 
         if (target.kind === 'node' && startNode) {
           let nx = cur.x;
@@ -528,14 +557,15 @@ export function PatternDraftPanel({
             target.nodeId,
             nx,
             ny,
-            effMirror,
+            effMirrorDrag,
+            partnerBaseContour,
           );
           const dx = nx - startNode.baseX;
           const dy = ny - startNode.baseY;
           return {
             next,
             label: `Draft ${humanize(activeContour.panelName)}: ${target.label}`,
-            status: `${target.label} · Δx ${dx >= 0 ? '+' : ''}${dx.toFixed(1)}mm, Δy ${dy >= 0 ? '+' : ''}${dy.toFixed(1)}mm`,
+            status: `${target.label} · Δx ${dx >= 0 ? '+' : ''}${dx.toFixed(1)}mm, Δy ${dy >= 0 ? '+' : ''}${dy.toFixed(1)}mm${mirrorSuffix}`,
           };
         }
 
@@ -547,12 +577,13 @@ export function PatternDraftPanel({
             target.slot,
             cur.x,
             cur.y,
-            effMirror,
+            effMirrorDrag,
+            partnerBaseContour,
           );
           return {
             next,
             label: `Draft ${humanize(activeContour.panelName)}: ${target.label} curve`,
-            status: `${target.label} Bézier ${target.slot.toUpperCase()} (${cur.x.toFixed(0)}, ${cur.y.toFixed(0)})mm`,
+            status: `${target.label} Bézier ${target.slot.toUpperCase()} (${cur.x.toFixed(0)}, ${cur.y.toFixed(0)})mm${mirrorSuffix}`,
           };
         }
 
@@ -562,7 +593,7 @@ export function PatternDraftPanel({
             startOverrides,
             target.dartName,
             { targetApexX: cur.x, targetApexY: cur.y },
-            effMirror,
+            effMirrorDrag,
           );
           const len = Math.hypot(cur.x - startDart.baseX, cur.y - startDart.baseY);
           return {
@@ -584,7 +615,7 @@ export function PatternDraftPanel({
             startOverrides,
             target.dartName,
             { targetWidthMm: nextWidth },
-            effMirror,
+            effMirrorDrag,
           );
           return {
             next,
@@ -625,7 +656,16 @@ export function PatternDraftPanel({
       window.addEventListener('pointerup', onUp);
       window.addEventListener('pointercancel', onUp);
     },
-    [baseContour, activeContour, overrides, clientToLocalMm, mirrorSymmetry, onUpdateOverrides],
+    [
+      baseContour,
+      activeContour,
+      partnerBaseContour,
+      hasMirrorCapability,
+      overrides,
+      clientToLocalMm,
+      mirrorSymmetry,
+      onUpdateOverrides,
+    ],
   );
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
@@ -665,37 +705,63 @@ export function PatternDraftPanel({
         darts: {},
       };
     }
-    const pOv = next.panels[activeContour.panelName];
-    const startOv = pOv.nodes[seg.startNodeId] ?? { dx: 0, dy: 0 };
-    const endOv = pOv.nodes[seg.endNodeId] ?? { dx: 0, dy: 0 };
-
     const wantStraight = seg.curved;
-    const tC1: Point2D = {
-      x: start.x + (end.x - start.x) / 3,
-      y: start.y + (end.y - start.y) / 3,
+    const applyToggleTo = (
+      targetBase: PanelDraftContour,
+      targetEditable: PanelDraftContour,
+      segId: string,
+    ) => {
+      const tSeg = targetEditable.segments.find((s) => s.id === segId);
+      const tBaseSeg = targetBase.segments.find((s) => s.id === segId);
+      if (!tSeg || !tBaseSeg) return;
+      const tStart = targetEditable.nodes.find((n) => n.id === tSeg.startNodeId);
+      const tEnd = targetEditable.nodes.find((n) => n.id === tSeg.endNodeId);
+      if (!tStart || !tEnd) return;
+      if (!next.panels[targetEditable.panelName]) {
+        next.panels[targetEditable.panelName] = {
+          panelName: targetEditable.panelName,
+          nodes: {},
+          segments: {},
+          darts: {},
+        };
+      }
+      const tpOv = next.panels[targetEditable.panelName];
+      const tStartOv = tpOv.nodes[tSeg.startNodeId] ?? { dx: 0, dy: 0 };
+      const tEndOv = tpOv.nodes[tSeg.endNodeId] ?? { dx: 0, dy: 0 };
+      const tC1: Point2D = {
+        x: tStart.x + (tEnd.x - tStart.x) / 3,
+        y: tStart.y + (tEnd.y - tStart.y) / 3,
+      };
+      const tC2: Point2D = {
+        x: tStart.x + ((tEnd.x - tStart.x) * 2) / 3,
+        y: tStart.y + ((tEnd.y - tStart.y) * 2) / 3,
+      };
+      if (!wantStraight) {
+        const dx = tEnd.x - tStart.x;
+        const dy = tEnd.y - tStart.y;
+        const len = Math.hypot(dx, dy) || 1;
+        const bow = Math.min(22, len * 0.1);
+        tC1.x += (dy / len) * bow;
+        tC1.y += (-dx / len) * bow;
+        tC2.x += (dy / len) * bow;
+        tC2.y += (-dx / len) * bow;
+      }
+      tpOv.segments[tSeg.id] = {
+        dc1x: Math.round((tC1.x - (tBaseSeg.baseC1.x + tStartOv.dx)) * 100) / 100,
+        dc1y: Math.round((tC1.y - (tBaseSeg.baseC1.y + tStartOv.dy)) * 100) / 100,
+        dc2x: Math.round((tC2.x - (tBaseSeg.baseC2.x + tEndOv.dx)) * 100) / 100,
+        dc2y: Math.round((tC2.y - (tBaseSeg.baseC2.y + tEndOv.dy)) * 100) / 100,
+        curved: !wantStraight,
+      };
     };
-    const tC2: Point2D = {
-      x: start.x + ((end.x - start.x) * 2) / 3,
-      y: start.y + ((end.y - start.y) * 2) / 3,
-    };
-    if (!wantStraight) {
-      const dx = end.x - start.x;
-      const dy = end.y - start.y;
-      const len = Math.hypot(dx, dy) || 1;
-      const bow = Math.min(22, len * 0.1);
-      tC1.x += (dy / len) * bow;
-      tC1.y += (-dx / len) * bow;
-      tC2.x += (dy / len) * bow;
-      tC2.y += (-dx / len) * bow;
-    }
 
-    pOv.segments[seg.id] = {
-      dc1x: Math.round((tC1.x - (baseSeg.baseC1.x + startOv.dx)) * 100) / 100,
-      dc1y: Math.round((tC1.y - (baseSeg.baseC1.y + startOv.dy)) * 100) / 100,
-      dc2x: Math.round((tC2.x - (baseSeg.baseC2.x + endOv.dx)) * 100) / 100,
-      dc2y: Math.round((tC2.y - (baseSeg.baseC2.y + endOv.dy)) * 100) / 100,
-      curved: !wantStraight,
-    };
+    applyToggleTo(baseContour, activeContour, seg.id);
+    if (effMirror && activeContour.symmetric && seg.mirrorSegmentId && seg.mirrorSegmentId !== seg.id) {
+      applyToggleTo(baseContour, activeContour, seg.mirrorSegmentId);
+    }
+    if (effMirror && partnerBaseContour && partnerEditableContour && seg.crossMirrorSegmentId) {
+      applyToggleTo(partnerBaseContour, partnerEditableContour, seg.crossMirrorSegmentId);
+    }
 
     onUpdateOverrides(next, {
       commit: true,
@@ -719,12 +785,14 @@ export function PatternDraftPanel({
     }
     if (hoveredSegmentId && activeContour) {
       const seg = activeContour.segments.find((s) => s.id === hoveredSegmentId);
-      if (seg?.edgeName) {
+      if (seg) {
         return (
           panelSeams.find(
             (s) =>
-              (s.panelA === activeContour.panelName && s.edgeA === seg.edgeName) ||
-              (s.panelB === activeContour.panelName && s.edgeB === seg.edgeName),
+              (s.panelA === activeContour.panelName &&
+                segmentMatchesEdgeName(activeContour, seg, s.edgeA)) ||
+              (s.panelB === activeContour.panelName &&
+                segmentMatchesEdgeName(activeContour, seg, s.edgeB)),
           ) ?? null
         );
       }
@@ -809,14 +877,39 @@ export function PatternDraftPanel({
         </div>
 
         <div className="draft-toolbar-group">
-          {activeContour?.symmetric && (
+          {hasMirrorCapability && (
             <button
               type="button"
+              data-draft-mirror-toggle="true"
               className={`draft-tool-btn ${mirrorSymmetry ? 'active' : ''}`}
-              onClick={() => setMirrorSymmetry((v) => !v)}
-              title="Mirror left/right edits symmetrically across centerline"
+              onClick={() => {
+                setMirrorSymmetry((v) => {
+                  const nextVal = !v;
+                  setStatusMessage(
+                    nextVal
+                      ? partnerPanelName
+                        ? `Mirror ON · Edits sync symmetrically with ${humanize(partnerPanelName)}`
+                        : 'Mirror ON · Left/right edits sync symmetrically across centerline'
+                      : 'Split Mode · Editing this piece independently (asymmetric)',
+                  );
+                  return nextVal;
+                });
+              }}
+              title={
+                mirrorSymmetry
+                  ? partnerPanelName
+                    ? `Mirror ON: vertex & curve edits sync with ${humanize(partnerPanelName)} · Click to switch to Split (independent) mode`
+                    : 'Mirror ON: left/right edits sync across centerline · Click to switch to Split (independent) mode'
+                  : partnerPanelName
+                    ? `Split Mode (editing independently) · Click to re-link symmetric mirroring with ${humanize(partnerPanelName)}`
+                    : 'Split Mode (editing independently) · Click to re-enable left/right symmetric mirroring'
+              }
             >
-              ⇄ Mirror
+              {mirrorSymmetry
+                ? partnerPanelName
+                  ? `⇄ Mirror · ${humanize(partnerPanelName)}`
+                  : '⇄ Mirror'
+                : '⇄ Split'}
             </button>
           )}
           <button
@@ -995,7 +1088,17 @@ export function PatternDraftPanel({
               const sibMidX = (sibBounds.minX + sibBounds.maxX) * 0.5;
               const sibMidY = (sibBounds.minY + sibBounds.maxY) * 0.5;
               const isHoverSib = hoveredSiblingPanel === sib.panelName;
+              const isMirrorPartnerSib = Boolean(effMirror && partnerPanelName === sib.panelName);
               const sibNodeMap = new Map(sib.nodes.map((n) => [n.id, n]));
+              const focusedNode = hoveredNodeId
+                ? (nodeMap.get(hoveredNodeId) ?? null)
+                : selectedNodeId
+                  ? (nodeMap.get(selectedNodeId) ?? null)
+                  : null;
+              const activeCrossMirrorNodeId =
+                isMirrorPartnerSib && focusedNode?.crossMirrorNodeId
+                  ? focusedNode.crossMirrorNodeId
+                  : null;
 
               // Check if highlighted Walk-Seam targets an edge on this sibling piece!
               const partnerEdgeName =
@@ -1010,6 +1113,7 @@ export function PatternDraftPanel({
                 <g
                   key={sib.panelName}
                   data-draft-sibling={sib.panelName}
+                  data-draft-mirror-partner={isMirrorPartnerSib ? 'true' : undefined}
                   transform={`translate(${sib.originX.toFixed(2)}, ${(-sib.originY).toFixed(2)})`}
                   style={{ cursor: 'pointer' }}
                   onMouseEnter={() => setHoveredSiblingPanel(sib.panelName)}
@@ -1022,14 +1126,19 @@ export function PatternDraftPanel({
                     onSelectPanel(sib.panelName);
                   }}
                 >
-                  <title>Click to edit {humanize(sib.panelName)} on this sheet</title>
+                  <title>
+                    {isMirrorPartnerSib
+                      ? `Mirror-linked with ${humanize(activeContour?.panelName ?? '')} · Click to edit ${humanize(sib.panelName)}`
+                      : `Click to edit ${humanize(sib.panelName)} on this sheet`}
+                  </title>
 
                   {/* Seam allowance outer cut contour */}
                   {sibCutD && (
                     <path
                       d={sibCutD}
                       fill="rgba(255, 255, 255, 0.36)"
-                      stroke="#94a3b8"
+                      stroke={isMirrorPartnerSib ? '#d97706' : '#94a3b8'}
+                      strokeOpacity={isMirrorPartnerSib ? 0.65 : 1}
                       strokeWidth={1.0 * invZoom}
                       strokeDasharray={`${5 * invZoom} ${3.5 * invZoom}`}
                     />
@@ -1038,11 +1147,49 @@ export function PatternDraftPanel({
                   {/* Net sew contour */}
                   <path
                     d={sibNetD}
-                    fill={isHoverSib ? 'rgba(2, 132, 199, 0.08)' : 'rgba(255, 255, 255, 0.68)'}
-                    stroke={isHoverSib ? '#0284c7' : '#64748b'}
-                    strokeWidth={(isHoverSib ? 1.85 : 1.35) * invZoom}
+                    fill={
+                      isHoverSib
+                        ? 'rgba(2, 132, 199, 0.08)'
+                        : isMirrorPartnerSib
+                          ? 'rgba(245, 158, 11, 0.07)'
+                          : 'rgba(255, 255, 255, 0.68)'
+                    }
+                    stroke={isHoverSib ? '#0284c7' : isMirrorPartnerSib ? '#d97706' : '#64748b'}
+                    strokeWidth={(isHoverSib ? 1.85 : isMirrorPartnerSib ? 1.7 : 1.35) * invZoom}
                     strokeLinejoin="round"
                   />
+
+                  {/* Subtle hollow amber mirror-point markers on the linked partner piece */}
+                  {isMirrorPartnerSib &&
+                    sib.nodes.map((mn) => {
+                      const isFocusedTwin = activeCrossMirrorNodeId === mn.id;
+                      const rSq = (isFocusedTwin ? 5.2 : 3.4) * invZoom;
+                      return (
+                        <g key={`mirror-sib-${mn.id}`} pointerEvents="none">
+                          {isFocusedTwin && (
+                            <circle
+                              cx={mn.x}
+                              cy={-mn.y}
+                              r={10.5 * invZoom}
+                              fill="rgba(245, 158, 11, 0.18)"
+                              stroke="#f59e0b"
+                              strokeWidth={1.6 * invZoom}
+                              strokeDasharray={`${3 * invZoom} ${2.5 * invZoom}`}
+                            />
+                          )}
+                          <rect
+                            x={mn.x - rSq}
+                            y={-mn.y - rSq}
+                            width={rSq * 2}
+                            height={rSq * 2}
+                            rx={1.2 * invZoom}
+                            fill={isFocusedTwin ? '#f59e0b' : '#fffbeb'}
+                            stroke="#d97706"
+                            strokeWidth={(isFocusedTwin ? 1.8 : 1.25) * invZoom}
+                          />
+                        </g>
+                      );
+                    })}
 
                   {/* Diagonal fold guide fallback when Marks overlay is hidden */}
                   {!showCraftMarks && renderPanelFoldLine(sibPanel, sib)}
@@ -1072,7 +1219,7 @@ export function PatternDraftPanel({
                   {partnerEdgeName &&
                     partnerColor &&
                     sib.segments
-                      .filter((seg) => seg.edgeName === partnerEdgeName)
+                      .filter((seg) => segmentMatchesEdgeName(sib, seg, partnerEdgeName))
                       .map((seg) => {
                         const segD = buildSegmentPathD(seg, sibNodeMap);
                         if (!segD) return null;
@@ -1096,11 +1243,11 @@ export function PatternDraftPanel({
                     textAnchor="middle"
                     dominantBaseline="central"
                     fontSize={11 * invZoom}
-                    fontWeight={isHoverSib ? 700 : 600}
-                    fill={isHoverSib ? '#0369a1' : '#64748b'}
+                    fontWeight={isHoverSib || isMirrorPartnerSib ? 700 : 600}
+                    fill={isHoverSib ? '#0369a1' : isMirrorPartnerSib ? '#b45309' : '#64748b'}
                     pointerEvents="none"
                   >
-                    {humanize(sib.panelName)}
+                    {isMirrorPartnerSib ? `⇄ ${humanize(sib.panelName)}` : humanize(sib.panelName)}
                     {sib.modified ? ' •' : ''}
                   </text>
                 </g>
@@ -1197,9 +1344,9 @@ export function PatternDraftPanel({
                   const isWalkHighlighted =
                     Boolean(highlightedSeam) &&
                     ((highlightedSeam!.panelA === activeContour.panelName &&
-                      highlightedSeam!.edgeA === seg.edgeName) ||
+                      segmentMatchesEdgeName(activeContour, seg, highlightedSeam!.edgeA)) ||
                       (highlightedSeam!.panelB === activeContour.panelName &&
-                        highlightedSeam!.edgeB === seg.edgeName));
+                        segmentMatchesEdgeName(activeContour, seg, highlightedSeam!.edgeB)));
                   const { mid, outwardNormal } = cubicMidpointAndNormal(
                     s,
                     seg.c1,
@@ -1443,46 +1590,165 @@ export function PatternDraftPanel({
                   );
                 })}
 
-                {/* Draggable Anchor Vertices (□) */}
-                {activeContour.nodes.map((node) => {
-                  const isSelected = selectedNodeId === node.id;
-                  const half = (isSelected ? 5.8 : 4.8) * invZoom;
-                  const hitHalf = 11 * invZoom;
+                {/* Draggable Anchor Vertices (□) + Intra-Panel Mirror Halo */}
+                {(() => {
+                  const focusedNode = hoveredNodeId
+                    ? (nodeMap.get(hoveredNodeId) ?? null)
+                    : selectedNodeId
+                      ? (nodeMap.get(selectedNodeId) ?? null)
+                      : null;
+                  const intraMirrorId =
+                    effMirror &&
+                    activeContour.symmetric &&
+                    focusedNode?.mirrorNodeId &&
+                    focusedNode.mirrorNodeId !== focusedNode.id
+                      ? focusedNode.mirrorNodeId
+                      : null;
+                  const intraMirrorNode = intraMirrorId ? (nodeMap.get(intraMirrorId) ?? null) : null;
+
                   return (
-                    <g
-                      key={node.id}
-                      data-draft-node={node.id}
-                      style={{ cursor: 'move' }}
-                      onPointerDown={(ev) =>
-                        startDrag(ev, { kind: 'node', nodeId: node.id, label: node.label })
-                      }
-                    >
-                      <title>
-                        {node.label} ({node.x.toFixed(1)}, {node.y.toFixed(1)}mm) — Drag to move
-                        point (hold Shift to lock axis)
-                      </title>
-                      <rect
-                        x={node.x - hitHalf}
-                        y={-node.y - hitHalf}
-                        width={hitHalf * 2}
-                        height={hitHalf * 2}
-                        fill="transparent"
-                      />
-                      <rect
-                        x={node.x - half}
-                        y={-node.y - half}
-                        width={half * 2}
-                        height={half * 2}
-                        rx={1.5 * invZoom}
-                        fill={isSelected ? '#f59e0b' : '#ffffff'}
-                        stroke={isSelected ? '#78350f' : '#b45309'}
-                        strokeWidth={1.8 * invZoom}
-                      />
-                    </g>
+                    <>
+                      {focusedNode && intraMirrorNode && (
+                        <line
+                          x1={focusedNode.x}
+                          y1={-focusedNode.y}
+                          x2={intraMirrorNode.x}
+                          y2={-intraMirrorNode.y}
+                          stroke="#f59e0b"
+                          strokeWidth={1.3 * invZoom}
+                          strokeDasharray={`${4 * invZoom} ${3 * invZoom}`}
+                          strokeOpacity={0.75}
+                          pointerEvents="none"
+                        />
+                      )}
+                      {activeContour.nodes.map((node) => {
+                        const isSelected = selectedNodeId === node.id;
+                        const isHovered = hoveredNodeId === node.id;
+                        const isIntraMirrorTwin = intraMirrorId === node.id;
+                        const half = (isSelected || isHovered ? 5.8 : 4.8) * invZoom;
+                        const hitHalf = 11 * invZoom;
+                        return (
+                          <g
+                            key={node.id}
+                            data-draft-node={node.id}
+                            style={{ cursor: 'move' }}
+                            onMouseEnter={() => setHoveredNodeId(node.id)}
+                            onMouseLeave={() =>
+                              setHoveredNodeId((cur) => (cur === node.id ? null : cur))
+                            }
+                            onPointerDown={(ev) =>
+                              startDrag(ev, { kind: 'node', nodeId: node.id, label: node.label })
+                            }
+                          >
+                            <title>
+                              {node.label} ({node.x.toFixed(1)}, {node.y.toFixed(1)}mm) — Drag to
+                              move point (hold Shift to lock axis
+                              {effMirror && partnerPanelName
+                                ? ` · ⇄ mirrored with ${humanize(partnerPanelName)}`
+                                : effMirror && activeContour.symmetric
+                                  ? ' · ⇄ mirrored L/R'
+                                  : ''}
+                              )
+                            </title>
+                            {isIntraMirrorTwin && (
+                              <circle
+                                cx={node.x}
+                                cy={-node.y}
+                                r={10.5 * invZoom}
+                                fill="rgba(245, 158, 11, 0.16)"
+                                stroke="#f59e0b"
+                                strokeWidth={1.6 * invZoom}
+                                strokeDasharray={`${3 * invZoom} ${2.5 * invZoom}`}
+                                pointerEvents="none"
+                              />
+                            )}
+                            <rect
+                              x={node.x - hitHalf}
+                              y={-node.y - hitHalf}
+                              width={hitHalf * 2}
+                              height={hitHalf * 2}
+                              fill="transparent"
+                            />
+                            <rect
+                              x={node.x - half}
+                              y={-node.y - half}
+                              width={half * 2}
+                              height={half * 2}
+                              rx={1.5 * invZoom}
+                              fill={
+                                isSelected || isIntraMirrorTwin
+                                  ? '#f59e0b'
+                                  : isHovered
+                                    ? '#fef3c7'
+                                    : '#ffffff'
+                              }
+                              stroke={isSelected || isHovered ? '#78350f' : '#b45309'}
+                              strokeWidth={1.8 * invZoom}
+                            />
+                          </g>
+                        );
+                      })}
+                    </>
                   );
-                })}
+                })()}
               </g>
             )}
+
+            {/* 3. Live Cross-Panel Mirror Tether connecting active vertex <-> mirrored partner vertex */}
+            {effMirror &&
+              activeContour &&
+              partnerEditableContour &&
+              (() => {
+                const focusedNode = hoveredNodeId
+                  ? (nodeMap.get(hoveredNodeId) ?? null)
+                  : selectedNodeId
+                    ? (nodeMap.get(selectedNodeId) ?? null)
+                    : null;
+                if (!focusedNode?.crossMirrorNodeId) return null;
+                const partnerNode = partnerEditableContour.nodes.find(
+                  (n) => n.id === focusedNode.crossMirrorNodeId,
+                );
+                if (!partnerNode) return null;
+                const ax = activeContour.originX + focusedNode.x;
+                const ay = -(activeContour.originY + focusedNode.y);
+                const bx = partnerEditableContour.originX + partnerNode.x;
+                const by = -(partnerEditableContour.originY + partnerNode.y);
+                const mx = (ax + bx) * 0.5;
+                const my = (ay + by) * 0.5;
+                return (
+                  <g data-draft-mirror-tether="true" pointerEvents="none">
+                    <line
+                      x1={ax}
+                      y1={ay}
+                      x2={bx}
+                      y2={by}
+                      stroke="#f59e0b"
+                      strokeWidth={1.6 * invZoom}
+                      strokeDasharray={`${5 * invZoom} ${3.5 * invZoom}`}
+                      strokeOpacity={0.85}
+                    />
+                    <circle
+                      cx={mx}
+                      cy={my}
+                      r={9.5 * invZoom}
+                      fill="#fffbeb"
+                      stroke="#d97706"
+                      strokeWidth={1.3 * invZoom}
+                    />
+                    <text
+                      x={mx}
+                      y={my}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fontSize={10 * invZoom}
+                      fontWeight={700}
+                      fill="#b45309"
+                    >
+                      ⇄
+                    </text>
+                  </g>
+                );
+              })()}
           </svg>
         ) : (
           <div className="draft-empty">Select a pattern piece to start drafting.</div>

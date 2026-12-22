@@ -33,6 +33,7 @@ import {
   MANNEQUIN_PRESETS,
   type BagArrangementPreference,
   type MannequinArmMode,
+  type MannequinLegMode,
   type MannequinMeasurementsMm,
   type StrapPosture,
   type SupportFormMode,
@@ -443,6 +444,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const [armDisplayMode, setArmDisplayMode] = useState<MannequinArmMode>('off');
   const armDisplayModeRef = useRef<MannequinArmMode>(armDisplayMode);
   armDisplayModeRef.current = armDisplayMode;
+  const [legDisplayMode, setLegDisplayMode] = useState<MannequinLegMode>('off');
+  const legDisplayModeRef = useRef<MannequinLegMode>(legDisplayMode);
+  legDisplayModeRef.current = legDisplayMode;
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [selectedVfsPath, setSelectedVfsPath] = useState('/src/project.lunar');
   const selectedVfsPathRef = useRef(selectedVfsPath);
@@ -704,6 +708,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       mannequinPreset?: string | null;
       mannequinMeasurements?: Partial<MannequinMeasurementsMm>;
       armDisplayMode?: MannequinArmMode;
+      legDisplayMode?: MannequinLegMode;
     }) => {
       const guestId = activeGuestProjectIdRef.current;
       if (!guestId) {
@@ -743,6 +748,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
             : (runtime.mannequin?.getPresetOverride() ?? null),
         mannequinMeasurements: cleanMeas,
         armDisplayMode: overrides?.armDisplayMode ?? armDisplayModeRef.current,
+        legDisplayMode: overrides?.legDisplayMode ?? legDisplayModeRef.current,
         patternDraftOverrides:
           overrides?.patternDraftOverrides ??
           (runtime.patternEditor?.getOverrides() ?? createEmptyDraftOverrides()),
@@ -852,6 +858,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         override?.mannequinMeasurements ??
         (runtime.mannequin?.getMeasurementOverrides() ?? {}),
       armDisplayMode: override?.armDisplayMode ?? armDisplayModeRef.current,
+      legDisplayMode: override?.legDisplayMode ?? legDisplayModeRef.current,
       patternDraftOverrides:
         override?.patternDraftOverrides ??
         (runtime.patternEditor?.getOverrides() ?? createEmptyDraftOverrides()),
@@ -906,6 +913,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         cur && nextEmb.placements.some((p) => p.id === cur) ? cur : null,
       );
       setArmDisplayMode(snap.armDisplayMode);
+      setLegDisplayMode(snap.legDisplayMode ?? 'off');
       setSceneRev((r) => r + 1);
       await refreshAll('/src/project.lunar');
       setHistoryRev((r) => r + 1);
@@ -991,6 +999,20 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         nextMode === 'off' ? 'No Arms' : nextMode === 'half' ? 'Half Arms' : 'Full Arms';
       recordHistory(before, after, `Arms → ${modeLabel}`, 'user');
       void persistActiveGuestState({ armDisplayMode: nextMode });
+    },
+    [captureSnapshot, recordHistory, persistActiveGuestState],
+  );
+
+  const handleChangeLegDisplayMode = useCallback(
+    (nextMode: MannequinLegMode) => {
+      const normalized: MannequinLegMode = nextMode === 'off' ? 'off' : 'half';
+      if (normalized === legDisplayModeRef.current) return;
+      const before = captureSnapshot();
+      setLegDisplayMode(normalized);
+      const after = captureSnapshot({ legDisplayMode: normalized });
+      const modeLabel = normalized === 'off' ? 'No Legs' : 'Couture Legs';
+      recordHistory(before, after, `Legs → ${modeLabel}`, 'user');
+      void persistActiveGuestState({ legDisplayMode: normalized });
     },
     [captureSnapshot, recordHistory, persistActiveGuestState],
   );
@@ -1564,6 +1586,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       );
     }
     setArmDisplayMode(payload.armDisplayMode);
+    setLegDisplayMode(payload.legDisplayMode ?? 'off');
     runtime.patternEditor?.setOverrides(payload.patternDraftOverrides);
     setDraftRev((r) => r + 1);
     runtime.embellishment?.setState(payload.embellishments);
@@ -1626,6 +1649,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     mannequinPreset: string | null;
     mannequinMeasurements: Partial<MannequinMeasurementsMm>;
     armDisplayMode: MannequinArmMode;
+    legDisplayMode?: MannequinLegMode;
     patternDraftOverrides: PatternDraftOverrides;
     embellishments: EmbellishmentState;
     projectorNest?: ProjectorNestState;
@@ -1662,6 +1686,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       mannequinPreset: input.mannequinPreset,
       mannequinMeasurements: cleanMeas,
       armDisplayMode: input.armDisplayMode,
+      legDisplayMode: input.legDisplayMode ?? 'off',
       patternDraftOverrides: input.patternDraftOverrides,
       embellishments: input.embellishments,
       ...(input.projectorNest ? { projectorNest: input.projectorNest } : {}),
@@ -1696,6 +1721,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       mannequinPreset: snap.mannequinPreset,
       mannequinMeasurements: snap.mannequinMeasurements,
       armDisplayMode: snap.armDisplayMode,
+      legDisplayMode: snap.legDisplayMode ?? 'off',
       patternDraftOverrides: snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
       embellishments: snap.embellishments ?? createEmptyEmbellishmentState(),
       projectorNest: projectorNestRef.current,
@@ -1766,6 +1792,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       mannequinPreset: payload.mannequinPreset,
       mannequinMeasurements: payload.mannequinMeasurements as Partial<MannequinMeasurementsMm>,
       armDisplayMode: payload.armDisplayMode,
+      legDisplayMode: payload.legDisplayMode ?? 'off',
       patternDraftOverrides: payload.patternDraftOverrides,
       embellishments: payload.embellishments,
       thumbnailDataUrl: payload.thumbnailDataUrl,
@@ -1876,6 +1903,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         mannequinPreset: snap.mannequinPreset,
         mannequinMeasurements: snap.mannequinMeasurements,
         armDisplayMode: snap.armDisplayMode,
+        legDisplayMode: snap.legDisplayMode ?? 'off',
         patternDraftOverrides: snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
         embellishments: snap.embellishments ?? createEmptyEmbellishmentState(),
         projectorNest: projectorNestRef.current,
@@ -1899,6 +1927,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         mannequinPreset: payload.mannequinPreset,
         mannequinMeasurements: payload.mannequinMeasurements as Partial<MannequinMeasurementsMm>,
         armDisplayMode: payload.armDisplayMode,
+        legDisplayMode: payload.legDisplayMode ?? 'off',
         patternDraftOverrides: payload.patternDraftOverrides,
         embellishments: payload.embellishments,
         ...(payload.projectorNest ? { projectorNest: payload.projectorNest } : {}),
@@ -1924,6 +1953,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         mannequinPreset: bundle.mannequinPreset,
         mannequinMeasurements: bundle.mannequinMeasurements,
         armDisplayMode: bundle.armDisplayMode,
+        legDisplayMode: bundle.legDisplayMode ?? 'off',
         patternDraftOverrides: bundle.patternDraftOverrides,
         embellishments: bundle.embellishments ?? createEmptyEmbellishmentState(),
         ...(bundle.projectorNest ? { projectorNest: bundle.projectorNest } : {}),
@@ -3211,6 +3241,19 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               widthMm: Number(p.width.toFixed(1)),
               heightMm: Number(p.height.toFixed(1)),
               hasDraftOverrides: runtime.patternEditor?.hasOverrides(p.name) ?? false,
+              mirrorPartnerPanel:
+                runtime.patternEditor?.getBaseContour(p.name)?.mirrorPartnerPanel ?? null,
+              attachedTo: p.surfaceAttachment
+                ? {
+                    hostPanel: p.surfaceAttachment.hostPanel,
+                    xMm: p.surfaceAttachment.xMm,
+                    yMm: p.surfaceAttachment.yMm,
+                    side: p.surfaceAttachment.side,
+                    mode: p.surfaceAttachment.mode,
+                    clearanceMm: p.surfaceAttachment.clearanceMm,
+                    edges: p.surfaceAttachment.edges,
+                  }
+                : null,
             }))
           : [],
         materials: activeIr
@@ -3233,6 +3276,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               preset: body.preset,
               measurementsMm: body.measurementsMm,
               arms: armDisplayModeRef.current,
+              legs: legDisplayModeRef.current,
               hasCustomOverrides: runtime.mannequin?.hasCustomBodyOverrides() ?? false,
             }
           : null,
@@ -3390,6 +3434,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         const cur = editor.getEditableContour(panel);
         if (!base || !cur) throw new Error(`Unknown draft panel '${panel}'.`);
         const mirror = command.mirror !== false;
+        const partnerBase = base.mirrorPartnerPanel
+          ? editor.getBaseContour(base.mirrorPartnerPanel)
+          : null;
 
         if (action === 'edit_draft_node') {
           const nodeId = String(command.nodeId ?? '');
@@ -3404,6 +3451,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
             node.x + dx,
             node.y + dy,
             mirror,
+            partnerBase,
           );
           editor.setOverrides(next);
           label = `AI Draft ${humanizeIdentifier(panel)}: ${node.label}`;
@@ -3416,12 +3464,12 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           const slotRaw = String(command.slot ?? 'c1');
           let next = editor.getOverrides();
           if (slotRaw === 'both') {
-            next = setSegmentHandlePosition(base, next, segId, 'c1', seg.c1.x + dx, seg.c1.y + dy, false);
-            next = setSegmentHandlePosition(base, next, segId, 'c2', seg.c2.x - dx, seg.c2.y + dy, false);
+            next = setSegmentHandlePosition(base, next, segId, 'c1', seg.c1.x + dx, seg.c1.y + dy, mirror, partnerBase);
+            next = setSegmentHandlePosition(base, next, segId, 'c2', seg.c2.x - dx, seg.c2.y + dy, mirror, partnerBase);
           } else {
             const slot: 'c1' | 'c2' = slotRaw === 'c2' ? 'c2' : 'c1';
             const pt = slot === 'c2' ? seg.c2 : seg.c1;
-            next = setSegmentHandlePosition(base, next, segId, slot, pt.x + dx, pt.y + dy, mirror);
+            next = setSegmentHandlePosition(base, next, segId, slot, pt.x + dx, pt.y + dy, mirror, partnerBase);
           }
           editor.setOverrides(next);
           label = `AI Draft ${humanizeIdentifier(panel)}: ${seg.label} curve`;
@@ -3551,10 +3599,18 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         nextArms = command.arms;
         setArmDisplayMode(nextArms);
       }
+      let nextLegs = legDisplayModeRef.current;
+      if (command.legs === 'off') {
+        nextLegs = 'off';
+        setLegDisplayMode(nextLegs);
+      } else if (command.legs === 'half' || command.legs === 'full' || command.legs === 'trouser') {
+        nextLegs = 'half';
+        setLegDisplayMode(nextLegs);
+      }
       setSceneRev((r) => r + 1);
       recordHistory(
         before,
-        captureSnapshot({ armDisplayMode: nextArms }),
+        captureSnapshot({ armDisplayMode: nextArms, legDisplayMode: nextLegs }),
         `AI Body Form → ${runtime.mannequin.getPrimaryMannequin()?.preset.toUpperCase() ?? 'Custom'}`,
         'assistant',
       );
@@ -3564,7 +3620,360 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         preset: updatedBody?.preset ?? null,
         measurementsMm: updatedBody?.measurementsMm ?? null,
         arms: nextArms,
+        legs: nextLegs,
         fitAudit: runtime.mannequin.getFitAudit(),
+      };
+    }
+
+    if (action === 'attach_patch') {
+      const op = String(command.op ?? '').trim().toLowerCase();
+      const rawName = String(command.name ?? '').trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(rawName)) {
+        throw new Error(`Invalid patch panel name '${rawName}' (use snake_case identifier).`);
+      }
+      const before = captureSnapshot();
+      const src = await runtime.vfs.readText('/src/project.lunar');
+
+      const findBlockRange = (
+        text: string,
+        keyword: string,
+        blockName: string,
+      ): { start: number; end: number } | null => {
+        const re = new RegExp(`\\b${keyword}\\s+${blockName}\\s*\\{`, 'g');
+        const m = re.exec(text);
+        if (!m) return null;
+        let depth = 0;
+        let idx = m.index + m[0].length - 1;
+        while (idx < text.length) {
+          const ch = text[idx];
+          if (ch === '{') depth += 1;
+          else if (ch === '}') {
+            depth -= 1;
+            if (depth === 0) {
+              let start = m.index;
+              while (start > 0 && (text[start - 1] === ' ' || text[start - 1] === '\t')) start -= 1;
+              let end = idx + 1;
+              while (end < text.length && (text[end] === '\r' || text[end] === '\n')) end += 1;
+              return { start, end };
+            }
+          }
+          idx += 1;
+        }
+        return null;
+      };
+
+      let nextSrc = src;
+      let label = `AI Patch: ${humanizeIdentifier(rawName)}`;
+
+      if (op === 'remove') {
+        const range = findBlockRange(nextSrc, 'panel', rawName);
+        if (!range) throw new Error(`Panel '${rawName}' not found in /src/project.lunar.`);
+        nextSrc = nextSrc.slice(0, range.start) + nextSrc.slice(range.end);
+        label = `AI Remove Patch: ${humanizeIdentifier(rawName)}`;
+      } else if (op === 'add' || op === 'update') {
+        const existingPanel = activeIr?.panels[rawName];
+        const existingAtt = existingPanel?.surfaceAttachment;
+        const hostName =
+          typeof command.hostPanel === 'string' && command.hostPanel.trim()
+            ? command.hostPanel.trim()
+            : existingAtt?.hostPanel ?? '';
+        const host = activeIr?.panels[hostName];
+        if (!host) {
+          throw new Error(`attach_patch requires a valid hostPanel (got '${hostName}').`);
+        }
+
+        const shape =
+          command.shape === 'pocket_bag' || command.shape === 'rounded_rect' || command.shape === 'rect'
+            ? command.shape
+            : existingPanel?.shape === 'pocket_bag' ||
+                existingPanel?.shape === 'rounded_rect' ||
+                existingPanel?.shape === 'rect'
+              ? existingPanel.shape
+              : 'pocket_bag';
+        const widthMm =
+          typeof command.widthMm === 'number' && Number.isFinite(command.widthMm)
+            ? Math.max(40, Math.min(320, command.widthMm))
+            : existingPanel?.width ?? 124;
+        const heightMm =
+          typeof command.heightMm === 'number' && Number.isFinite(command.heightMm)
+            ? Math.max(40, Math.min(360, command.heightMm))
+            : existingPanel?.height ?? 142;
+        const cornerRadiusMm =
+          typeof command.cornerRadiusMm === 'number' && Number.isFinite(command.cornerRadiusMm)
+            ? Math.max(0, Math.min(60, command.cornerRadiusMm))
+            : shape === 'pocket_bag'
+              ? 14
+              : shape === 'rounded_rect'
+                ? 10
+                : 0;
+        const attachXMm =
+          typeof command.attachXMm === 'number' && Number.isFinite(command.attachXMm)
+            ? command.attachXMm
+            : existingAtt?.xMm ?? Number((host.width * 0.5).toFixed(1));
+        const attachYMm =
+          typeof command.attachYMm === 'number' && Number.isFinite(command.attachYMm)
+            ? command.attachYMm
+            : existingAtt?.yMm ??
+              Number((host.height * (shape === 'pocket_bag' ? 0.72 : 0.45)).toFixed(1));
+        const attachSide =
+          command.attachSide === 'inner' || command.attachSide === 'outer'
+            ? command.attachSide
+            : existingAtt?.side ?? 'outer';
+        const attachMode =
+          command.attachMode === 'bonded' || command.attachMode === 'drape'
+            ? command.attachMode
+            : existingAtt?.mode ?? (shape === 'pocket_bag' ? 'drape' : 'bonded');
+        const clearanceMm =
+          typeof command.clearanceMm === 'number' && Number.isFinite(command.clearanceMm)
+            ? Math.max(1.4, Math.min(6.0, command.clearanceMm))
+            : existingAtt?.clearanceMm ?? (attachMode === 'bonded' ? 2.6 : undefined);
+        const rawEdges = Array.isArray(command.attachEdges)
+          ? command.attachEdges.map((e) => String(e).trim()).filter(Boolean)
+          : existingAtt?.edges ??
+            (shape === 'pocket_bag'
+              ? ['side_left', 'bottom_curve', 'side_right']
+              : attachMode === 'bonded'
+                ? ['left', 'bottom', 'right', 'top']
+                : ['left', 'bottom', 'right']);
+
+        const partName =
+          existingPanel?.part ?? host.part ?? Object.keys(activeIr?.parts ?? {})[0] ?? 'shell';
+        const firstThread =
+          existingAtt?.thread ?? Object.keys(activeIr?.threads ?? {})[0] ?? undefined;
+        let matName = existingPanel?.material ?? host.material;
+
+        // Optional dedicated contrast material when colorHex is provided
+        const colorHex =
+          typeof command.colorHex === 'string' && /^#[0-9a-fA-F]{6}$/.test(command.colorHex.trim())
+            ? command.colorHex.trim().toUpperCase()
+            : null;
+        if (colorHex) {
+          const patchMatName = `${rawName}_mat`;
+          const hostMat = activeIr?.materials[host.material];
+          const profileRef = hostMat?.profileRef ?? 'fabric.linen-medium@1';
+          const matBlock = `  material ${patchMatName} {\n    profile = "${profileRef}";\n    base_color = "${colorHex}";\n  }\n\n`;
+          const existingMatRange = findBlockRange(nextSrc, 'material', patchMatName);
+          if (existingMatRange) {
+            nextSrc =
+              nextSrc.slice(0, existingMatRange.start) +
+              matBlock +
+              nextSrc.slice(existingMatRange.end);
+          } else {
+            const firstPanelIdx = nextSrc.search(/\bpanel\s+[A-Za-z_]/);
+            const insertMatAt = firstPanelIdx >= 0 ? firstPanelIdx : nextSrc.lastIndexOf('}');
+            nextSrc = nextSrc.slice(0, insertMatAt) + matBlock + nextSrc.slice(insertMatAt);
+          }
+          matName = patchMatName;
+        }
+
+        // Compute clean non-overlapping 2D cutting-sheet coordinates above existing panels
+        let sheetMaxY = 0;
+        let sheetNextX = 20;
+        for (const p of Object.values(activeIr?.panels ?? {})) {
+          if (p.name === rawName) continue;
+          const topY = p.y + p.height + (p.seamAllowanceMm ?? 10);
+          if (topY > sheetMaxY) sheetMaxY = topY;
+          if (p.surfaceAttachment) {
+            sheetNextX = Math.max(sheetNextX, p.x + p.width + 60);
+          }
+        }
+        const originXMm = existingPanel ? Math.round(existingPanel.x) : Math.round(sheetNextX);
+        const originYMm = existingPanel ? Math.round(existingPanel.y) : Math.round(sheetMaxY + 45);
+
+        const dimLine =
+          shape === 'pocket_bag'
+            ? `    width = ${widthMm.toFixed(1)}mm;\n    depth = ${heightMm.toFixed(1)}mm;\n    corner_radius = ${cornerRadiusMm.toFixed(1)}mm;`
+            : shape === 'rounded_rect'
+              ? `    width = ${widthMm.toFixed(1)}mm;\n    height = ${heightMm.toFixed(1)}mm;\n    corner_radius = ${cornerRadiusMm.toFixed(1)}mm;`
+              : `    width = ${widthMm.toFixed(1)}mm;\n    height = ${heightMm.toFixed(1)}mm;`;
+
+        const panelBlock = [
+          `  panel ${rawName} {`,
+          `    shape = ${shape};`,
+          `    part = ${partName};`,
+          `    material = ${matName};`,
+          dimLine,
+          `    seam_allowance = ${shape === 'pocket_bag' ? 10 : 8}mm;`,
+          `    origin_x = ${originXMm}mm;`,
+          `    origin_y = ${originYMm}mm;`,
+          `    attach_to = ${host.name};`,
+          `    attach_x = ${attachXMm.toFixed(1)}mm;`,
+          `    attach_y = ${attachYMm.toFixed(1)}mm;`,
+          `    attach_side = ${attachSide};`,
+          `    attach_mode = ${attachMode};`,
+          ...(clearanceMm !== undefined ? [`    attach_clearance = ${clearanceMm.toFixed(1)}mm;`] : []),
+          ...(rawEdges.length > 0 ? [`    attach_edges = [${rawEdges.join(', ')}];`] : []),
+          ...(firstThread ? [`    attach_thread = ${firstThread};`, `    attach_pitch = 2.6mm;`] : []),
+          `  }\n\n`,
+        ].join('\n');
+
+        const existingRange = findBlockRange(nextSrc, 'panel', rawName);
+        if (existingRange) {
+          nextSrc = nextSrc.slice(0, existingRange.start) + panelBlock + nextSrc.slice(existingRange.end);
+          label = `AI Update Patch: ${humanizeIdentifier(rawName)}`;
+        } else {
+          const insertAt = nextSrc.lastIndexOf('}');
+          if (insertAt < 0) throw new Error('Malformed project.lunar missing closing brace.');
+          nextSrc = nextSrc.slice(0, insertAt) + '\n' + panelBlock + nextSrc.slice(insertAt);
+          label = `AI Add Patch: ${humanizeIdentifier(rawName)} on ${humanizeIdentifier(host.name)}`;
+        }
+      } else {
+        throw new Error(`Unsupported attach_patch op '${op}' (use add, update, or remove).`);
+      }
+
+      stopAndResetPhysics();
+      await runtime.vfs.writeText('/src/project.lunar', nextSrc);
+      const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
+      if (!compiled.ok || !compiled.ir) {
+        await runtime.vfs.writeText('/src/project.lunar', before.source);
+        await runtime.lunar.compileFromVfs('/src/project.lunar');
+        return {
+          ok: false,
+          error: 'attach_patch compilation failed; previous project preserved.',
+          diagnostics: compiled.diagnostics,
+        };
+      }
+      setActiveSourceText(nextSrc);
+      await persistActiveProjectToOpfs(exampleId, nextSrc);
+      await refreshAll('/src/project.lunar');
+      recordHistory(before, captureSnapshot({ source: nextSrc }), label, 'assistant');
+      const attachedPanel = compiled.ir.panels[rawName];
+      return {
+        ok: true,
+        op,
+        panel: rawName,
+        panelCount: Object.keys(compiled.ir.panels).length,
+        surfaceAttachment: attachedPanel?.surfaceAttachment ?? null,
+      };
+    }
+
+    if (action === 'write_lunar_project') {
+      const nextSource = typeof command.source === 'string' ? command.source.trim() : '';
+      const projectLabel =
+        typeof command.projectLabel === 'string' && command.projectLabel.trim()
+          ? command.projectLabel.trim()
+          : 'AI Authored Design';
+      if (!nextSource) {
+        throw new Error('write_lunar_project requires non-empty .lunar DSL source.');
+      }
+      const before = captureSnapshot();
+      stopAndResetPhysics();
+      await runtime.vfs.writeText('/src/project.lunar', nextSource + '\n');
+      const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
+      if (!compiled.ok || !compiled.ir) {
+        // Atomic rollback so failed AI drafts never corrupt the designer's live canvas
+        await runtime.vfs.writeText('/src/project.lunar', before.source);
+        await runtime.lunar.compileFromVfs('/src/project.lunar');
+        return {
+          ok: false,
+          error: 'Compilation failed — inspect diagnostics, fix the .lunar source, and retry write_lunar_project.',
+          diagnostics: compiled.diagnostics,
+        };
+      }
+
+      // Clear stale overrides/ornaments from the previous workspace so the new project loads cleanly
+      runtime.mannequin?.setPresetOverride(null);
+      runtime.mannequin?.resetMeasurementOverrides();
+      const emptyDraft = createEmptyDraftOverrides();
+      const emptyEmb = createEmptyEmbellishmentState();
+      runtime.patternEditor?.setOverrides(emptyDraft);
+      setDraftRev((r) => r + 1);
+      runtime.embellishment?.setState(emptyEmb);
+      setOrnamentRev((r) => r + 1);
+      setSelectedOrnamentId(null);
+      setPinOrnamentTarget(null);
+      setSelectedPanel(null);
+      setSelectedClosureName(null);
+      setActiveSourceText(nextSource + '\n');
+
+      const compiledBody = runtime.mannequin?.getPrimaryMannequin();
+      const nextArms: MannequinArmMode =
+        command.arms === 'off' || command.arms === 'half' || command.arms === 'full'
+          ? command.arms
+          : (compiledBody?.defaultArmMode ?? 'off');
+      const nextLegs: MannequinLegMode =
+        command.legs === 'off'
+          ? 'off'
+          : command.legs === 'half' || command.legs === 'full' || command.legs === 'trouser'
+            ? 'half'
+            : (compiledBody?.defaultLegMode ?? 'off');
+      skipNextDefaultArmResetRef.current = true;
+      setArmDisplayMode(nextArms);
+      setLegDisplayMode(nextLegs);
+
+      const newPanels = Object.values(compiled.ir.panels);
+      if (runtime.projector && newPanels.length > 0) {
+        runtime.projector.resetNestForPieces(
+          newPanels.map((p) => ({
+            panelName: p.name,
+            widthMm: Math.max(20, p.width),
+            heightMm: Math.max(20, p.height),
+          })),
+        );
+        setProjectorNest(runtime.projector.getNestState());
+        setProjectorRev((r) => r + 1);
+      }
+
+      if (layout.centerView === 'draft') {
+        updateLayout({ centerView: 'split' });
+      }
+      setSceneRev((r) => r + 1);
+      await refreshAll('/src/project.lunar');
+
+      const after = captureSnapshot({
+        source: nextSource + '\n',
+        mannequinPreset: null,
+        mannequinMeasurements: {},
+        armDisplayMode: nextArms,
+        legDisplayMode: nextLegs,
+        patternDraftOverrides: emptyDraft,
+        embellishments: emptyEmb,
+      });
+      recordHistory(before, after, `AI Created Project: ${projectLabel}`, 'assistant');
+      void persistActiveGuestState({
+        source: nextSource + '\n',
+        mannequinPreset: null,
+        mannequinMeasurements: {},
+        armDisplayMode: nextArms,
+        legDisplayMode: nextLegs,
+        patternDraftOverrides: emptyDraft,
+        embellishments: emptyEmb,
+      });
+
+      const simChoice =
+        command.simulate === 'none' || command.simulate === 'pro' ? command.simulate : 'live';
+      if (newPanels.length > 0 && simChoice === 'live') {
+        setSolverMode('interactive');
+        runtime.physics?.setMode('interactive');
+        const snap = runtime.physics?.initializeFromScene({ mode: 'interactive' });
+        if (snap) setPhysicsSnapshot(snap);
+        setSimRunning(true);
+      } else if (newPanels.length > 0 && simChoice === 'pro') {
+        startProSolve();
+      }
+
+      const seamAudit = runtime.mannequin?.getSeamAudit();
+      const collisionAudit = runtime.mannequin?.getCollisionAudit();
+      return {
+        ok: true,
+        projectName: compiled.ir.project.name || projectLabel,
+        panelCount: newPanels.length,
+        panels: newPanels.map((p) => ({
+          name: p.name,
+          shape: p.shape,
+          widthMm: Number(p.width.toFixed(1)),
+          heightMm: Number(p.height.toFixed(1)),
+          bodyZone: p.bodyPlacement?.zone ?? null,
+        })),
+        seamCount: Object.keys(compiled.ir.seams).length,
+        mannequin: compiledBody
+          ? { preset: compiledBody.preset, arms: nextArms, legs: nextLegs }
+          : null,
+        collisionFree: collisionAudit?.collisionFree ?? true,
+        maxSeamGapMm: seamAudit?.globalMaxGapMm ?? 0,
+        fitAudit: runtime.mannequin?.getFitAudit() ?? null,
+        diagnostics: compiled.diagnostics,
+        simulated: newPanels.length > 0 ? simChoice : 'none',
       };
     }
 
@@ -4185,10 +4594,16 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     }
     return out;
   }, [patternEditorActive, runtime, ir, draftRev]);
+  const draftAllBaseContours = useMemo(() => {
+    void draftRev;
+    if (!patternEditorActive || !runtime.patternEditor || !ir) return {} as Record<string, PanelDraftContour>;
+    return runtime.patternEditor.getAllBaseContours();
+  }, [patternEditorActive, runtime, ir, draftRev]);
   const draftBaseContour =
-    patternEditorActive && activePanelName
+    (activePanelName ? draftAllBaseContours[activePanelName] : null) ??
+    (patternEditorActive && activePanelName
       ? (runtime.patternEditor?.getBaseContour(activePanelName) ?? null)
-      : null;
+      : null);
   const draftActiveContour =
     (activePanelName ? draftAllContours[activePanelName] : null) ??
     (patternEditorActive && activePanelName
@@ -4524,13 +4939,15 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       : (materialNames[0] ?? null);
 
   const defaultArmMode = mannequin?.defaultArmMode ?? 'off';
+  const defaultLegMode = mannequin?.defaultLegMode ?? 'off';
   useEffect(() => {
     if (skipNextDefaultArmResetRef.current) {
       skipNextDefaultArmResetRef.current = false;
       return;
     }
     setArmDisplayMode(defaultArmMode);
-  }, [exampleId, defaultArmMode]);
+    setLegDisplayMode(defaultLegMode);
+  }, [exampleId, defaultArmMode, defaultLegMode]);
 
   useEffect(() => {
     setMaterialCategory(currentExample.domain === 'leather' ? 'leather' : 'apparel');
@@ -4709,7 +5126,13 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
             <optgroup label={t.domains.apparel}>
               {STUDIO_EXAMPLES.filter((e) => e.domain === 'apparel').map((ex) => (
                 <option key={ex.id} value={ex.id}>
-                  {ex.label}
+                  {ex.id === 'blank' &&
+                  !activeGuestProjectId &&
+                  exampleId === 'blank' &&
+                  ir?.project.name &&
+                  ir.project.name !== 'Blank Studio'
+                    ? `✦ ${ir.project.name}`
+                    : ex.label}
                 </option>
               ))}
             </optgroup>
@@ -5776,32 +6199,53 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                           </div>
 
                           {!isCanine && (
-                            <div className="control-row">
-                              <label>Arms</label>
-                              <div className="segmented-control">
-                                <button
-                                  type="button"
-                                  className={armDisplayMode === 'off' ? 'active' : ''}
-                                  onClick={() => handleChangeArmDisplayMode('off')}
-                                >
-                                  None
-                                </button>
-                                <button
-                                  type="button"
-                                  className={armDisplayMode === 'half' ? 'active' : ''}
-                                  onClick={() => handleChangeArmDisplayMode('half')}
-                                >
-                                  Half
-                                </button>
-                                <button
-                                  type="button"
-                                  className={armDisplayMode === 'full' ? 'active' : ''}
-                                  onClick={() => handleChangeArmDisplayMode('full')}
-                                >
-                                  Full
-                                </button>
+                            <>
+                              <div className="control-row">
+                                <label>Arms</label>
+                                <div className="segmented-control">
+                                  <button
+                                    type="button"
+                                    className={armDisplayMode === 'off' ? 'active' : ''}
+                                    onClick={() => handleChangeArmDisplayMode('off')}
+                                  >
+                                    None
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={armDisplayMode === 'half' ? 'active' : ''}
+                                    onClick={() => handleChangeArmDisplayMode('half')}
+                                  >
+                                    Half
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={armDisplayMode === 'full' ? 'active' : ''}
+                                    onClick={() => handleChangeArmDisplayMode('full')}
+                                  >
+                                    Full
+                                  </button>
+                                </div>
                               </div>
-                            </div>
+                              <div className="control-row">
+                                <label>Legs</label>
+                                <div className="segmented-control">
+                                  <button
+                                    type="button"
+                                    className={legDisplayMode === 'off' ? 'active' : ''}
+                                    onClick={() => handleChangeLegDisplayMode('off')}
+                                  >
+                                    None
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={legDisplayMode !== 'off' ? 'active' : ''}
+                                    onClick={() => handleChangeLegDisplayMode('half')}
+                                  >
+                                    Couture
+                                  </button>
+                                </div>
+                              </div>
+                            </>
                           )}
                         </div>
                       </section>
@@ -7635,6 +8079,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                   panelNames={panelNames}
                   activePanelName={activePanelName}
                   allContours={draftAllContours}
+                  allBaseContours={draftAllBaseContours}
                   baseContour={draftBaseContour}
                   activeContour={draftActiveContour}
                   overrides={draftOverrides}
@@ -7708,6 +8153,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     techMode={techMode}
                     armDisplayMode={armDisplayMode}
                     onChangeArmDisplayMode={handleChangeArmDisplayMode}
+                    legDisplayMode={legDisplayMode}
+                    onChangeLegDisplayMode={handleChangeLegDisplayMode}
                     captureSnapshotRef={capture3DRef}
                     isMaximized={false}
                     onToggleMaximize={() => setCenterView('3d')}
@@ -7794,6 +8241,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                     techMode={techMode}
                     armDisplayMode={armDisplayMode}
                     onChangeArmDisplayMode={handleChangeArmDisplayMode}
+                    legDisplayMode={legDisplayMode}
+                    onChangeLegDisplayMode={handleChangeLegDisplayMode}
                     captureSnapshotRef={capture3DRef}
                     isMaximized={layout.centerView === '3d'}
                     onToggleMaximize={() =>

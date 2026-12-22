@@ -2,6 +2,7 @@ import { Context, Service } from '@deepseek-ai/cordis';
 import { VirtualComputedMount } from '@lunarstitch/vfs';
 import {
   applyDraftOverridesToIr,
+  attachCrossPanelMirrors,
   cloneDraftOverrides,
   createEmptyDraftOverrides,
   extractPanelDraftContour,
@@ -50,6 +51,7 @@ export class PatternEditorService extends Service {
             const base = extractPanelDraftContour(ir, panelName, null);
             if (base) this.baseContours.set(panelName, base);
           }
+          attachCrossPanelMirrors(this.baseContours, ir);
           // Apply non-destructive user deltas cleanly on top
           applyDraftOverridesToIr(ir, this.overrides);
         },
@@ -108,7 +110,36 @@ export class PatternEditorService extends Service {
     if (cached) return structuredClone(cached);
     const ir = this.ctx.lunar.getActiveIr();
     if (!ir) return null;
-    return extractPanelDraftContour(ir, panelName, null);
+    const map = new Map<string, PanelDraftContour>();
+    for (const name of Object.keys(ir.panels)) {
+      const c = extractPanelDraftContour(ir, name, null);
+      if (c) map.set(name, c);
+    }
+    attachCrossPanelMirrors(map, ir);
+    const found = map.get(panelName);
+    return found ? structuredClone(found) : null;
+  }
+
+  /**
+   * Returns all clean parametric base contours (with cross-panel mirror metadata) keyed by panel name.
+   */
+  getAllBaseContours(): Record<string, PanelDraftContour> {
+    const ir = this.ctx.lunar.getActiveIr();
+    if (!ir) return {};
+    if (this.baseContours.size > 0) {
+      const out: Record<string, PanelDraftContour> = {};
+      for (const [k, v] of this.baseContours.entries()) {
+        if (ir.panels[k]) out[k] = structuredClone(v);
+      }
+      return out;
+    }
+    const map = new Map<string, PanelDraftContour>();
+    for (const name of Object.keys(ir.panels)) {
+      const c = extractPanelDraftContour(ir, name, null);
+      if (c) map.set(name, c);
+    }
+    attachCrossPanelMirrors(map, ir);
+    return Object.fromEntries(map.entries());
   }
 
   /**

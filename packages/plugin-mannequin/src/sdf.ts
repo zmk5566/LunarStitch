@@ -167,6 +167,13 @@ function rawMannequinSdfDistance(mannequin: CompiledMannequin, x: number, y: num
       if (armRes.distanceM < dist) dist = armRes.distanceM;
     }
   }
+  const legs = mannequin.colliderProxy.legs;
+  if (legs && legs.length > 0) {
+    for (const leg of legs) {
+      const legRes = evaluateTaperedCapsuleDistance(leg, x, y, z);
+      if (legRes.distanceM < dist) dist = legRes.distanceM;
+    }
+  }
   return dist;
 }
 

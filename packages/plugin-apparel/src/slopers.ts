@@ -1082,3 +1082,386 @@ export function buildDogNeckCord(
     },
   };
 }
+
+/**
+ * Generates an authentic tailored trouser front or back panel (`trouser_front` / `trouser_back`)
+ * with curved J-crotch scoop, contoured hip-to-waist outseam, length-matched inseam/outseam pairs,
+ * and wide-leg to straight-leg hem drape.
+ *
+ * Face-up 2D orientation (outward-facing right side up):
+ * - `front` `side="left"`  & `back` `side="right"`: crotch/inseam on 2D left, outseam on 2D right.
+ * - `front` `side="right"` & `back` `side="left"`:  outseam on 2D left, crotch/inseam on 2D right.
+ */
+export function buildTrouserPanel(
+  kind: 'front' | 'back',
+  panelName: string,
+  props: Record<string, ResolvedPropertyValue>,
+  x: number,
+  y: number,
+): ShapeCompileResult {
+  const isBack = kind === 'back';
+  const sideRaw = props.side !== undefined ? String(props.side).toLowerCase() : 'left';
+  const side: 'left' | 'right' = sideRaw === 'right' ? 'right' : 'left';
+  const inOnLeft = (kind === 'front' && side === 'left') || (kind === 'back' && side === 'right');
+
+  const fallbackHeight =
+    props.height !== undefined ? positiveLengthMm(props.height, `${panelName}.height`) : undefined;
+  const waist = optLength(props, 'waist', 700, panelName);
+  const hip = optLength(props, 'hip', 960, panelName);
+  const ease =
+    props.ease !== undefined ? nonNegativeLengthMm(props.ease, `${panelName}.ease`) : 60;
+  const inseam = optLength(
+    props,
+    'inseam',
+    fallbackHeight ? Math.max(350, fallbackHeight * 0.72) : 720,
+    panelName,
+  );
+  const rise = optLength(
+    props,
+    'rise',
+    fallbackHeight ? Math.max(180, fallbackHeight * 0.28) : 275,
+    panelName,
+  );
+  const seamAllowanceMm = optSeamAllowance(props, panelName, 14);
+
+  const hipQuarter = hip / 4 + ease * (isBack ? 0.27 : 0.23);
+  const waistQuarter = optLength(
+    props,
+    'waist_width',
+    waist / 4 + (isBack ? 7 : 5),
+    panelName,
+  );
+  const defaultHemW = props.width !== undefined
+    ? positiveLengthMm(props.width, `${panelName}.width`)
+    : Math.max(240, hipQuarter * (isBack ? 1.18 : 1.12));
+  const hemW = optLength(props, 'hem_width', defaultHemW, panelName);
+
+  // Generous anatomical front & back crotch fork extensions (authentic stride depth with zero horizontal crotch tension!)
+  const fork =
+    hip * (isBack ? 0.126 : 0.078) + Math.max(0, ease - 40) * (isBack ? 0.24 : 0.18);
+  const hipAboveCrotch = Math.min(rise * 0.36, 86);
+
+  // Draft in canonical `inOnLeft` local coordinates (inner crotch/inseam on -X, outer outseam on +X)
+  const innerRiseX = -hipQuarter * 0.5;
+  const outerHipX = hipQuarter * 0.5;
+  const crotchTipX = innerRiseX - fork;
+  const crotchTipY = inseam - (isBack ? 3 : 0);
+
+  const yWaistOut = inseam + rise;
+  const yWaistCenter = inseam + rise + (isBack ? 18 : -8);
+  const waistCenterX = innerRiseX + (isBack ? 22 : 12);
+  const waistOutX = waistCenterX + waistQuarter;
+
+  // Plumb leg centerline centered under thigh width so wide-leg trouser hangs cleanly straight
+  const thighMidX = (crotchTipX + outerHipX) * 0.5;
+  const hemInX = thighMidX - hemW * 0.5;
+  const hemOutX = thighMidX + hemW * 0.5;
+
+  const yHipLevel = inseam + hipAboveCrotch;
+  const yKneeLevel = inseam * 0.52;
+  const kneeOutX = hemOutX + (outerHipX - hemOutX) * 0.55;
+  const kneeInX = hemInX + (crotchTipX - hemInX) * 0.45;
+
+  const pHemIn: Point2D = { x: hemInX, y: 0 };
+  const pHemOut: Point2D = { x: hemOutX, y: 0 };
+  const pHipOut: Point2D = { x: outerHipX, y: yHipLevel };
+  const pWaistOut: Point2D = { x: waistOutX, y: yWaistOut };
+  const pWaistCenter: Point2D = { x: waistCenterX, y: yWaistCenter };
+  const pCrotchTip: Point2D = { x: crotchTipX, y: crotchTipY };
+
+  // Smooth lower outseam (hem -> hip) + upper hip curve (hip -> waist side)
+  const outseamLower = sampleCubicBezier(
+    {
+      p0: pHemOut,
+      c1: { x: hemOutX + (kneeOutX - hemOutX) * 0.5, y: yKneeLevel * 0.55 },
+      c2: { x: outerHipX, y: inseam * 0.82 },
+      p3: pHipOut,
+    },
+    12,
+  );
+  const outseamUpper = sampleCubicBezier(
+    {
+      p0: pHipOut,
+      c1: { x: outerHipX, y: yHipLevel + (yWaistOut - yHipLevel) * 0.45 },
+      c2: { x: waistOutX + (outerHipX - waistOutX) * 0.3, y: yWaistOut - (yWaistOut - yHipLevel) * 0.25 },
+      p3: pWaistOut,
+    },
+    10,
+  );
+  const outseamCanon = dedupeAdjacent([...outseamLower, ...outseamUpper.slice(1)]);
+
+  // Waistline (subtle anatomical dip on front, gentle rise on back)
+  const waistCanon = sampleCubicBezier(
+    {
+      p0: pWaistOut,
+      c1: { x: waistOutX - waistQuarter * 0.35, y: yWaistOut + (yWaistCenter - yWaistOut) * 0.25 },
+      c2: { x: waistCenterX + waistQuarter * 0.35, y: yWaistCenter },
+      p3: pWaistCenter,
+    },
+    10,
+  );
+
+  // Classic tailor's deep J-crotch scoop from center waist gracefully curving into relaxed crotch fork
+  const crotchCanon = sampleCubicBezier(
+    {
+      p0: pWaistCenter,
+      c1: { x: innerRiseX + (isBack ? 4 : 0), y: inseam + rise * 0.36 },
+      c2: { x: innerRiseX - fork * (isBack ? 0.26 : 0.22), y: crotchTipY + (isBack ? 10 : 8) },
+      p3: pCrotchTip,
+    },
+    16,
+  );
+
+  // Inner leg inseam from crotch fork smoothly down to inner hem
+  const inseamCanon = sampleCubicBezier(
+    {
+      p0: pCrotchTip,
+      c1: { x: crotchTipX + (kneeInX - crotchTipX) * 0.45, y: crotchTipY * 0.78 },
+      c2: { x: hemInX + (kneeInX - hemInX) * 0.45, y: yKneeLevel * 0.55 },
+      p3: pHemIn,
+    },
+    14,
+  );
+
+  const hemCanon: Point2D[] = [pHemIn, pHemOut];
+
+  // Mirror horizontally if `!inOnLeft` and reverse each edge to preserve strict CCW winding
+  const mapPt = (pt: Point2D): Point2D => ({ x: inOnLeft ? pt.x : -pt.x, y: pt.y });
+  const mapEdge = (pts: Point2D[], reverse: boolean): Point2D[] => {
+    const mapped = pts.map(mapPt);
+    return reverse ? mapped.reverse() : mapped;
+  };
+
+  let hemEdge: Point2D[];
+  let outseamEdge: Point2D[];
+  let waistEdge: Point2D[];
+  let crotchEdge: Point2D[];
+  let inseamEdge: Point2D[];
+  let rawOutline: Point2D[];
+
+  if (inOnLeft) {
+    hemEdge = mapEdge(hemCanon, false);
+    outseamEdge = mapEdge(outseamCanon, false);
+    waistEdge = mapEdge(waistCanon, false);
+    crotchEdge = mapEdge(crotchCanon, false);
+    inseamEdge = mapEdge(inseamCanon, false);
+    rawOutline = dedupeAdjacent([
+      ...hemEdge,
+      ...outseamEdge.slice(1),
+      ...waistEdge.slice(1),
+      ...crotchEdge.slice(1),
+      ...inseamEdge.slice(1, -1),
+    ]);
+  } else {
+    hemEdge = mapEdge(hemCanon, true);
+    inseamEdge = mapEdge(inseamCanon, true);
+    crotchEdge = mapEdge(crotchCanon, true);
+    waistEdge = mapEdge(waistCanon, true);
+    outseamEdge = mapEdge(outseamCanon, true);
+    rawOutline = dedupeAdjacent([
+      ...hemEdge,
+      ...inseamEdge.slice(1),
+      ...crotchEdge.slice(1),
+      ...waistEdge.slice(1),
+      ...outseamEdge.slice(1, -1),
+    ]);
+  }
+
+  // Shift so panel bounding box starts exactly at (x, y)
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const p of rawOutline) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const dx = x - minX;
+  const dy = y - minY;
+  const shift = (pts: Point2D[]): Point2D[] => pts.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+
+  const sewOutline = shift(rawOutline);
+  const outline = seamAllowanceMm > 0 ? offsetPolygon(sewOutline, seamAllowanceMm) : sewOutline;
+  const shiftedHem = shift(hemEdge);
+  const shiftedOutseam = shift(outseamEdge);
+  const shiftedWaist = shift(waistEdge);
+  const shiftedCrotch = shift(crotchEdge);
+  const shiftedInseam = shift(inseamEdge);
+
+  const namedEdges: Record<string, Point2D[]> = {
+    hem: shiftedHem,
+    outseam: shiftedOutseam,
+    waist: shiftedWaist,
+    crotch: shiftedCrotch,
+    [isBack ? 'crotch_back' : 'crotch_front']: shiftedCrotch,
+    inseam: shiftedInseam,
+  };
+
+  return {
+    width: maxX - minX,
+    height: maxY - minY,
+    outline,
+    sewOutline,
+    seamAllowanceMm,
+    namedEdges,
+    metadata: {
+      sloper: isBack ? 'trouser_back' : 'trouser_front',
+      side,
+      inOnLeft,
+      inseamMm: inseam,
+      riseMm: rise,
+      waistWidth: waistQuarter,
+      hipWidth: hipQuarter,
+      hemWidth: hemW,
+      forkMm: fork,
+      crotchTipYLocalMm: crotchTipY - minY,
+      waistOutYLocalMm: yWaistOut - minY,
+    },
+  };
+}
+
+/**
+ * Generates a tailored straight trouser/skirt waistband strip (`waistband`)
+ * with 4 named bottom seam segments (`bottom_back_right`, `bottom_front_right`,
+ * `bottom_front_left`, `bottom_back_left`) that zip 1:1 onto all 4 trouser waist edges.
+ */
+export function buildWaistbandPanel(
+  panelName: string,
+  props: Record<string, ResolvedPropertyValue>,
+  x: number,
+  y: number,
+): ShapeCompileResult {
+  const length =
+    props.length !== undefined
+      ? positiveLengthMm(props.length, `${panelName}.length`)
+      : optLength(props, 'width', 724, panelName);
+  const height = optLength(props, 'height', 42, panelName);
+  const frontW = optLength(props, 'front_width', length * 0.25, panelName);
+  const backW = optLength(
+    props,
+    'back_width',
+    Math.max(40, (length - frontW * 2) * 0.5),
+    panelName,
+  );
+  const seamAllowanceMm = optSeamAllowance(props, panelName, 10);
+
+  // Normalize quarter breaks cleanly onto [0, length]
+  const totalQ = Math.max(1, 2 * frontW + 2 * backW);
+  const q1 = x + (backW / totalQ) * length;
+  const q2 = x + ((backW + frontW) / totalQ) * length;
+  const q3 = x + ((backW + 2 * frontW) / totalQ) * length;
+
+  const p0: Point2D = { x, y };
+  const pQ1: Point2D = { x: q1, y };
+  const pQ2: Point2D = { x: q2, y };
+  const pQ3: Point2D = { x: q3, y };
+  const p1: Point2D = { x: x + length, y };
+  const p2: Point2D = { x: x + length, y: y + height };
+  const p3: Point2D = { x, y: y + height };
+
+  const sewOutline = dedupeAdjacent([p0, pQ1, pQ2, pQ3, p1, p2, p3]);
+  const outline = seamAllowanceMm > 0 ? offsetPolygon(sewOutline, seamAllowanceMm) : sewOutline;
+
+  return {
+    width: length,
+    height,
+    outline,
+    sewOutline,
+    seamAllowanceMm,
+    namedEdges: {
+      bottom: [p0, pQ1, pQ2, pQ3, p1],
+      bottom_back_right: [p0, pQ1],
+      bottom_front_right: [pQ1, pQ2],
+      bottom_front_left: [pQ2, pQ3],
+      bottom_back_left: [pQ3, p1],
+      right: [p1, p2],
+      top: [p2, p3],
+      left: [p3, p0],
+    },
+    metadata: {
+      sloper: 'waistband',
+      lengthMm: length,
+      heightMm: height,
+      frontWidthMm: frontW,
+      backWidthMm: backW,
+    },
+  };
+}
+
+/**
+ * Generates a U-shaped rounded patch/trouser pocket panel (`pocket_bag`) with
+ * straight top opening and smooth rounded lower corners.
+ */
+export function buildPocketBagPanel(
+  panelName: string,
+  props: Record<string, ResolvedPropertyValue>,
+  x: number,
+  y: number,
+): ShapeCompileResult {
+  const width = optLength(props, 'width', 145, panelName);
+  const height =
+    props.depth !== undefined
+      ? positiveLengthMm(props.depth, `${panelName}.depth`)
+      : optLength(props, 'height', 170, panelName);
+  const defaultRadius = Math.min(width * 0.42, height * 0.36);
+  const radius = Math.min(
+    width * 0.48,
+    height * 0.48,
+    props.corner_radius !== undefined
+      ? nonNegativeLengthMm(props.corner_radius, `${panelName}.corner_radius`)
+      : defaultRadius,
+  );
+  const seamAllowanceMm = optSeamAllowance(props, panelName, 10);
+
+  const arcPts = (cx: number, cy: number, a0: number, a1: number, steps = 10): Point2D[] => {
+    const out: Point2D[] = [];
+    for (let i = 0; i <= steps; i += 1) {
+      const a = a0 + (i / steps) * (a1 - a0);
+      out.push({ x: cx + Math.cos(a) * radius, y: cy + Math.sin(a) * radius });
+    }
+    return out;
+  };
+
+  const pTL: Point2D = { x, y: y + height };
+  const pTR: Point2D = { x: x + width, y: y + height };
+  const cBL = arcPts(x + radius, y + radius, Math.PI, Math.PI * 1.5, 10);
+  const cBR = arcPts(x + width - radius, y + radius, -Math.PI * 0.5, 0, 10);
+
+  const bottomCurve = dedupeAdjacent([...cBL, ...cBR]);
+  const sideRight: Point2D[] = [cBR[cBR.length - 1], pTR];
+  const top: Point2D[] = [pTR, pTL];
+  const sideLeft: Point2D[] = [pTL, cBL[0]];
+  const outerStitch = dedupeAdjacent([...sideLeft, ...bottomCurve.slice(1), ...sideRight.slice(1)]);
+
+  const sewOutline = dedupeAdjacent([
+    ...bottomCurve,
+    ...sideRight.slice(1),
+    ...top.slice(1),
+    ...sideLeft.slice(1, -1),
+  ]);
+  const outline = seamAllowanceMm > 0 ? offsetPolygon(sewOutline, seamAllowanceMm) : sewOutline;
+
+  return {
+    width,
+    height,
+    outline,
+    sewOutline,
+    seamAllowanceMm,
+    namedEdges: {
+      top,
+      side_left: sideLeft,
+      side_right: sideRight,
+      bottom_curve: bottomCurve,
+      curve: bottomCurve,
+      outer_stitch: outerStitch,
+    },
+    metadata: {
+      sloper: 'pocket_bag',
+      widthMm: width,
+      heightMm: height,
+      cornerRadiusMm: radius,
+    },
+  };
+}

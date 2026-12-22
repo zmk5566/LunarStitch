@@ -432,6 +432,7 @@ export function PatternView2D({
       <div
         ref={stageRef}
         className="svg-stage"
+        style={{ position: 'relative' }}
         onPointerMove={handlePointerMove}
         onPointerLeave={() => onHoverSurface(null)}
         onClick={(e) => {
@@ -441,6 +442,40 @@ export function PatternView2D({
           else onSelectPanel(null);
         }}
       />
+      {ir && Object.keys(ir.panels).length === 0 && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: '46px 16px 16px',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            pointerEvents: 'none',
+            textAlign: 'center',
+            gap: 10,
+            color: 'var(--text-muted, #94a3b8)',
+          }}
+        >
+          <div
+            style={{
+              padding: '20px 26px',
+              borderRadius: 12,
+              border: '1.5px dashed rgba(138, 124, 106, 0.55)',
+              background: 'rgba(255, 252, 245, 0.94)',
+              boxShadow: '0 6px 24px rgba(15, 23, 42, 0.08)',
+              maxWidth: 360,
+            }}
+          >
+            <div style={{ fontSize: 14, fontWeight: 600, color: '#1e293b', marginBottom: 6 }}>
+              Blank Pattern Sheet
+            </div>
+            <div style={{ fontSize: 12.5, lineHeight: 1.55, color: '#475569' }}>
+              Attach a hand-drawn sketch (<code>.jpg</code> / <code>.png</code>), vector draft (<code>.svg</code>), or describe a garment in <strong style={{ color: '#0f172a' }}>Co-Designer</strong> to generate and drape a brand-new 2D/3D pattern from scratch.
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

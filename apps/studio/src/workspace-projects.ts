@@ -1,6 +1,6 @@
 import type { PatternDraftOverrides } from '@lunarstitch/plugin-pattern-editor';
 import type { EmbellishmentState } from '@lunarstitch/plugin-embellishment';
-import type { MannequinArmMode } from '@lunarstitch/plugin-mannequin';
+import type { MannequinArmMode, MannequinLegMode } from '@lunarstitch/plugin-mannequin';
 import type { ProjectorNestState } from '@lunarstitch/plugin-projector';
 
 export type GuestProjectDomain = 'apparel' | 'pets' | 'leather';
@@ -38,6 +38,7 @@ export interface GuestProjectPayload {
   mannequinPreset: string | null;
   mannequinMeasurements: Record<string, number>;
   armDisplayMode: MannequinArmMode;
+  legDisplayMode?: MannequinLegMode;
   patternDraftOverrides: PatternDraftOverrides;
   embellishments: EmbellishmentState;
   projectorNest?: ProjectorNestState;
@@ -243,6 +244,12 @@ export async function readGuestProjectPayload(
       armDisplayMode:
         parsed.armDisplayMode === 'half' || parsed.armDisplayMode === 'full'
           ? parsed.armDisplayMode
+          : 'off',
+      legDisplayMode:
+        parsed.legDisplayMode === 'half' ||
+        parsed.legDisplayMode === 'full' ||
+        (parsed.legDisplayMode as string) === 'trouser'
+          ? 'half'
           : 'off',
       patternDraftOverrides: parsed.patternDraftOverrides ?? {
         schemaVersion: 'lunarstitch.pattern-draft/1',

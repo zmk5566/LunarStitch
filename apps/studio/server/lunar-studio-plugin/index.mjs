@@ -8,18 +8,18 @@ export const definitions = [
     name: 'inspect_studio',
     action: 'inspect_studio',
     description:
-      'Inspect the live LunarStitch Studio project state: project name, active view (split/3d/2d/draft), selected panel, all panels & dimensions, materials, editable .lunar params, mannequin preset/measurements/arms, closures, fit/strain summary, Walk-Seam summary, pending proposals, and undo/redo availability. Call this before editing whenever current values are uncertain.',
+      'Inspect the live LunarStitch Studio project state: project name, active view (split/3d/2d/draft), selected panel, all panels (dimensions, mirrorPartnerPanel, and attach_to surfaceAttachment pocket/patch metadata), materials, editable .lunar params, mannequin preset/measurements/arms/legs, closures, fit/strain summary, Walk-Seam summary, pending proposals, and undo/redo availability. Call this before editing whenever current values are uncertain.',
     parameters: {},
   },
   {
     name: 'inspect_draft',
     action: 'inspect_draft',
     description:
-      'Inspect the 2D Pattern Draft geometry (anchor nodes with IDs/labels/mm coordinates, cubic Bézier curve segments with c1/c2 handles & arc lengths, darts with base/apex/width, and full Walk-Seam length comparison across joined seams). Always call this before editing nodes, curves, or darts.',
+      'Inspect the 2D Pattern Draft geometry (anchor nodes with IDs/labels/mm coordinates + intra-panel mirrorNodeId and cross-panel crossMirrorNodeId, cubic Bézier curve segments with c1/c2 handles & arc lengths, mirrorPartnerPanel, darts with base/apex/width, and full Walk-Seam length comparison across joined seams). Always call this before editing nodes, curves, or darts.',
     parameters: {
       panel: {
         type: 'string',
-        description: 'Optional panel name (e.g. front_bodice, skirt_front, flap). Omit to inspect all panels.',
+        description: 'Optional panel name (e.g. front_bodice, front_left, skirt_front, hip_pocket, flap). Omit to inspect all panels.',
       },
     },
   },
@@ -87,31 +87,31 @@ export const definitions = [
     name: 'edit_draft_node',
     action: 'edit_draft_node',
     description:
-      'Move an anchor vertex on a pattern piece in the non-destructive 2D Pattern Draft layer (updates 2D sew/cut outlines, seam allowance, CDT mesh, 3D drape, SVG/DXF/PDF, and Walk Seam). Undoable. Call inspect_draft first to obtain exact nodeId.',
+      'Move an anchor vertex on a pattern piece in the non-destructive 2D Pattern Draft layer (updates 2D sew/cut outlines, seam allowance, CDT mesh, 3D drape, SVG/DXF/PDF, and Walk Seam). Supports both intra-panel symmetry AND cross-panel left/right mirror sync (e.g. front_left <-> front_right, back_left <-> back_right, sleeve_left <-> sleeve_right) when mirror=true, or independent Split/asymmetric editing when mirror=false. Undoable. Call inspect_draft first to obtain exact nodeId.',
     parameters: {
-      panel: { type: 'string', required: true, description: 'Panel name (e.g. front_bodice, skirt_front, flap).' },
-      nodeId: { type: 'string', required: true, description: 'Anchor node ID from inspect_draft (e.g. n2, n3).' },
+      panel: { type: 'string', required: true, description: 'Panel name (e.g. front_bodice, front_left, skirt_front, hip_pocket, flap).' },
+      nodeId: { type: 'string', required: true, description: 'Anchor node ID from inspect_draft (e.g. n0, n1, n2).' },
       dxMm: { type: 'number', required: true, description: 'Horizontal shift in mm (positive = right, negative = left).' },
       dyMm: { type: 'number', required: true, description: 'Vertical shift in mm (positive = up, negative = down).' },
-      mirror: { type: 'boolean', description: 'Mirror horizontally on symmetric pieces (default true).' },
+      mirror: { type: 'boolean', description: 'true (default) = Mirror ON (syncs intra-panel L/R and cross-panel mirrorPartnerPanel); false = Split mode (edits only this panel independently for asymmetric designs).' },
     },
   },
   {
     name: 'edit_draft_curve',
     action: 'edit_draft_curve',
     description:
-      'Sculpt a cubic Bézier curve edge on a pattern piece (e.g. deepen/square a neckline, carve an armhole, sweep a hem, shape a sleeve cap or leather flap) by moving its c1/c2 tangent handles in mm. Undoable. Call inspect_draft first to get exact segmentId.',
+      'Sculpt a cubic Bézier curve edge on a pattern piece (e.g. neckline, armhole, trouser outseam/inseam/crotch, hem, sleeve cap, pocket curve, or leather flap) by moving its c1/c2 tangent handles in mm. Supports intra-panel and cross-panel L/R Mirror (mirror=true) vs Split/asymmetric editing (mirror=false). Undoable. Call inspect_draft first to get exact segmentId.',
     parameters: {
       panel: { type: 'string', required: true, description: 'Panel name.' },
-      segmentId: { type: 'string', required: true, description: 'Segment ID from inspect_draft (e.g. neckline, armhole_right, side_right, hem, cap_right, top).' },
+      segmentId: { type: 'string', required: true, description: 'Segment ID from inspect_draft (e.g. neckline, outseam_lower, crotch, inseam, hem, cap_right, top).' },
       slot: {
         type: 'string',
         enum: ['c1', 'c2', 'both'],
-        description: 'Which Bézier handle to shift. Use "c1" with mirror=true (default) for symmetric centered curves like neckline/hem, or "both" to push both handles outward/inward symmetrically.',
+        description: 'Which Bézier handle to shift. Use "c1" with mirror=true (default) for symmetric centered curves like neckline/hem, or "both" to push both handles symmetrically.',
       },
       dxMm: { type: 'number', required: true, description: 'Horizontal shift in mm.' },
       dyMm: { type: 'number', required: true, description: 'Vertical shift in mm (negative = scoop deeper downward).' },
-      mirror: { type: 'boolean', description: 'Mirror across L/R symmetry on symmetric pieces (default true).' },
+      mirror: { type: 'boolean', description: 'true (default) = Mirror ON across L/R symmetry & mirrorPartnerPanel; false = Split mode (independent asymmetric curve).' },
     },
   },
   {
@@ -214,6 +214,86 @@ export const definitions = [
       shoulderWidthMm: { type: 'number', description: 'Custom shoulder width in mm (340..520).' },
       heightMm: { type: 'number', description: 'Custom stature height in mm (1520..1940).' },
       arms: { type: 'string', enum: ['off', 'half', 'full'], description: 'Sculpted Stockman arms display mode.' },
+      legs: { type: 'string', enum: ['off', 'half', 'full', 'trouser'], description: 'Couture bifurcated half-leg dress-form display mode (off / half).' },
+    },
+  },
+  {
+    name: 'attach_patch',
+    action: 'attach_patch',
+    description:
+      'Add, update, or remove a first-class `attach_to` surface-mounted patch pocket (`pocket_bag`, `drape` mode with open mouth) or sewn appliqué/reinforcement patch (`rounded_rect`/`rect`, `bonded` mode) directly on any existing garment or leather bag panel with barycentric anti-clipping protection and automatic 2D stitch guides & 3D topstitching. Preserves existing panels, Draft edits, and ornaments. Undoable.',
+    parameters: {
+      op: {
+        type: 'string',
+        required: true,
+        enum: ['add', 'update', 'remove'],
+        description: 'Operation: add a new attached pocket/patch, update an existing one, or remove it.',
+      },
+      name: {
+        type: 'string',
+        required: true,
+        description: 'Snake_case panel identifier for the pocket/patch (e.g. "hip_pocket", "knee_patch", "chest_pocket").',
+      },
+      hostPanel: {
+        type: 'string',
+        description: 'Host panel name to attach onto (required for op="add", e.g. "front_left", "front_right", "front_bodice").',
+      },
+      shape: {
+        type: 'string',
+        enum: ['pocket_bag', 'rounded_rect', 'rect'],
+        description: 'Pocket or patch shape (default "pocket_bag" for pockets, "rounded_rect" for patches).',
+      },
+      widthMm: { type: 'number', description: 'Width in mm (40..320, default 124).' },
+      heightMm: { type: 'number', description: 'Height / pocket depth in mm (40..360, default 142).' },
+      cornerRadiusMm: { type: 'number', description: 'Corner radius in mm (0..60).' },
+      attachXMm: { type: 'number', description: 'Host panel-local center X in mm (defaults to host center).' },
+      attachYMm: { type: 'number', description: 'Host panel-local center Y in mm (defaults to upper hip/chest on host).' },
+      attachSide: { type: 'string', enum: ['outer', 'inner'], description: 'Mount on outer or inner face (default "outer").' },
+      attachMode: {
+        type: 'string',
+        enum: ['drape', 'bonded'],
+        description: '"drape" = physical open-mouth pocket with one-sided barrier; "bonded" = flush sewn reinforcement/boro appliqué patch.',
+      },
+      clearanceMm: { type: 'number', description: 'Optional outward surface clearance in mm (1.6..6.0).' },
+      attachEdges: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional list of sewn edges (e.g. ["side_left","bottom_curve","side_right"] for open-top pocket, or ["left","bottom","right","top"] for closed patch).',
+      },
+      colorHex: { type: 'string', description: 'Optional contrast hex color (e.g. "#C69854") to style this pocket/patch independently.' },
+    },
+  },
+  {
+    name: 'write_lunar_project',
+    action: 'write_lunar_project',
+    description:
+      'Create a brand-new 2D/3D garment or leathercraft project by replacing the entire active /src/project.lunar source, clearing stale draft overrides/ornaments, compiling & validating immediately, switching arm/leg dressform modes, and starting live 3D drape. If compilation fails, the previous workspace is preserved and exact diagnostics are returned so you can fix and retry. Undoable via Studio History. Use whenever starting from a Blank Studio canvas, converting an attached hand-drawn sketch or .svg into a new garment/bag, or when the designer asks to build/replace the whole project.',
+    parameters: {
+      projectLabel: {
+        type: 'string',
+        required: true,
+        description: 'Short designer-facing title for the new project (e.g. "Wide-Leg Linen Trousers").',
+      },
+      source: {
+        type: 'string',
+        required: true,
+        description: 'Complete valid lunarstitch 0.2 .lunar DSL source code.',
+      },
+      legs: {
+        type: 'string',
+        enum: ['off', 'half', 'full', 'trouser'],
+        description: 'Optional bifurcated couture leg display mode (defaults to "half" Couture Legs if mannequin has legs = true).',
+      },
+      arms: {
+        type: 'string',
+        enum: ['off', 'half', 'full'],
+        description: 'Optional sculpted atelier arm display mode (defaults to "half" if mannequin has arms = true).',
+      },
+      simulate: {
+        type: 'string',
+        enum: ['live', 'pro', 'none'],
+        description: 'Optional post-compile 3D simulation trigger (default "live").',
+      },
     },
   },
   {

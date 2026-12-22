@@ -260,12 +260,17 @@ export class MannequinService extends Service {
               props.arms !== undefined
                 ? props.arms === true || String(props.arms).toLowerCase() === 'true'
                 : false;
+            const legs =
+              props.legs !== undefined
+                ? props.legs === true || String(props.legs).toLowerCase() === 'true'
+                : false;
             bodies[block.name] = generateParametricMannequin({
               name: block.name,
               preset,
               overrides,
               externalAsset,
               arms,
+              legs,
             });
           }
           state.extensions.mannequin = {
@@ -794,6 +799,7 @@ export class MannequinService extends Service {
         overrides: this.measurementOverrides,
         externalAsset: base.externalAsset,
         arms: Boolean(base.colliderProxy.arms && base.colliderProxy.arms.length > 0),
+        legs: Boolean(base.colliderProxy.legs && base.colliderProxy.legs.length > 0),
       });
     }
     this.cachedOverriddenIr = ir;
@@ -1063,6 +1069,7 @@ export function apply(ctx: Context): void {
 }
 
 export * from './parametric.ts';
+export * from './rig.ts';
 export * from './canine.ts';
 export * from './placement.ts';
 export * from './bag-arrangement.ts';

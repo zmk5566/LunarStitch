@@ -456,8 +456,8 @@ test('Tailored Studio Waistcoat rename and designer descriptions exist for all s
   const descMatches = examplesSrc.match(/^\s+description:\s*\n?\s*'/gm) ?? [];
   const craftMatches = examplesSrc.match(/^\s+craftNote:\s*\n?\s*'/gm) ?? [];
   const petsMatches = examplesSrc.match(/domain:\s*'pets'/g) ?? [];
-  assert.equal(descMatches.length, 12, 'All 12 studio examples should have a description');
-  assert.equal(craftMatches.length, 12, 'All 12 studio examples should have a craftNote');
+  assert.equal(descMatches.length, 14, 'All 14 studio examples should have a description');
+  assert.equal(craftMatches.length, 14, 'All 14 studio examples should have a craftNote');
   assert.equal(petsMatches.length, 2, 'Both canine examples should be categorized under Pets');
 });
 
@@ -494,7 +494,7 @@ test('Project bundle round-trips .lunar source, mannequin overrides, arms, and D
   assert.throws(() => parseProjectBundle('{"schemaVersion":"wrong"}'), /Unsupported project bundle/);
 });
 
-test('Studio DSH server plugin defines 29 valid tools and assistant middleware serves live status & config', async () => {
+test('Studio DSH server plugin defines 31 valid tools and assistant middleware serves live status & config', async () => {
   const { buildStudioTools, allowsStudioCommand } = await import(
     '../apps/studio/server/lunar-studio-plugin/index.mjs'
   );
@@ -502,7 +502,9 @@ test('Studio DSH server plugin defines 29 valid tools and assistant middleware s
   const http = await import('node:http');
 
   const tools = buildStudioTools();
-  assert.equal(tools.length, 29);
+  assert.equal(tools.length, 31);
+  assert.equal(allowsStudioCommand('write_lunar_project'), true);
+  assert.equal(allowsStudioCommand('attach_patch'), true);
   assert.equal(allowsStudioCommand('edit_draft_curve'), true);
   assert.equal(allowsStudioCommand('place_ornament'), true);
   assert.equal(allowsStudioCommand('inspect_projector'), true);
@@ -546,7 +548,7 @@ test('Studio DSH server plugin defines 29 valid tools and assistant middleware s
     };
     assert.equal(status.ok, true);
     assert.equal(status.configured, false);
-    assert.equal(status.toolCount, 29);
+    assert.equal(status.toolCount, 31);
     assert.ok(status.token.length >= 32);
 
     // Reject missing token

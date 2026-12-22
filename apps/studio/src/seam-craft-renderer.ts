@@ -883,8 +883,13 @@ export function compileCraftVisuals(
       }
     };
 
+    // For first-class `attach_to` lap seams (`pathB.kind === 'attach_guide'`), render exterior
+    // topstitching cleanly on the visible outer patch (`pathA`) only — avoid duplicate ghost stitches on the host!
+    const isAttachGuideLap = seam.construction === 'lap' && pathB?.kind === 'attach_guide';
     processPath(pathA);
-    processPath(pathB);
+    if (!isAttachGuideLap) {
+      processPath(pathB);
+    }
 
     // Compile first-class 3D metal zipper teeth + fabric zipper tape bridge + slider for `seam.type === 'zipper'`
     if (seam.type === 'zipper' && pathA && pathB && pathA.points.length >= 2 && pathB.points.length >= 2) {
@@ -947,8 +952,15 @@ export function compileCraftVisuals(
       }
     }
 
-    // Compile watertight Seam Valley Bridge Strip for stitched apparel seams
-    if (!isLeatherSeam && pathA && pathB && pathA.points.length >= 2 && pathB.points.length >= 2) {
+    // Compile watertight Seam Valley Bridge Strip for stitched butt apparel seams (skip lap / patch-pocket seams!)
+    if (
+      !isLeatherSeam &&
+      seam.construction !== 'lap' &&
+      pathA &&
+      pathB &&
+      pathA.points.length >= 2 &&
+      pathB.points.length >= 2
+    ) {
       const pmA = meshByPanel.get(pathA.panel);
       const pmB = meshByPanel.get(pathB.panel);
       const panA = ir.panels[pathA.panel];

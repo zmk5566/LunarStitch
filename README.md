@@ -16,6 +16,20 @@ LunarStitch v2 is built on **Cordis** (`@deepseek-ai/cordis`), a Plan-9-style **
 
 ---
 
+## Demo Video (2:02 HD)
+
+<p align="center">
+  <a href="https://github.com/zmk5566/LunarStitch/blob/main/docs/media/LunarStitch_v2_Demo_EN.mp4">
+    <img src="docs/media/demo-video-poster.webp" alt="Watch LunarStitch Full Demo Video (2:02 HD)" width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <em>Click the poster above to play <a href="docs/media/LunarStitch_v2_Demo_EN.mp4"><code>LunarStitch_v2_Demo_EN.mp4</code></a> (1280×720 HD, English narration &amp; subtitles) · <a href="https://github.com/zmk5566/LunarStitch/raw/main/docs/media/LunarStitch_v2_Demo_EN.mp4">Direct MP4 Download</a> · <a href="docs/media/LunarStitch_v2_Demo_EN.srt">SRT Captions</a></em>
+</p>
+
+---
+
 ## Visual Tour
 
 | First-Time Visual Onboarding (`EN · 中文 · 한국어 · BM`) | Visual Project Showcase (3D Studio ↔ 2D Pattern) |
@@ -32,6 +46,11 @@ LunarStitch v2 is built on **Cordis** (`@deepseek-ai/cordis`), a Plan-9-style **
 | :---: | :---: |
 | ![Docked Projector Control Panel](docs/media/projector-calibrate.webp) | ![Projector 2nd Screen Output](docs/media/projector-output.webp) |
 | *Dockable `⌖ Projector` panel right beside `Material` & `Draft` with inline `W×H` mat sizing and live overview.* | *Pure-black `?view=projector` dual-screen window synced live via `BroadcastChannel` with independent 4-pt calibration.* |
+
+| Cross-Panel L/R Mirror Draft & `attach_to` Patchwork Trousers | Multimodal Sketch-to-Garment & Conversational Co-Design |
+| :---: | :---: |
+| ![Patchwork Trousers & Cross-Panel Mirror Draft](docs/media/patchwork-trousers-mirror.webp) | ![DSH Sketch to Trousers to Shorts](docs/media/dsh-sketch-to-shorts.webp) |
+| *Colorblock wide-leg trousers on the Couture Half-Leg form with barycentric `attach_to` U-pocket & knee patch and live `⇄ Mirror / Split` cross-panel drafting.* | *Upload a rough paper sketch on the Blank Studio Canvas to generate a full 2D/3D garment, then shorten into relaxed shorts with What-If physics proposals.* |
 
 ---
 
@@ -92,7 +111,7 @@ docker run -d --name lunarstitch \
 #### Configuring AI Co-Designer (DeepSeek, OpenAI-Compatible, Anthropic-Compatible & Ollama)
 
 LunarStitch supports multiple LLM runtimes in **`✦ Co-Designer` → `⚙`**:
-- **DeepSeek Harness (`DSH`, Full 29 Studio Tools)**: Server-proxied (no browser CORS), uses the **Anthropic-Messages** protocol and works with DeepSeek (`https://api.deepseek.com/anthropic`), official Anthropic (`https://api.anthropic.com`), or any Anthropic-compatible gateway via `Base URL`.
+- **DeepSeek Harness (`DSH`, Full 31 Studio Tools)**: Server-proxied (no browser CORS), uses the **Anthropic-Messages** protocol with multimodal vision input, blank-canvas project generation (`write_lunar_project`), first-class `attach_patch` pockets/appliqués, cross-panel Mirror/Split Draft editing, and projector control. Works with DeepSeek (`https://api.deepseek.com/anthropic`), official Anthropic (`https://api.anthropic.com`), or any Anthropic-compatible gateway via `Base URL`.
 - **OpenAI-Compatible**: `Direct DeepSeek API`, `OpenAI (Vision)`, `Local Ollama (Vision)`, or `Custom OpenAI-Compatible` (`/chat/completions` — OpenRouter, Qwen, SiliconFlow, vLLM, LM Studio).
 - **Anthropic / Claude-Compatible**: Direct Messages API (`/v1/messages`) with vision attachment support.
 - **Built-In Studio (Zero Key)**: Lightweight local pattern & color helper with no external API calls.
@@ -117,9 +136,10 @@ npm test            # Run full unit & physics integration test suite
 ## Features
 
 - **Strict 2D ↔ 3D Single Source of Truth**: Every panel contour, dart, seam, `edge_finish`, `closure`, `zipper`, `hardware` mount, and 3D `.STL` ornament is compiled from one `.lunar` model and synchronized across 2D blueprints, 3D meshes, BOM, and fabrication files.
-- **Unified Millimeter 2D Drafting Table (`Draft`)**: Edit all pattern pieces together on one drafting sheet — drag anchor nodes, cubic Bézier curves, and darts with real-time **`Walk Seam`** partner-edge length verification and full 1:1 craft overlays (`CUT`, `SEW_LINE`, `STITCH_MARK`, `EDGE_FINISH`, `FOLD_LINES`, `ZIPPER`, `PUNCH`, `NOTCH`, `GRAINLINE`, `HARDWARE`, `EMBELLISH`).
+- **Unified Millimeter 2D Drafting Table (`Draft`) with `⇄ Mirror / Split`**: Edit all pattern pieces together on one drafting sheet — drag semantic anchor nodes, cubic Bézier curves, and darts across bodices, skirts, sleeves, trousers, waistbands, and pockets with automatic **intra-panel & cross-panel L/R Mirror syncing** (`front_left ↔ front_right`, `back_left ↔ back_right`, `sleeve_left ↔ sleeve_right`) or toggle **`⇄ Split`** for independent asymmetric edits, backed by real-time **`Walk Seam`** auditing and 1:1 craft overlays (`CUT`, `SEW_LINE`, `STITCH_MARK`, `EDGE_FINISH`, `FOLD_LINES`, `ZIPPER`, `PUNCH`, `NOTCH`, `GRAINLINE`, `HARDWARE`, `EMBELLISH`).
+- **First-Class `attach_to` Surface-Mounted Pockets & Patches**: Declare `attach_to = <host_panel>` in `.lunar` (or via the DSH `attach_patch` tool) for barycentric 3D host projection, one-sided anti-clipping barriers (`attach_mode = drape` for open-mouth pockets, `attach_mode = bonded` for flush boro/reinforcement patches), and auto-synthesized 2D placement stitch guides & 3D lap topstitching.
 - **Real-Time & Pro AVBD Thin-Shell Physics**: Off-main-thread Web Worker **Interactive (`Live`)** cloth grabbing and deterministic **Pro (`Settle`)** quasi-static equilibrium with strain **Fit Map**, sequential multi-layer garment stacking (`layer_order`), 6-DOF rigid bag payloads, and interactive toggleable fasteners (buttons, Tri-Glide sliders, magnetic snaps, tuck-locks).
-- **True-Scale Parametric Forms**: Switch ASTM Female (`XS–XL`), Male (`S–XL`), sculpted Stockman Paris wooden arms (`No Arms / Half Arm / Full + Hand`), or parametric **Shiba Inu** quadruped forms without distorting 2D pattern measurements — 3D honestly reveals fit ease and tension.
+- **True-Scale Parametric Forms**: Switch ASTM Female (`XS–XL`), Male (`S–XL`), sculpted Stockman Paris wooden arms (`No Arms / Half Arm / Full + Hand`), sculpted **Couture Bifurcated Half-Leg** dress form (`No Legs / Couture Legs`) with offset thigh stanchion & full-length invisible trouser leg colliders, or parametric **Shiba Inu** quadruped forms without distorting 2D pattern measurements — 3D honestly reveals fit ease and tension.
 - **3D Surface Ornaments & Custom `.STL`**: Pin procedural 3D embellishments (Sculpted Rosette, Ribbon Bow, Wax Seal Star, Shiba Medallion) or upload custom `.STL` meshes with physical mass coupling and 2D placement registration marks.
 - **Read-Only Templates & Guest Local Workspace**: Official Starter Examples stay pristine and never get overwritten; save editable copies into your browser's local OPFS workspace (no sign-in, optional 120-hour shared-lab auto-clean, `★` pin, one-click `.lunarproj` portable bundle export).
 - **4-Language Interface (`i18n`)**: Live switching between **English**, **简体中文**, **한국어**, and **Bahasa Melayu** across onboarding, project showcase, and core Studio controls.
@@ -128,11 +148,13 @@ npm test            # Run full unit & physics integration test suite
 
 ---
 
-## Built-In Starter Examples (12 Demos)
+## Built-In Starter Examples (14 Demos)
 
 | Category | Example | Craft & Simulation Highlights |
 | :--- | :--- | :--- |
-| **Apparel (7)** | `Tailored Linen Bodice Block` | Two-piece curved sloper with twin waist darts & turned-hem topstitching |
+| **Apparel (9)** | `Wide-Leg Tailored Trousers` | 7-panel colorblock boro-linen cropped wide-leg trousers on Couture Half-Leg form with `attach_to` U-pocket (`drape`) & knee patch (`bonded`) |
+| | `Blank Studio Canvas` | Clean Couture Half-Leg workspace ready for hand-drawn sketch upload, DXF/SVG import, or conversational AI generation from scratch |
+| | `Tailored Linen Bodice Block` | Two-piece curved sloper with twin waist darts & turned-hem topstitching |
 | | `Tailored Short-Sleeve Top` | Eased set-in sleeves over sculpted half-arms + pre-styled 3D camellia rosette |
 | | `Men's Short-Sleeve Work Shirt` | ASTM Male M split-front overlapping button placket, 5 toggleable buttons & flat-felled seams |
 | | `Layered Shirt & Vest Ensemble` | Sequential two-garment stacking (`layer_order`) with ivory poplin & bias-bound twill vest |
@@ -167,7 +189,7 @@ LunarStitch
 │   └── plugin-dsh/            # DeepSeek Harness (dsh) plugin, CLI & cybernetic fit/grading tools
 ├── apps/studio/               # React + Three.js Atelier Studio & DSH server middleware
 ├── backends/pro-bridge-python/# Optional external differentiable Python solver reference server
-└── examples/                  # 12 canonical .lunar projects (Apparel, Pets, Leathercraft)
+└── examples/                  # 14 canonical .lunar projects (Apparel, Pets, Leathercraft, Blank Canvas)
 ```
 
 ### CLI & Optional External Solvers

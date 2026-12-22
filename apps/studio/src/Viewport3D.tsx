@@ -20,6 +20,7 @@ import {
   type BagArrangementPreference,
   type CompiledMannequin,
   type MannequinArmMode,
+  type MannequinLegMode,
   type MannequinMeshData,
   type PanelStrainField,
   type SceneCollisionAudit,
@@ -157,6 +158,8 @@ interface Viewport3DProps {
   techMode?: boolean;
   armDisplayMode?: MannequinArmMode;
   onChangeArmDisplayMode?: (mode: MannequinArmMode) => void;
+  legDisplayMode?: MannequinLegMode;
+  onChangeLegDisplayMode?: (mode: MannequinLegMode) => void;
   captureSnapshotRef?: MutableRefObject<(() => string | null) | null>;
   isMaximized?: boolean;
   onToggleMaximize?: () => void;
@@ -381,6 +384,8 @@ export function Viewport3D({
   techMode = false,
   armDisplayMode: controlledArmMode,
   onChangeArmDisplayMode,
+  legDisplayMode: controlledLegMode,
+  onChangeLegDisplayMode,
   captureSnapshotRef,
   isMaximized = false,
   onToggleMaximize,
@@ -414,23 +419,51 @@ export function Viewport3D({
     },
     [onChangeArmDisplayMode],
   );
+  const [internalLegMode, setInternalLegMode] = useState<MannequinLegMode>(
+    mannequin?.defaultLegMode ?? 'off',
+  );
+  const legDisplayMode = controlledLegMode ?? internalLegMode;
+  const setLegDisplayMode = useCallback(
+    (next: MannequinLegMode) => {
+      if (onChangeLegDisplayMode) onChangeLegDisplayMode(next);
+      else setInternalLegMode(next);
+    },
+    [onChangeLegDisplayMode],
+  );
   const [displayMode, setDisplayMode] = useState<ViewportDisplayMode>('material');
   const [pbrSurfaceSummary, setPbrSurfaceSummary] = useState<string>('Scalar');
 
   const sceneRef = useRef<THREE.Scene | null>(null);
   const contentGroupRef = useRef<THREE.Group | null>(null);
+  const torsoOnlyMeshRef = useRef<THREE.Mesh | null>(null);
   const halfArmsGroupRef = useRef<THREE.Group | null>(null);
   const fullArmsGroupRef = useRef<THREE.Group | null>(null);
+  const halfLegsGroupRef = useRef<THREE.Group | null>(null);
+  const fullLegsGroupRef = useRef<THREE.Group | null>(null);
+  const centerStandGroupRef = useRef<THREE.Group | null>(null);
+  const halfLegStandGroupRef = useRef<THREE.Group | null>(null);
+  const fullLegPlinthRef = useRef<THREE.Group | null>(null);
+  const classicFinialGroupRef = useRef<THREE.Group | null>(null);
+  const coutureFinialGroupRef = useRef<THREE.Group | null>(null);
+  const classicRingsGroupRef = useRef<THREE.Group | null>(null);
   const armDisplayModeRef = useRef<MannequinArmMode>(armDisplayMode);
   armDisplayModeRef.current = armDisplayMode;
+  const legDisplayModeRef = useRef<MannequinLegMode>(legDisplayMode);
+  legDisplayModeRef.current = legDisplayMode;
 
-  // Automatically align arm display mode to each project's `.lunar`-declared default when switching projects
+  // Automatically align arm & leg display mode to each project's `.lunar`-declared default when switching projects
   const defaultArmMode = mannequin?.defaultArmMode ?? 'off';
+  const defaultLegMode = mannequin?.defaultLegMode ?? 'off';
   useEffect(() => {
     if (!onChangeArmDisplayMode) {
       setInternalArmMode(defaultArmMode);
     }
   }, [projectKey, defaultArmMode, onChangeArmDisplayMode]);
+  useEffect(() => {
+    if (!onChangeLegDisplayMode) {
+      setInternalLegMode(defaultLegMode);
+    }
+  }, [projectKey, defaultLegMode, onChangeLegDisplayMode]);
 
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
@@ -535,20 +568,57 @@ export function Viewport3D({
             camera.position.set(span * 1.02, midY + span * 0.36, midZ + span * 0.98);
           }
         } else {
-          const midY =
-            (mannequin.colliderProxy.bounds.min.y + mannequin.colliderProxy.bounds.max.y) / 2;
-          const targetY = midY + 0.04;
+          const activeLegMode: MannequinLegMode =
+            legDisplayModeRef.current !== 'off'
+              ? 'half'
+              : mannequin.defaultLegMode !== 'off'
+                ? 'half'
+                : 'off';
+          const isCoutureLegs = activeLegMode !== 'off';
+          // Detect whether draped panels extend below mid-thigh (e.g. full-length trousers) so camera frames head-to-hem
+          let garmentMinY = Number.POSITIVE_INFINITY;
+          for (const pm of latestMeshesRef.current.panelMeshes) {
+            for (let i = 1; i < pm.positions.length; i += 3) {
+              if (pm.positions[i] < garmentMinY) garmentMinY = pm.positions[i];
+            }
+          }
+          const hasFullLengthGarment = Number.isFinite(garmentMinY) && garmentMinY < 0.42;
+          const yMin =
+            isCoutureLegs && hasFullLengthGarment
+              ? 0.02
+              : isCoutureLegs
+                ? 0.34
+                : mannequin.colliderProxy.bounds.min.y;
+          const yMax = mannequin.colliderProxy.bounds.max.y + (isCoutureLegs ? 0.10 : 0.04);
+          const spanY = Math.max(0.75, yMax - yMin);
+          const midY = (yMin + yMax) / 2;
+          const targetY =
+            isCoutureLegs && hasFullLengthGarment
+              ? midY + 0.01
+              : isCoutureLegs
+                ? midY + 0.03
+                : midY + 0.04;
+          const distScale =
+            isCoutureLegs && hasFullLengthGarment
+              ? Math.max(1.70, spanY * 1.48)
+              : isCoutureLegs
+                ? Math.max(1.56, spanY * 1.45)
+                : 1.35;
           controls.target.set(0, targetY, 0);
           if (preset === 'front') {
-            camera.position.set(0, targetY + 0.04, 1.35);
+            camera.position.set(0, targetY + 0.03, distScale);
           } else if (preset === 'side') {
-            camera.position.set(1.35, targetY + 0.04, 0.02);
+            camera.position.set(distScale, targetY + 0.03, 0.02);
           } else if (preset === 'back') {
-            camera.position.set(0, targetY + 0.04, -1.35);
+            camera.position.set(0, targetY + 0.03, -distScale);
           } else if (preset === 'top') {
-            camera.position.set(0, targetY + 1.05, 0.14);
+            camera.position.set(0, targetY + (hasFullLengthGarment ? 1.65 : 1.15), 0.14);
           } else {
-            camera.position.set(0.76, targetY + 0.14, 1.38);
+            camera.position.set(
+              isCoutureLegs ? distScale * 0.50 : 0.76,
+              targetY + (hasFullLengthGarment ? 0.15 : 0.12),
+              isCoutureLegs ? distScale * 0.96 : 1.38,
+            );
           }
         }
       } else if (arrangementMode === 'seam-graph-fold') {
@@ -1066,8 +1136,17 @@ export function Viewport3D({
     zipperToothMeshRef.current = null;
     zipperSliderMeshRef.current = null;
     craftDataRef.current = null;
+    torsoOnlyMeshRef.current = null;
     halfArmsGroupRef.current = null;
     fullArmsGroupRef.current = null;
+    halfLegsGroupRef.current = null;
+    fullLegsGroupRef.current = null;
+    centerStandGroupRef.current = null;
+    halfLegStandGroupRef.current = null;
+    fullLegPlinthRef.current = null;
+    classicFinialGroupRef.current = null;
+    coutureFinialGroupRef.current = null;
+    classicRingsGroupRef.current = null;
 
     // 1. Render parametric mannequin (dressmaker form + optional sculpted atelier arms + stand + tailoring tapes + landmarks)
     if (mannequin) {
@@ -1093,7 +1172,10 @@ export function Viewport3D({
         roughness: isCanine ? 0.44 : 0.9,
         metalness: isCanine ? 0.06 : 0.02,
       });
-      group.add(new THREE.Mesh(makeMannequinGeo(mannequin.mesh), formMat));
+      const torsoMesh = new THREE.Mesh(makeMannequinGeo(mannequin.mesh), formMat);
+      torsoMesh.visible = !mannequin.legVisuals || legDisplayModeRef.current === 'off';
+      torsoOnlyMeshRef.current = torsoMesh;
+      group.add(torsoMesh);
 
       if (mannequin.armVisuals) {
         const endCapMat = new THREE.MeshStandardMaterial({
@@ -1154,6 +1236,39 @@ export function Viewport3D({
         group.add(fullLayer);
       }
 
+      if (mannequin.legVisuals) {
+        // Flush oatmeal-linen upholstered underside cap for Couture Half-Leg form (matches SHANMU 84 cleanly)
+        const coutureCapMat = new THREE.MeshStandardMaterial({
+          color: displayMode === 'strain' ? 0x56606e : 0xc6b8a4,
+          roughness: 0.88,
+          metalness: 0.02,
+        });
+        // Signature SHANMU haute-couture terracotta-crimson tailoring tape (razor-thin & subtle on linen)
+        const coutureTapeMat = new THREE.LineBasicMaterial({
+          color: displayMode === 'strain' ? 0x94a3b8 : 0x9b3e38,
+          transparent: true,
+          opacity: displayMode === 'strain' ? 0.35 : 0.66,
+        });
+
+        const halfLegLayer = new THREE.Group();
+        if (mannequin.legVisuals.halfBodyLinen.indices.length > 0) {
+          halfLegLayer.add(new THREE.Mesh(makeMannequinGeo(mannequin.legVisuals.halfBodyLinen), formMat));
+        }
+        if (mannequin.legVisuals.halfEndCaps.indices.length > 0) {
+          halfLegLayer.add(new THREE.Mesh(makeMannequinGeo(mannequin.legVisuals.halfEndCaps), coutureCapMat));
+        }
+        for (const tapePts of mannequin.legVisuals.halfTapes) {
+          if (tapePts.length < 2) continue;
+          const lineGeo = new THREE.BufferGeometry().setFromPoints(
+            tapePts.map((p) => new THREE.Vector3(p.x, p.y, p.z)),
+          );
+          halfLegLayer.add(new THREE.Line(lineGeo, coutureTapeMat));
+        }
+        halfLegLayer.visible = legDisplayModeRef.current !== 'off';
+        halfLegsGroupRef.current = halfLegLayer;
+        group.add(halfLegLayer);
+      }
+
       if (mannequin.accentVisuals) {
         const woodMat = new THREE.MeshStandardMaterial({
           color: displayMode === 'strain' ? 0x64748b : 0xb88c5c,
@@ -1192,44 +1307,181 @@ export function Viewport3D({
       } else {
         const slices = mannequin.colliderProxy.slices;
         const minY = slices[0]?.y ?? mannequin.colliderProxy.bounds.min.y;
-        const maxY = slices[slices.length - 1]?.y ?? mannequin.colliderProxy.bounds.max.y;
-        const poleGeo = new THREE.CylinderGeometry(0.014, 0.016, minY, 16);
+        const topSlice = slices[slices.length - 1];
+        const maxY = topSlice?.y ?? mannequin.colliderProxy.bounds.max.y;
+        const isCoutureLegs = Boolean(mannequin.legVisuals) && legDisplayModeRef.current !== 'off';
         const poleMat = new THREE.MeshStandardMaterial({
           color: 0x3b404c,
           metalness: 0.7,
           roughness: 0.35,
         });
+        const chromeMat = new THREE.MeshStandardMaterial({
+          color: 0xf0f3f8,
+          metalness: 0.46,
+          roughness: 0.16,
+        });
+        const brushedSteelMat = new THREE.MeshStandardMaterial({
+          color: 0xdbe0e8,
+          metalness: 0.36,
+          roughness: 0.28,
+        });
+        const darkGasketMat = new THREE.MeshStandardMaterial({
+          color: 0x252830,
+          metalness: 0.2,
+          roughness: 0.65,
+        });
+        const brassMat = new THREE.MeshStandardMaterial({
+          color: 0xb88b4a,
+          metalness: 0.68,
+          roughness: 0.28,
+        });
+
+        // 1. Classic center dress-form pole (visible when legs === 'off')
+        const centerStand = new THREE.Group();
+        const poleGeo = new THREE.CylinderGeometry(0.014, 0.016, minY, 16);
         const pole = new THREE.Mesh(poleGeo, poleMat);
         pole.position.set(0, minY / 2, -0.005);
-        group.add(pole);
+        centerStand.add(pole);
 
         const baseGeo = new THREE.CylinderGeometry(0.18, 0.2, 0.02, 24);
         const baseMesh = new THREE.Mesh(baseGeo, poleMat);
         baseMesh.position.set(0, 0.01, -0.005);
-        group.add(baseMesh);
+        centerStand.add(baseMesh);
+        centerStand.visible = !isCoutureLegs;
+        centerStandGroupRef.current = centerStand;
+        group.add(centerStand);
 
+        // 2. Authentic SHANMU 84 Offset Single-Thigh Couture Stand:
+        //    Straight brushed-steel stanchion entering wearer's LEFT thigh bottom (+X) with machined
+        //    stainless socket collar + brass locking thumbscrew, leaving crotch & right leg 100% open!
+        const halfLegStand = new THREE.Group();
+        const attach = mannequin.legVisuals?.halfStandAttach ?? {
+          x: 0.087,
+          y: Math.max(0.56, minY - 0.15),
+          z: -0.006,
+        };
+        const baseTopY = 0.018;
+        const collarH = 0.036;
+        const collarCenterY = attach.y - collarH * 0.5 + 0.002;
+        const poleTopY = attach.y - collarH + 0.004;
+        const poleH = Math.max(0.1, poleTopY - baseTopY);
+
+        // Centered studio pedestal base plate
+        const coutureBase = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.205, baseTopY, 32), poleMat);
+        coutureBase.position.set(0, baseTopY * 0.5, attach.z);
+        halfLegStand.add(coutureBase);
+
+        // Low machined floor bridge bar connecting pedestal center (0) -> offset left-thigh stanchion (+x)
+        const bridgeY = baseTopY + 0.006;
+        const centerHub = new THREE.Mesh(new THREE.CylinderGeometry(0.020, 0.024, 0.014, 20), poleMat);
+        centerHub.position.set(0, bridgeY, attach.z);
+        halfLegStand.add(centerHub);
+
+        const offsetHub = new THREE.Mesh(new THREE.CylinderGeometry(0.019, 0.022, 0.016, 20), poleMat);
+        offsetHub.position.set(attach.x, bridgeY + 0.001, attach.z);
+        halfLegStand.add(offsetHub);
+
+        const bridgeBar = new THREE.Mesh(
+          new THREE.BoxGeometry(Math.abs(attach.x), 0.011, 0.026),
+          poleMat,
+        );
+        bridgeBar.position.set(attach.x * 0.5, bridgeY, attach.z);
+        halfLegStand.add(bridgeBar);
+
+        // Straight dark-steel stanchion rising vertically inside wearer's left trouser leg
+        const offsetPole = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.012, poleH, 20), poleMat);
+        offsetPole.position.set(attach.x, baseTopY + poleH * 0.5, attach.z);
+        halfLegStand.add(offsetPole);
+
+        // Brushed stainless-steel socket collar tucked right beneath the left thigh cut plane
+        const socketCollar = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.0175, 0.0165, collarH, 24),
+          brushedSteelMat,
+        );
+        socketCollar.position.set(attach.x, collarCenterY, attach.z);
+        halfLegStand.add(socketCollar);
+
+        // Iconic SHANMU turned brass locking thumbscrew on the outer right (+X) of the socket collar
+        const screwPin = new THREE.Mesh(new THREE.CylinderGeometry(0.0032, 0.0032, 0.017, 12), brassMat);
+        screwPin.rotation.z = Math.PI * 0.5;
+        screwPin.position.set(attach.x + 0.022, collarCenterY - 0.003, attach.z);
+        halfLegStand.add(screwPin);
+
+        const screwHead = new THREE.Mesh(new THREE.CylinderGeometry(0.0082, 0.0082, 0.0065, 18), brassMat);
+        screwHead.rotation.z = Math.PI * 0.5;
+        screwHead.position.set(attach.x + 0.031, collarCenterY - 0.003, attach.z);
+        halfLegStand.add(screwHead);
+
+        halfLegStand.visible = isCoutureLegs;
+        halfLegStandGroupRef.current = halfLegStand;
+        group.add(halfLegStand);
+
+        // 3. Classic warm-brass neck finial (preserved 100% untouched for No Legs classic form)
+        const classicFinialGroup = new THREE.Group();
         const finialGeo = new THREE.SphereGeometry(0.032, 18, 12);
-        const finialMat = new THREE.MeshStandardMaterial({
-          color: 0xb88b4a,
-          metalness: 0.65,
-          roughness: 0.3,
-        });
-        const finial = new THREE.Mesh(finialGeo, finialMat);
+        const finial = new THREE.Mesh(finialGeo, brassMat);
         finial.position.set(0, maxY + 0.026, -0.005);
-        group.add(finial);
+        classicFinialGroup.add(finial);
+        classicFinialGroup.visible = !isCoutureLegs;
+        classicFinialGroupRef.current = classicFinialGroup;
+        group.add(classicFinialGroup);
+
+        // 4. Authentic SHANMU 84 brushed stainless neck collar + polished chrome ball finial (for Couture Legs)
+        const coutureFinialGroup = new THREE.Group();
+        const neckR = Math.max(0.044, Math.min(0.062, topSlice?.rx ?? 0.052));
+        const neckZ = topSlice?.zOffset ?? -0.004;
+        const gasketRing = new THREE.Mesh(
+          new THREE.CylinderGeometry(neckR * 1.025, neckR * 1.03, 0.003, 32),
+          darkGasketMat,
+        );
+        gasketRing.position.set(0, maxY - 0.001, neckZ);
+        coutureFinialGroup.add(gasketRing);
+
+        const steelCollar = new THREE.Mesh(
+          new THREE.CylinderGeometry(neckR * 0.99, neckR * 1.015, 0.022, 32),
+          brushedSteelMat,
+        );
+        steelCollar.position.set(0, maxY + 0.011, neckZ);
+        coutureFinialGroup.add(steelCollar);
+
+        const finialStem = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.009, 0.012, 0.014, 20),
+          chromeMat,
+        );
+        finialStem.position.set(0, maxY + 0.027, neckZ);
+        coutureFinialGroup.add(finialStem);
+
+        const chromeBall = new THREE.Mesh(new THREE.SphereGeometry(0.021, 24, 16), chromeMat);
+        chromeBall.position.set(0, maxY + 0.049, neckZ);
+        coutureFinialGroup.add(chromeBall);
+
+        coutureFinialGroup.visible = isCoutureLegs;
+        coutureFinialGroupRef.current = coutureFinialGroup;
+        group.add(coutureFinialGroup);
       }
 
-      // Show atelier tailoring measurement tapes on linen human dress forms;
-      // on sculpted canine wood forms, reserve measurement rings strictly for Tech + Landmarks view
-      // so the wooden neck stays clean & sculptural without a floating gold ring!
+      // Show classic gold tailoring rings (waist/hip/neck) on the classic torso (`No Legs`);
+      // hide them when SHANMU Couture Legs is active so its fine crimson tapes stay uncluttered.
       if (mannequin.species !== 'canine' || (techMode && showLandmarks)) {
-        for (const ringPts of Object.values(mannequin.measurementRings)) {
+        const ringsGroup = new THREE.Group();
+        for (const [ringKey, ringPts] of Object.entries(mannequin.measurementRings)) {
+          if (ringKey === 'bust' && !(techMode && showLandmarks)) continue;
           const lineGeo = new THREE.BufferGeometry().setFromPoints(
             ringPts.map((p) => new THREE.Vector3(p.x, p.y, p.z)),
           );
-          const lineMat = new THREE.LineBasicMaterial({ color: 0xd8a463 });
-          group.add(new THREE.Line(lineGeo, lineMat));
+          const lineMat = new THREE.LineBasicMaterial({
+            color: 0xd8a463,
+            transparent: true,
+            opacity: 0.68,
+          });
+          ringsGroup.add(new THREE.Line(lineGeo, lineMat));
         }
+        ringsGroup.visible =
+          mannequin.species === 'canine' ||
+          !mannequin.legVisuals ||
+          legDisplayModeRef.current === 'off';
+        classicRingsGroupRef.current = ringsGroup;
+        group.add(ringsGroup);
       }
 
       if (techMode && showLandmarks) {
@@ -2092,7 +2344,7 @@ export function Viewport3D({
           : 'PBR: Scalar';
     setPbrSurfaceSummary((prev) => (prev === nextSummary ? prev : nextSummary));
 
-    const cameraKey = `${projectKey}:${mannequin?.species ?? 'none'}:${mannequin?.preset ?? 'none'}:${arrangementMode}:${hasBagStrap ? strapPosture : 'none'}`;
+    const cameraKey = `${projectKey}:${mannequin?.species ?? 'none'}:${mannequin?.preset ?? 'none'}:${mannequin?.defaultLegMode ?? 'off'}:${arrangementMode}:${hasBagStrap ? strapPosture : 'none'}`;
     if (lastCameraKeyRef.current !== cameraKey) {
       lastCameraKeyRef.current = cameraKey;
       applyCameraPreset('3/4');
@@ -2119,11 +2371,26 @@ export function Viewport3D({
     applyCameraPreset,
   ]);
 
-  // Instant 0ms visual toggle between Half / Full / Hidden atelier arms without interrupting cloth physics
+  // Instant 0ms visual toggle between Half / Full / Hidden atelier arms & Trouser legs without interrupting cloth physics
   useEffect(() => {
     if (halfArmsGroupRef.current) halfArmsGroupRef.current.visible = armDisplayMode === 'half';
     if (fullArmsGroupRef.current) fullArmsGroupRef.current.visible = armDisplayMode === 'full';
   }, [armDisplayMode]);
+
+  useEffect(() => {
+    const isCouture = legDisplayMode !== 'off';
+    if (torsoOnlyMeshRef.current && halfLegsGroupRef.current) {
+      torsoOnlyMeshRef.current.visible = !isCouture;
+    }
+    if (halfLegsGroupRef.current) halfLegsGroupRef.current.visible = isCouture;
+    if (centerStandGroupRef.current) centerStandGroupRef.current.visible = !isCouture;
+    if (halfLegStandGroupRef.current) halfLegStandGroupRef.current.visible = isCouture;
+    if (classicFinialGroupRef.current) classicFinialGroupRef.current.visible = !isCouture;
+    if (coutureFinialGroupRef.current) coutureFinialGroupRef.current.visible = isCouture;
+    if (classicRingsGroupRef.current && mannequin?.species !== 'canine' && mannequin?.legVisuals) {
+      classicRingsGroupRef.current.visible = !isCouture;
+    }
+  }, [legDisplayMode, mannequin]);
 
   // Zero-allocation 60fps in-place GPU vertex, normal, crease, solid leather rim, 3D stitch & strain updater!
   useEffect(() => {
@@ -2668,7 +2935,8 @@ export function Viewport3D({
               const isOverridden =
                 hasCustomBodyOverrides ||
                 (defaultMannequinPreset !== null && mannequin.preset !== defaultMannequinPreset) ||
-                armDisplayMode !== mannequin.defaultArmMode;
+                armDisplayMode !== mannequin.defaultArmMode ||
+                legDisplayMode !== mannequin.defaultLegMode;
               return (
                 <>
                   <select
@@ -2714,6 +2982,17 @@ export function Viewport3D({
                     <option value="half">Half Arm</option>
                     <option value="full">Full + Hand</option>
                   </select>
+                  <span className="chip-sep" aria-hidden="true">|</span>
+                  <select
+                    className="pane-chip-select"
+                    aria-label="Mannequin leg form"
+                    value={legDisplayMode === 'off' ? 'off' : 'half'}
+                    onChange={(e) => setLegDisplayMode(e.target.value as MannequinLegMode)}
+                    title="Switch between classic torso and bifurcated couture half-leg dress form without resetting cloth physics"
+                  >
+                    <option value="off">No Legs</option>
+                    <option value="half">Couture Legs</option>
+                  </select>
                   {isOverridden && (
                     <button
                       type="button"
@@ -2721,8 +3000,9 @@ export function Viewport3D({
                       onClick={() => {
                         onResetMannequinPreset();
                         setArmDisplayMode(mannequin.defaultArmMode);
+                        setLegDisplayMode(mannequin.defaultLegMode);
                       }}
-                      title={`Reset to pattern default (${defaultMannequinPreset ?? mannequin.preset} · ${mannequin.defaultArmMode === 'half' ? 'Half Arm' : 'No Arms'})`}
+                      title={`Reset to pattern default (${defaultMannequinPreset ?? mannequin.preset} · ${mannequin.defaultArmMode === 'half' ? 'Half Arm' : 'No Arms'}${mannequin.defaultLegMode !== 'off' ? ' · Couture Legs' : ''})`}
                     >
                       ↺
                     </button>

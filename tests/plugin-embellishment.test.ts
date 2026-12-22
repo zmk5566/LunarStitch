@@ -203,9 +203,11 @@ test('barycentric surface anchoring, AVBD physical mass coupling, 2D EMBELLISH e
 });
 
 test('DSH tools, Studio DSH server tool schemas, StudioHistory Undo/Redo, and project bundle preserve ornaments', async () => {
-  // 1. Validate all 29 Studio DSH tools compile cleanly under strict @deepseek-ai/dsh-tools schema
+  // 1. Validate all 31 Studio DSH tools compile cleanly under strict @deepseek-ai/dsh-tools schema
   const studioTools = buildStudioTools();
-  assert.equal(studioTools.length, 29);
+  assert.equal(studioTools.length, 31);
+  assert.equal(allowsStudioCommand('write_lunar_project'), true);
+  assert.equal(allowsStudioCommand('attach_patch'), true);
   assert.equal(allowsStudioCommand('list_ornaments'), true);
   assert.equal(allowsStudioCommand('place_ornament'), true);
   assert.equal(allowsStudioCommand('update_ornament'), true);

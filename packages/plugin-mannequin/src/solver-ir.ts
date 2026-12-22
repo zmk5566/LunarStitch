@@ -1,4 +1,5 @@
 import {
+  boundsOfPointSets,
   pointAtDistance,
   polylineMetrics,
   type CompiledPanel,
@@ -15,8 +16,10 @@ import {
   type SolverPanelSpec,
   type SolverPinnedGroup,
   type SolverSeamZipper,
+  type SolverSurfaceAttachment,
 } from '@lunarstitch/core';
 import { detectBagStraps, type StrapPosture } from './bag-arrangement.ts';
+import { findClosestHostBarycentric2D } from './placement.ts';
 
 function locatePointInPanelMesh2D(
   pm: PanelMesh3D,
@@ -211,6 +214,45 @@ export function buildSolverIrAndSeamAudit(params: {
     totalDartSlits += dartSlits.length;
 
     const baseDensity = mat?.mechanics.arealDensityKgM2 ?? 0.3;
+    let solverAttachment: SolverSurfaceAttachment | undefined;
+    if (panel?.surfaceAttachment) {
+      const att = panel.surfaceAttachment;
+      const hostMesh = meshByPanel.get(att.hostPanel);
+      if (hostMesh && hostMesh.indices.length > 0) {
+        const patchBounds = boundsOfPointSets([panel.sewOutline ?? panel.outline]);
+        const pCx = (patchBounds.minX + patchBounds.maxX) * 0.5;
+        const pCy = (patchBounds.minY + patchBounds.maxY) * 0.5;
+        const rotRad = ((att.rotationDeg ?? 0) * Math.PI) / 180;
+        const cosR = Math.cos(rotRad);
+        const sinR = Math.sin(rotRad);
+        const vertexAnchors: SolverSurfaceAttachment['vertexAnchors'] = [];
+        for (let lv = 0; lv < vCount; lv += 1) {
+          const pxAbs = panel.x + pm.panelCoordsMm[lv * 2];
+          const pyAbs = panel.y + pm.panelCoordsMm[lv * 2 + 1];
+          const dx = pxAbs - pCx;
+          const dy = pyAbs - pCy;
+          const hxLocal = att.xMm + dx * cosR - dy * sinR;
+          const hyLocal = att.yMm + dx * sinR + dy * cosR;
+          const { tri, bary } = findClosestHostBarycentric2D(hostMesh, hxLocal, hyLocal);
+          vertexAnchors.push({
+            tri,
+            bary: [
+              Number(bary[0].toFixed(5)),
+              Number(bary[1].toFixed(5)),
+              Number(bary[2].toFixed(5)),
+            ],
+          });
+        }
+        solverAttachment = {
+          hostPanel: att.hostPanel,
+          side: att.side,
+          mode: att.mode,
+          clearanceM: Number((att.clearanceMm * 0.001).toFixed(5)),
+          vertexAnchors,
+        };
+      }
+    }
+
     panelSpecs.push({
       panelName: pm.panelName,
       partName: pm.partName,
@@ -223,6 +265,7 @@ export function buildSolverIrAndSeamAudit(params: {
       ...(panel?.bodyPlacement?.layerOrder
         ? { layerOrder: panel.bodyPlacement.layerOrder }
         : {}),
+      ...(solverAttachment ? { surfaceAttachment: solverAttachment } : {}),
       mechanics: {
         thicknessM: mat?.mechanics.thicknessM ?? 0.001,
         arealDensityKgM2: Number((baseDensity + (reinf?.arealDensityKgM2 ?? 0)).toFixed(4)),
@@ -415,6 +458,20 @@ export function buildSolverIrAndSeamAudit(params: {
       }
     }
 
+    // Compute normal-offset target for surface-mounted `attach_to` lap seams so patch rims
+    // NEVER pull co-planarly (`0.0mm`) into their host surface and Z-fight or clip!
+    let normalOffsetM: number | undefined;
+    let normalSignB: 1 | -1 | undefined;
+    if (seam.construction === 'lap') {
+      if (panelA.surfaceAttachment?.hostPanel === panelB.name) {
+        normalOffsetM = Number(Math.max(0.0012, panelA.surfaceAttachment.clearanceMm * 0.001).toFixed(5));
+        normalSignB = panelA.surfaceAttachment.side === 'inner' ? -1 : 1;
+      } else if (panelB.surfaceAttachment?.hostPanel === panelA.name) {
+        normalOffsetM = Number(Math.max(0.0012, panelB.surfaceAttachment.clearanceMm * 0.001).toFixed(5));
+        normalSignB = panelB.surfaceAttachment.side === 'inner' ? 1 : -1;
+      }
+    }
+
     seamZippers.push({
       seamName: seam.name,
       seamType: seam.type,
@@ -428,6 +485,7 @@ export function buildSolverIrAndSeamAudit(params: {
       easeRatio: Number((Math.max(lenA, lenB) / Math.max(1e-3, Math.min(lenA, lenB))).toFixed(3)),
       reversedB,
       welded,
+      ...(normalOffsetM !== undefined ? { normalOffsetM, normalSignB } : {}),
       pairs,
     });
 

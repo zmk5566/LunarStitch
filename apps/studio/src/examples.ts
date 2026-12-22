@@ -7,6 +7,8 @@ import layeredEnsembleSource from '../../../examples/apparel/layered-shirt-vest-
 import vestStudySource from '../../../examples/apparel/dis-fit-study-vest.lunar?raw';
 import capeletSource from '../../../examples/apparel/draped-collar-capelet.lunar?raw';
 import skirtSource from '../../../examples/apparel/a-line-skirt.lunar?raw';
+import wideLegTrousersSource from '../../../examples/apparel/wide-leg-trousers.lunar?raw';
+import blankStudioSource from '../../../examples/apparel/blank-studio.lunar?raw';
 import shibaBandanaSource from '../../../examples/apparel/atelier-shiba-bandana.lunar?raw';
 import shibaDogCoatSource from '../../../examples/apparel/atelier-shiba-dog-coat.lunar?raw';
 import sleeveSource from '../../../examples/leather/macbook-13-sleeve.lunar?raw';
@@ -146,6 +148,34 @@ export const STUDIO_EXAMPLES: StudioExample[] = [
     ],
     craftNote: 'Select Skirt Front in 2D and drag the hem edge to explore mini, midi, or wider flare.',
     source: skirtSource,
+  },
+  {
+    id: 'wide-leg-trousers',
+    label: 'Wide-Leg Tailored Trousers',
+    domain: 'apparel',
+    description:
+      'Full-length tailored wide-leg linen trousers drafted on a bifurcated legged dress form with front/back J-crotch leg panels, a 360° fitted waistband, and a topstitched hip patch pocket.',
+    highlights: [
+      'Bifurcated trouser mannequin with sculpted thighs, knees & calves',
+      'Four length-matched leg panels (front/back × left/right) with J-crotch curves',
+      'Closed 360° waistband & topstitched rounded hip patch pocket',
+    ],
+    craftNote: 'Press ▶ Drape to watch the closed waistband hold the wide legs naturally over the bifurcated form.',
+    source: wideLegTrousersSource,
+  },
+  {
+    id: 'blank',
+    label: 'Blank Studio Canvas',
+    domain: 'apparel',
+    description:
+      'Clean empty studio workspace with a full-length parametric dress form — ideal for uploading a hand-drawn sketch or SVG to Co-Designer and generating a brand-new 2D/3D garment from scratch.',
+    highlights: [
+      'Empty 2D & 3D canvas ready for AI sketch-to-pattern creation',
+      'Full-length legged dress form supporting tops, skirts, dresses & trousers',
+      'Upload hand sketches (.png/.jpg) or vector files (.svg) in Co-Designer',
+    ],
+    craftNote: 'Attach a hand-drawn sketch or describe your design in Co-Designer to author and drape a new project.',
+    source: blankStudioSource,
   },
   {
     id: 'shiba-bandana',

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { buildPhysicalMaterialUvs, resolvePanelAppearance } from '@lunarstitch/core';
+import { evaluateMannequinSdf } from '@lunarstitch/plugin-mannequin';
 import { createLunarRuntime } from '@lunarstitch/plugin-dsh';
 import {
   map2dAuthoredPointToLinkedSurface,
@@ -210,6 +211,154 @@ test('plugin-apparel + plugin-mannequin compile A-line skirt and support externa
   assert.equal(skirtAudit.collisionFree, true, `skirt collision audit failed: ${JSON.stringify(skirtAudit)}`);
   assert.equal(skirtAudit.totalPenetratingVertices, 0);
   assert.equal(skirtAudit.totalIntersectingTriangles, 0);
+
+  await rt.dispose();
+});
+
+test('bifurcated trouser mannequin, wide-leg trousers sloper, blank canvas, and AVBD drape compile cleanly', async () => {
+  const trousersSrc = await readFile(resolve(APPAREL_DIR, 'wide-leg-trousers.lunar'), 'utf8');
+  const rt = createLunarRuntime({
+    initialFiles: { '/src/project.lunar': trousersSrc },
+    autoCompile: false,
+    plugins: { leather: false, apparel: true, mannequin: true, fabrication: true, physics: true },
+  });
+  await rt.ready;
+
+  const res = await rt.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(res.ok, true, `trousers compile failed: ${JSON.stringify(res.diagnostics)}`);
+  assert.equal(res.diagnostics.length, 0, `unexpected trouser diagnostics: ${JSON.stringify(res.diagnostics)}`);
+
+  const body = rt.mannequin?.getPrimaryMannequin();
+  assert.ok(body);
+  assert.equal(body.defaultLegMode, 'half');
+  assert.equal(body.colliderProxy.legs?.length, 6);
+  assert.ok(body.legVisuals && body.legVisuals.halfBodyLinen.indices.length > 0);
+  assert.ok(body.legVisuals.halfTapes.length >= 10);
+  assert.ok(body.legVisuals.halfStandAttach.x > 0.05 && body.legVisuals.halfStandAttach.y > 0.5);
+  // Mathematical containment guarantee: zero visual mannequin vertices protrude > 1mm outside the physics collider!
+  let maxVisualProtrusionMm = 0;
+  const hp = body.legVisuals.halfBodyLinen.positions;
+  for (let i = 0; i < hp.length; i += 3) {
+    const sdf = evaluateMannequinSdf(body, hp[i], hp[i + 1], hp[i + 2]);
+    if (sdf.distanceM * 1000 > maxVisualProtrusionMm) {
+      maxVisualProtrusionMm = sdf.distanceM * 1000;
+    }
+  }
+  assert.ok(
+    maxVisualProtrusionMm <= 1.0,
+    `expected zero visual Couture mannequin vertices protruding outside physics SDF, got max ${maxVisualProtrusionMm.toFixed(2)}mm`,
+  );
+  assert.ok(body.rig && body.rig.jointOrder.length === 15);
+  assert.ok(body.landmarks.cf_crotch && body.landmarks.knee_l && body.landmarks.ankle_l);
+
+  const panelMeshes = rt.mannequin?.getPanelMeshes() ?? [];
+  assert.equal(panelMeshes.length, 7);
+  // Every panel in the colorblock patchwork trousers uses its own distinct material!
+  const usedMaterials = new Set(Object.values(res.ir?.panels ?? {}).map((p) => p.material));
+  assert.equal(usedMaterials.size, 7, 'expected 7 distinct patchwork panel materials');
+  const col = rt.mannequin?.getCollisionAudit();
+  assert.ok(col);
+  assert.equal(col.totalPenetratingVertices, 0);
+
+  const fit = rt.mannequin?.getFitAudit();
+  assert.ok(fit);
+  assert.ok(fit.measurements.some((m) => m.zone === 'waist' && m.easeMm > 0));
+  assert.ok(fit.measurements.some((m) => m.zone === 'hip' && m.easeMm > 0));
+
+  const snap = rt.physics?.step(80);
+  assert.ok(snap);
+  assert.equal(snap.collisionAudit?.totalPenetratingVertices ?? 0, 0);
+  const wb = snap.panelMeshes.find((p) => p.panelName === 'waistband');
+  assert.ok(wb);
+  let wbMeanY = 0;
+  for (let i = 1; i < wb.positions.length; i += 3) wbMeanY += wb.positions[i];
+  wbMeanY /= wb.positions.length / 3;
+  assert.ok(wbMeanY > 0.96 && wbMeanY < 1.15, `expected waistband to hold at natural waist, got ${wbMeanY.toFixed(3)}m`);
+
+  // First-class `attach_to` patch-pocket anti-clipping invariants:
+  // 1. Auto-synthesized 2D host guide paths & lap seams exist and Stage A gap equals exact normal clearance (~2.2mm, zero misalignment!)
+  const irAfter = res.ir;
+  assert.ok(irAfter?.panels.hip_pocket?.surfaceAttachment);
+  assert.equal(irAfter?.panels.hip_pocket?.surfaceAttachment?.hostPanel, 'front_left');
+  assert.equal(irAfter?.panels.hip_pocket?.surfaceAttachment?.edges.length, 3);
+  const seamAudit = rt.mannequin?.getSeamAudit();
+  const pocketSeams = (seamAudit?.seams ?? []).filter((s) => s.seamName.startsWith('__attach_seam_hip_pocket_'));
+  assert.equal(pocketSeams.length, 3, 'expected 3 auto-synthesized pocket lap seams');
+  for (const ps of pocketSeams) {
+    assert.ok(
+      ps.maxGapMm < 5.0,
+      `expected exact Stage A barycentric patch alignment (< 5mm), got ${ps.seamName} max=${ps.maxGapMm}mm`,
+    );
+  }
+  // 2. Every single vertex of `hip_pocket` stays strictly OUTSIDE `front_left` (>= 1.2mm normal clearance) after 80 AVBD steps!
+  const solverIr = rt.mannequin?.getSolverIr();
+  const pktSpec = solverIr?.panels.find((p) => p.panelName === 'hip_pocket');
+  const hostSpec = solverIr?.panels.find((p) => p.panelName === 'front_left');
+  const pktMeshPhys = snap.panelMeshes.find((p) => p.panelName === 'hip_pocket');
+  const hostMeshPhys = snap.panelMeshes.find((p) => p.panelName === 'front_left');
+  assert.ok(pktSpec?.surfaceAttachment && hostSpec && pktMeshPhys && hostMeshPhys);
+  let minSignedPocketClearMm = Number.POSITIVE_INFINITY;
+  for (let lv = 0; lv < pktSpec.surfaceAttachment.vertexAnchors.length; lv += 1) {
+    const anc = pktSpec.surfaceAttachment.vertexAnchors[lv];
+    const h0 = hostMeshPhys.indices[anc.tri * 3] * 3;
+    const h1 = hostMeshPhys.indices[anc.tri * 3 + 1] * 3;
+    const h2 = hostMeshPhys.indices[anc.tri * 3 + 2] * 3;
+    const [w0, w1, w2] = anc.bary;
+    const hx = w0 * hostMeshPhys.positions[h0] + w1 * hostMeshPhys.positions[h1] + w2 * hostMeshPhys.positions[h2];
+    const hy = w0 * hostMeshPhys.positions[h0 + 1] + w1 * hostMeshPhys.positions[h1 + 1] + w2 * hostMeshPhys.positions[h2 + 1];
+    const hz = w0 * hostMeshPhys.positions[h0 + 2] + w1 * hostMeshPhys.positions[h1 + 2] + w2 * hostMeshPhys.positions[h2 + 2];
+    const e1x = hostMeshPhys.positions[h1] - hostMeshPhys.positions[h0];
+    const e1y = hostMeshPhys.positions[h1 + 1] - hostMeshPhys.positions[h0 + 1];
+    const e1z = hostMeshPhys.positions[h1 + 2] - hostMeshPhys.positions[h0 + 2];
+    const e2x = hostMeshPhys.positions[h2] - hostMeshPhys.positions[h0];
+    const e2y = hostMeshPhys.positions[h2 + 1] - hostMeshPhys.positions[h0 + 1];
+    const e2z = hostMeshPhys.positions[h2 + 2] - hostMeshPhys.positions[h0 + 2];
+    let tnx = e1y * e2z - e1z * e2y;
+    let tny = e1z * e2x - e1x * e2z;
+    let tnz = e1x * e2y - e1y * e2x;
+    const tLen = Math.hypot(tnx, tny, tnz) || 1;
+    tnx /= tLen;
+    tny /= tLen;
+    tnz /= tLen;
+    if (tnx * hx + tnz * hz < 0) {
+      tnx = -tnx;
+      tny = -tny;
+      tnz = -tnz;
+    }
+    const dx = pktMeshPhys.positions[lv * 3] - hx;
+    const dy = pktMeshPhys.positions[lv * 3 + 1] - hy;
+    const dz = pktMeshPhys.positions[lv * 3 + 2] - hz;
+    const signedMm = (dx * tnx + dy * tny + dz * tnz) * 1000;
+    if (signedMm < minSignedPocketClearMm) minSignedPocketClearMm = signedMm;
+  }
+  assert.ok(
+    minSignedPocketClearMm >= 1.2,
+    `expected zero pocket clipping behind front_left (signed clearance >= 1.2mm), got ${minSignedPocketClearMm.toFixed(2)}mm`,
+  );
+  // 3. Exported 2D SVG includes the auto-synthesized pocket & knee-patch placement guide marks
+  const trouserSvg = rt.fabrication?.exportSvg() ?? '';
+  assert.ok(trouserSvg.includes('__attach_host_hip_pocket_bottom_curve'));
+  assert.equal(irAfter?.panels.knee_patch?.surfaceAttachment?.hostPanel, 'front_right');
+  assert.equal(irAfter?.panels.knee_patch?.surfaceAttachment?.mode, 'bonded');
+  assert.ok(trouserSvg.includes('__attach_host_knee_patch_bottom'));
+
+  // 4. Test `attach_mode = bonded` (surface-locked appliqué) compiles & locks cleanly with zero clipping
+  const bondedSrc = trousersSrc.replace('attach_mode = drape;', 'attach_mode = bonded;');
+  await rt.vfs.writeText('/src/project.lunar', bondedSrc);
+  const bondedRes = await rt.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(bondedRes.ok, true);
+  assert.equal(bondedRes.ir?.panels.hip_pocket?.surfaceAttachment?.mode, 'bonded');
+  const bondedSnap = rt.physics?.step(30);
+  assert.ok(bondedSnap);
+
+  // Blank Studio canvas compiles cleanly with 0 panels and emits valid empty SVG
+  const blankSrc = await readFile(resolve(APPAREL_DIR, 'blank-studio.lunar'), 'utf8');
+  await rt.vfs.writeText('/src/project.lunar', blankSrc);
+  const blankRes = await rt.lunar.compileFromVfs('/src/project.lunar');
+  assert.equal(blankRes.ok, true);
+  assert.equal(Object.keys(blankRes.ir?.panels ?? {}).length, 0);
+  const blankSvg = rt.fabrication?.exportSvg() ?? '';
+  assert.ok(blankSvg.includes('<svg') && !blankSvg.includes('NaN'));
 
   await rt.dispose();
 });

@@ -6,6 +6,7 @@ import {
 } from '@lunarstitch/plugin-embellishment';
 import type {
   MannequinArmMode,
+  MannequinLegMode,
   MannequinMeasurementsMm,
 } from '@lunarstitch/plugin-mannequin';
 import {
@@ -22,6 +23,7 @@ export interface StudioSnapshot {
   mannequinPreset: string | null;
   mannequinMeasurements: Partial<MannequinMeasurementsMm>;
   armDisplayMode: MannequinArmMode;
+  legDisplayMode?: MannequinLegMode;
   patternDraftOverrides?: PatternDraftOverrides;
   embellishments?: EmbellishmentState;
 }
@@ -42,6 +44,7 @@ function cloneSnapshot(snap: StudioSnapshot): StudioSnapshot {
     mannequinPreset: snap.mannequinPreset,
     mannequinMeasurements: { ...snap.mannequinMeasurements },
     armDisplayMode: snap.armDisplayMode,
+    legDisplayMode: snap.legDisplayMode ?? 'off',
     patternDraftOverrides: snap.patternDraftOverrides
       ? cloneDraftOverrides(snap.patternDraftOverrides)
       : createEmptyDraftOverrides(),
@@ -55,6 +58,7 @@ export function snapshotsEqual(a: StudioSnapshot, b: StudioSnapshot): boolean {
   if (a.source !== b.source) return false;
   if (a.mannequinPreset !== b.mannequinPreset) return false;
   if (a.armDisplayMode !== b.armDisplayMode) return false;
+  if ((a.legDisplayMode ?? 'off') !== (b.legDisplayMode ?? 'off')) return false;
   const ovA = a.patternDraftOverrides ?? createEmptyDraftOverrides();
   const ovB = b.patternDraftOverrides ?? createEmptyDraftOverrides();
   if (!draftOverridesEqual(ovA, ovB)) return false;

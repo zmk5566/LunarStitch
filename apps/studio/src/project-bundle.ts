@@ -4,6 +4,7 @@ import {
 } from '@lunarstitch/plugin-embellishment';
 import type {
   MannequinArmMode,
+  MannequinLegMode,
   MannequinMeasurementsMm,
 } from '@lunarstitch/plugin-mannequin';
 import {
@@ -25,6 +26,7 @@ export interface LunarProjectBundle {
   mannequinPreset: string | null;
   mannequinMeasurements: Partial<MannequinMeasurementsMm>;
   armDisplayMode: MannequinArmMode;
+  legDisplayMode?: MannequinLegMode;
   patternDraftOverrides: PatternDraftOverrides;
   embellishments?: EmbellishmentState;
   projectorNest?: ProjectorNestState;
@@ -68,6 +70,12 @@ export function parseProjectBundle(rawText: string): LunarProjectBundle {
 
   const armDisplayMode: MannequinArmMode =
     obj.armDisplayMode === 'half' || obj.armDisplayMode === 'full' ? obj.armDisplayMode : 'off';
+  const legDisplayMode: MannequinLegMode =
+    obj.legDisplayMode === 'half'
+      ? 'half'
+      : obj.legDisplayMode === 'full' || (obj.legDisplayMode as string) === 'trouser'
+        ? 'full'
+        : 'off';
 
   const rawEmb = obj.embellishments;
   const embellishments: EmbellishmentState =
@@ -108,6 +116,7 @@ export function parseProjectBundle(rawText: string): LunarProjectBundle {
         ? obj.mannequinMeasurements
         : {},
     armDisplayMode,
+    legDisplayMode,
     patternDraftOverrides,
     embellishments,
     ...(projectorNest ? { projectorNest } : {}),

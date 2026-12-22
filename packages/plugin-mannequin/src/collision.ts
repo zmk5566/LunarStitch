@@ -65,7 +65,7 @@ export function signedClearanceToMannequinM(mannequin: CompiledMannequin, pt: Po
   if (mannequin.species === 'canine') {
     return evaluateMannequinSdf(mannequin, pt.x, pt.y, pt.z).distanceM;
   }
-  const { slices, arms } = mannequin.colliderProxy;
+  const { slices, arms, legs } = mannequin.colliderProxy;
   const minY = slices[0].y;
   const maxY = slices[slices.length - 1].y;
 
@@ -143,6 +143,12 @@ export function signedClearanceToMannequinM(mannequin: CompiledMannequin, pt: Po
       if (armRes.distanceM < best) best = armRes.distanceM;
     }
   }
+  if (legs && legs.length > 0) {
+    for (const leg of legs) {
+      const legRes = evaluateTaperedCapsuleDistance(leg, pt.x, pt.y, pt.z);
+      if (legRes.distanceM < best) best = legRes.distanceM;
+    }
+  }
   return best;
 }
 
@@ -186,6 +192,8 @@ export function enforceMannequinClearance(
   const meshIdx = mannequin.mesh.indices;
   const torsoIdxLen = mannequin.mesh.torsoIndexCount ?? meshIdx.length;
   const arms = mannequin.colliderProxy.arms;
+  const legs = mannequin.colliderProxy.legs;
+  const limbCapsules = [...(arms ?? []), ...(legs ?? [])];
 
   for (let i = 0; i < vCount; i += 1) {
     const pt: Point3D = {
@@ -194,16 +202,16 @@ export function enforceMannequinClearance(
       z: outPositions[i * 3 + 2],
     };
 
-    // Alternating projection onto outer union boundary of (torso ∪ arm capsules) when arms exist;
-    // single exact torso projection for sleeveless dress forms to preserve deterministic Stage A positions.
-    const hasArms = Boolean(arms && arms.length > 0);
-    const maxIter = hasArms ? 6 : 1;
-    const padM = hasArms ? 0.0005 : 0;
+    // Alternating projection onto outer union boundary of (torso ∪ arm/leg capsules) when limbs exist;
+    // single exact torso projection for bare torso forms to preserve deterministic Stage A positions.
+    const hasLimbs = limbCapsules.length > 0;
+    const maxIter = hasLimbs ? 6 : 1;
+    const padM = hasLimbs ? 0.0005 : 0;
     for (let iter = 0; iter < maxIter; iter += 1) {
-      // 1. Project out of any penetrating/too-close arm capsule along exact analytical normal
-      if (hasArms) {
-        for (const arm of arms!) {
-          const res = evaluateTaperedCapsuleDistance(arm, pt.x, pt.y, pt.z);
+      // 1. Project out of any penetrating/too-close arm or leg capsule along exact analytical normal
+      if (hasLimbs) {
+        for (const limb of limbCapsules) {
+          const res = evaluateTaperedCapsuleDistance(limb, pt.x, pt.y, pt.z);
           if (res.distanceM < minClearanceM) {
             const push = minClearanceM - res.distanceM + padM;
             pt.x += res.nx * push;
@@ -213,9 +221,9 @@ export function enforceMannequinClearance(
         }
       }
 
-      // 2. Check full mannequin clearance; since arms were just cleared, any residual deficit is torso
+      // 2. Check full mannequin clearance; since limbs were just cleared, any residual deficit is torso
       const clearance = signedClearanceToMannequinM(mannequin, pt);
-      if (clearance >= minClearanceM - (hasArms ? 1e-4 : 0)) {
+      if (clearance >= minClearanceM - (hasLimbs ? 1e-4 : 0)) {
         break;
       }
 
@@ -252,19 +260,27 @@ export function enforceMannequinClearance(
         ny = -ny;
         nz = -nz;
       }
+      const torsoMinY = slices[0]?.y ?? bounds.min.y;
       let len = Math.hypot(nx, ny, nz);
       if (len < 1e-6) {
-        nx = closestPt.x;
-        ny = 0;
-        nz = closestPt.z - slice.zOffset;
-        len = Math.hypot(nx, nz) || 1;
+        if (pt.y <= torsoMinY + 0.004) {
+          nx = 0;
+          ny = -1;
+          nz = 0;
+          len = 1;
+        } else {
+          nx = closestPt.x;
+          ny = 0;
+          nz = closestPt.z - slice.zOffset;
+          len = Math.hypot(nx, nz) || 1;
+        }
       }
       nx /= len;
       ny /= len;
       nz /= len;
 
       const radialDot = nx * closestPt.x + nz * (closestPt.z - slice.zOffset);
-      if (radialDot < 0 && pt.y < bounds.max.y - 0.02) {
+      if (radialDot < 0 && pt.y > torsoMinY + 0.006 && pt.y < bounds.max.y - 0.02) {
         const rx = closestPt.x;
         const rz = closestPt.z - slice.zOffset;
         const rLen = Math.hypot(rx, rz) || 1;
@@ -328,9 +344,9 @@ export function enforceMannequinClearance(
       let ny = 0;
       let nz = 0;
       let usedArmNormal = false;
-      if (arms && arms.length > 0) {
+      if (limbCapsules.length > 0) {
         let bestArmD = 0.015;
-        for (const arm of arms) {
+        for (const arm of limbCapsules) {
           const res = evaluateTaperedCapsuleDistance(arm, pt.x, pt.y, pt.z);
           if (res.distanceM < bestArmD) {
             bestArmD = res.distanceM;
