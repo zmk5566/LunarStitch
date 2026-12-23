@@ -339,6 +339,13 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     setHomeMode('projects');
   }, []);
   const [layout, setLayout] = useState<WorkspaceLayoutState>(() => loadWorkspaceLayout());
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 768px)').matches : false,
+  );
+  const [mobileSheet, setMobileSheet] = useState<'none' | 'design' | 'ai'>('none');
+  const [mobileAiExpanded, setMobileAiExpanded] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const mobileMoreRef = useRef<HTMLDivElement | null>(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const [infoOpen, setInfoOpen] = useState(false);
@@ -370,6 +377,26 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       return next;
     });
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 768px)');
+    const sync = () => setIsMobileViewport(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
+  useEffect(() => {
+    if (!mobileMoreOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if (mobileMoreRef.current && !mobileMoreRef.current.contains(ev.target as Node)) {
+        setMobileMoreOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [mobileMoreOpen]);
 
   useEffect(() => {
     if (!localeMenuOpen) return;
@@ -5102,6 +5129,14 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const showBuiltInChat = hostMode === 'standalone';
   const showRightChat = showBuiltInChat && layout.rightOpen;
   const showInspector = techMode && inspectorOpen;
+  const effectiveSplitDirection = isMobileViewport ? 'vertical' : layout.splitDirection;
+  const renderLeftPane = isMobileViewport ? mobileSheet === 'design' : layout.leftOpen;
+  const renderRightChat = isMobileViewport
+    ? showBuiltInChat && mobileSheet === 'ai'
+    : showRightChat;
+  const mobileHalfSheetOpen =
+    isMobileViewport &&
+    (mobileSheet === 'design' || (mobileSheet === 'ai' && !mobileAiExpanded));
 
   void historyRev;
   const historyEntries = historyRef.current.getEntries();
@@ -5190,7 +5225,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     const container = centerStageRef.current;
     if (!container) return;
     const rect = container.getBoundingClientRect();
-    const isVert = layout.splitDirection === 'vertical';
+    const isVert = effectiveSplitDirection === 'vertical';
     const total = isVert ? rect.height : rect.width;
     if (total <= 0) return;
     const startRatio = layout.splitRatio;
@@ -5210,14 +5245,14 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
 
   return (
     <div
-      className={`studio-shell ${proSolving ? 'solving-locked' : ''} ${techMode ? 'mode-tech' : 'mode-calm'}`}
+      className={`studio-shell ${proSolving ? 'solving-locked' : ''} ${techMode ? 'mode-tech' : 'mode-calm'} ${isMobileViewport ? 'is-mobile' : ''} ${mobileHalfSheetOpen ? 'mobile-has-half-sheet' : ''}`}
       data-host-mode={hostMode}
     >
       <header className="studio-header">
         <div className="header-left">
           <button
             type="button"
-            className={`icon-toggle-btn ${layout.leftOpen ? 'active' : ''}`}
+            className={`icon-toggle-btn desktop-only-control ${layout.leftOpen ? 'active' : ''}`}
             onClick={() => updateLayout({ leftOpen: !layout.leftOpen })}
             title={layout.leftOpen ? 'Collapse Design panel' : 'Expand Design panel'}
             aria-label={layout.leftOpen ? 'Collapse Design panel' : 'Expand Design panel'}
@@ -5820,7 +5855,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           {showBuiltInChat && (
             <button
               type="button"
-              className={`chat-toggle-btn ${layout.rightOpen ? 'active' : ''}`}
+              className={`chat-toggle-btn desktop-only-control ${layout.rightOpen ? 'active' : ''}`}
               onClick={() => updateLayout({ rightOpen: !layout.rightOpen })}
               title={
                 layout.rightOpen ? 'Collapse Co-Designer chat panel' : 'Open Co-Designer chat panel'
@@ -5829,13 +5864,221 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
               ✦ {t.header.coDesignerBtn}
             </button>
           )}
+
+          {/* Mobile-only compact ⋯ overflow menu */}
+          <div className="popover-anchor mobile-only-control" ref={mobileMoreRef}>
+            <button
+              type="button"
+              className={`icon-toggle-btn mobile-more-btn ${mobileMoreOpen ? 'active' : ''}`}
+              onClick={() => {
+                setMobileMoreOpen((v) => !v);
+                setExportMenuOpen(false);
+                setLocaleMenuOpen(false);
+                setHistoryOpen(false);
+                setInfoOpen(false);
+              }}
+              aria-expanded={mobileMoreOpen}
+              aria-label={t.mobile.moreLabel}
+              title={t.mobile.moreLabel}
+              data-mobile-more-trigger="true"
+            >
+              ⋯
+            </button>
+            {mobileMoreOpen && (
+              <div className="dropdown-menu align-right mobile-more-menu" role="menu">
+                <div className="mobile-more-section-label">{t.mobile.toolsSection}</div>
+                {patternEditorActive && (
+                  <button
+                    type="button"
+                    className="dropdown-item"
+                    onClick={() => {
+                      setMobileMoreOpen(false);
+                      setMobileSheet('none');
+                      setCenterView(layout.centerView === 'draft' ? 'split' : 'draft');
+                    }}
+                  >
+                    <span>
+                      {layout.centerView === 'draft' ? t.header.viewSplit : t.header.viewDraft}
+                    </span>
+                    <span className="vfs-meta">{hasDraftEdits ? 'Edited' : '2D'}</span>
+                  </button>
+                )}
+                {projectorActive && (
+                  <button
+                    type="button"
+                    className="dropdown-item"
+                    onClick={() => {
+                      setMobileMoreOpen(false);
+                      setMobileSheet('none');
+                      updateLayout({
+                        projectorOpen: !layout.projectorOpen,
+                        projectorExpanded: !layout.projectorOpen,
+                      });
+                    }}
+                  >
+                    <span>⌖ {t.header.viewProject}</span>
+                    <span className="vfs-meta">{layout.projectorOpen ? 'On' : '1:1'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  disabled={!canRedo || proSolving}
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    void handleRedo();
+                  }}
+                >
+                  <span>↪ Redo</span>
+                  <span className="vfs-meta">{historyEntries.length > 0 ? `${historyCursor}/${historyEntries.length}` : ''}</span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    setHomeMode('onboarding');
+                    setHomeOpen(true);
+                  }}
+                >
+                  <span>? {t.header.guideLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    handleToggleTechMode();
+                  }}
+                >
+                  <span>{t.header.techBtn}</span>
+                  <span className="vfs-meta">{techMode ? 'On' : 'Off'}</span>
+                </button>
+
+                <div className="dropdown-divider" />
+                <div className="mobile-more-section-label">{t.mobile.exportSection}</div>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    void handleDownloadVfsFile('/out/project-a4.pdf', `${exampleId}-a4-1to1.pdf`);
+                  }}
+                >
+                  <span>{t.header.exportA4}</span>
+                  <span className="vfs-meta">PDF</span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    void handleDownloadVfsFile('/out/project.svg', `${exampleId}.svg`);
+                  }}
+                >
+                  <span>{t.header.exportSvg}</span>
+                  <span className="vfs-meta">SVG</span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    void handleDownloadVfsFile('/out/project.dxf', `${exampleId}.dxf`);
+                  }}
+                >
+                  <span>{t.header.exportDxf}</span>
+                  <span className="vfs-meta">DXF</span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    handleSaveProjectBundle();
+                  }}
+                >
+                  <span>{t.header.exportSaveBundle}</span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    projectBundleInputRef.current?.click();
+                  }}
+                >
+                  <span>{t.header.exportOpenBundle}</span>
+                </button>
+                <button
+                  type="button"
+                  className="dropdown-item"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    dxfInputRef.current?.click();
+                  }}
+                >
+                  <span>{t.header.exportImportDxf}</span>
+                </button>
+                {activeGuestProjectId === null && templateModified && (
+                  <button
+                    type="button"
+                    className="dropdown-item danger-text"
+                    onClick={() => {
+                      setMobileMoreOpen(false);
+                      void handleResetTemplate();
+                    }}
+                  >
+                    <span>{t.header.exportResetTemplate}</span>
+                  </button>
+                )}
+
+                <div className="dropdown-divider" />
+                <div className="mobile-more-section-label">{t.mobile.languageSection}</div>
+                <div className="mobile-more-locales">
+                  {LOCALE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      className={locale === opt.code ? 'active' : ''}
+                      onClick={() => {
+                        handleChangeLocale(opt.code);
+                        setMobileMoreOpen(false);
+                      }}
+                    >
+                      {opt.shortLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
       <div className="studio-body">
-        {layout.leftOpen && (
+        {renderLeftPane && (
           <>
-            <aside className="sidebar" style={{ width: layout.leftWidth }}>
+            <aside
+              className={`sidebar ${isMobileViewport ? 'mobile-sheet' : ''}`}
+              style={isMobileViewport ? undefined : { width: layout.leftWidth }}
+            >
+              {isMobileViewport && (
+                <div className="mobile-sheet-bar">
+                  <span className="mobile-sheet-grip" aria-hidden="true" />
+                  <div className="mobile-sheet-bar-row">
+                    <strong>{t.mobile.tabDesign}</strong>
+                    <button
+                      type="button"
+                      className="mobile-sheet-action-btn"
+                      onClick={() => setMobileSheet('none')}
+                      aria-label={t.mobile.closeSheet}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+              )}
               {techMode ? (
                 <div className="sidebar-tabs-bar">
                   <div className="tabs">
@@ -8208,8 +8451,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           ref={centerStageRef}
           className={`center-stage ${
             layout.centerView === 'draft'
-              ? 'split-horizontal view-draft'
-              : `split-${layout.splitDirection} view-${layout.centerView}`
+              ? `${isMobileViewport ? 'split-vertical' : 'split-horizontal'} view-draft`
+              : `split-${effectiveSplitDirection} view-${layout.centerView}`
           }`}
         >
           {layout.centerView === 'draft' && patternEditorActive ? (
@@ -8415,9 +8658,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
 
               {layout.centerView === 'split' && (
                 <div
-                  className={`resize-handle ${layout.splitDirection === 'vertical' ? 'horizontal' : 'vertical'}`}
+                  className={`resize-handle ${effectiveSplitDirection === 'vertical' ? 'horizontal' : 'vertical'}`}
                   role="separator"
-                  aria-orientation={layout.splitDirection === 'vertical' ? 'horizontal' : 'vertical'}
+                  aria-orientation={effectiveSplitDirection === 'vertical' ? 'horizontal' : 'vertical'}
                   aria-label="Resize 3D and 2D viewports"
                   title="Drag to resize · Double-click to reset"
                   onPointerDown={handleStartCenterSplitResize}
@@ -8531,20 +8774,54 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           </>
         )}
 
-        {showRightChat && (
+        {renderRightChat && (
           <>
+            {!isMobileViewport && (
+              <div
+                className="resize-handle vertical"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize Co-Designer panel"
+                title="Drag to resize · Double-click to reset"
+                onPointerDown={handleStartRightResize}
+                onDoubleClick={() =>
+                  updateLayout({ rightWidth: DEFAULT_WORKSPACE_LAYOUT.rightWidth })
+                }
+              />
+            )}
             <div
-              className="resize-handle vertical"
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize Co-Designer panel"
-              title="Drag to resize · Double-click to reset"
-              onPointerDown={handleStartRightResize}
-              onDoubleClick={() =>
-                updateLayout({ rightWidth: DEFAULT_WORKSPACE_LAYOUT.rightWidth })
-              }
-            />
-            <div className="chat-pane-slot" style={{ width: layout.rightWidth }}>
+              className={`chat-pane-slot ${isMobileViewport ? `mobile-sheet ${mobileAiExpanded ? 'is-expanded' : ''}` : ''}`}
+              style={isMobileViewport ? undefined : { width: layout.rightWidth }}
+            >
+              {isMobileViewport && (
+                <div className="mobile-sheet-bar">
+                  <span className="mobile-sheet-grip" aria-hidden="true" />
+                  <div className="mobile-sheet-bar-row">
+                    <strong>✦ {t.header.coDesignerBtn}</strong>
+                    <div className="mobile-sheet-bar-actions">
+                      <button
+                        type="button"
+                        className="mobile-sheet-action-btn"
+                        onClick={() => setMobileAiExpanded((v) => !v)}
+                        data-mobile-ai-expand="true"
+                      >
+                        {mobileAiExpanded ? `⤡ ${t.mobile.halfSheet}` : `⤢ ${t.mobile.expandSheet}`}
+                      </button>
+                      <button
+                        type="button"
+                        className="mobile-sheet-action-btn"
+                        onClick={() => {
+                          setMobileSheet('none');
+                          setMobileAiExpanded(false);
+                        }}
+                        aria-label={t.mobile.closeSheet}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
               <CoDesignerChat
                 projectLabel={currentExample.label}
                 exampleId={exampleId}
@@ -8558,7 +8835,14 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 proposals={proposals}
                 cyberBusy={cyberBusy}
                 onCapture3D={() => capture3DRef.current?.() ?? null}
-                onCollapse={() => updateLayout({ rightOpen: false })}
+                onCollapse={() => {
+                  if (isMobileViewport) {
+                    setMobileSheet('none');
+                    setMobileAiExpanded(false);
+                  } else {
+                    updateLayout({ rightOpen: false });
+                  }
+                }}
                 onDiagnoseFit={handleDiagnoseFit}
                 onAutoOptimize={handleAutoOptimize}
                 onProposeParamPatch={(paramName, nextValue, summary, evaluatePhysics) =>
@@ -8590,6 +8874,112 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           </>
         )}
       </div>
+
+      {/* Portrait Mobile Bottom 5-Tab Navigation Bar */}
+      <nav className="mobile-bottom-nav" aria-label="Studio workspace navigation">
+        <button
+          type="button"
+          data-mobile-tab="split"
+          className={`mobile-nav-tab ${mobileSheet === 'none' && layout.centerView === 'split' ? 'active' : ''}`}
+          onClick={() => {
+            setMobileSheet('none');
+            setMobileAiExpanded(false);
+            if (layout.projectorOpen) updateLayout({ projectorOpen: false, projectorExpanded: false });
+            setCenterView('split');
+          }}
+        >
+          <span className="mobile-nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+              <rect x="2.2" y="2.2" width="13.6" height="6" rx="1.4" stroke="currentColor" strokeWidth="1.4" />
+              <rect x="2.2" y="10.2" width="13.6" height="5.6" rx="1.4" stroke="currentColor" strokeWidth="1.4" />
+            </svg>
+          </span>
+          <span className="mobile-nav-label">{t.mobile.tabOverview}</span>
+        </button>
+
+        <button
+          type="button"
+          data-mobile-tab="3d"
+          className={`mobile-nav-tab ${mobileSheet === 'none' && layout.centerView === '3d' ? 'active' : ''}`}
+          onClick={() => {
+            setMobileSheet('none');
+            setMobileAiExpanded(false);
+            if (layout.projectorOpen) updateLayout({ projectorOpen: false, projectorExpanded: false });
+            setCenterView('3d');
+          }}
+        >
+          <span className="mobile-nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+              <path d="M9 2.2L15 5.6V12.4L9 15.8L3 12.4V5.6L9 2.2Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+              <path d="M3 5.6L9 9L15 5.6M9 9V15.8" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+            </svg>
+          </span>
+          <span className="mobile-nav-label">{t.mobile.tab3d}</span>
+        </button>
+
+        <button
+          type="button"
+          data-mobile-tab="2d"
+          className={`mobile-nav-tab ${mobileSheet === 'none' && (layout.centerView === '2d' || layout.centerView === 'draft') ? 'active' : ''}`}
+          onClick={() => {
+            setMobileSheet('none');
+            setMobileAiExpanded(false);
+            if (layout.projectorOpen) updateLayout({ projectorOpen: false, projectorExpanded: false });
+            setCenterView(layout.centerView === 'draft' ? '2d' : '2d');
+          }}
+        >
+          <span className="mobile-nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+              <path d="M3.5 3.2H11.5L14.5 6.2V14.8H3.5V3.2Z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+              <path d="M6.2 8.2H11.8M6.2 11.4H10.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+            </svg>
+          </span>
+          <span className="mobile-nav-label">{t.mobile.tab2d}</span>
+        </button>
+
+        <button
+          type="button"
+          data-mobile-tab="design"
+          className={`mobile-nav-tab ${mobileSheet === 'design' ? 'active' : ''}`}
+          onClick={() => {
+            setMobileAiExpanded(false);
+            setMobileSheet((prev) => (prev === 'design' ? 'none' : 'design'));
+          }}
+        >
+          <span className="mobile-nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+              <path d="M3 5.2H15M3 9H15M3 12.8H15" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" />
+              <circle cx="6.5" cy="5.2" r="1.7" fill="var(--surface)" stroke="currentColor" strokeWidth="1.4" />
+              <circle cx="11.8" cy="9" r="1.7" fill="var(--surface)" stroke="currentColor" strokeWidth="1.4" />
+              <circle cx="8" cy="12.8" r="1.7" fill="var(--surface)" stroke="currentColor" strokeWidth="1.4" />
+            </svg>
+          </span>
+          <span className="mobile-nav-label">{t.mobile.tabDesign}</span>
+        </button>
+
+        {showBuiltInChat && (
+          <button
+            type="button"
+            data-mobile-tab="ai"
+            className={`mobile-nav-tab ${mobileSheet === 'ai' ? 'active' : ''}`}
+            onClick={() => {
+              setMobileSheet((prev) => {
+                if (prev === 'ai') {
+                  setMobileAiExpanded(false);
+                  return 'none';
+                }
+                return 'ai';
+              });
+            }}
+          >
+            <span className="mobile-nav-icon" aria-hidden="true">
+              ✦
+            </span>
+            <span className="mobile-nav-label">{t.mobile.tabAi}</span>
+          </button>
+        )}
+      </nav>
+
       <HomeLauncherModal
         open={homeOpen}
         mode={homeMode}

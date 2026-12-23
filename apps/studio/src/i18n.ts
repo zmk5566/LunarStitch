@@ -52,6 +52,20 @@ export interface StudioStrings {
     exportImportDxf: string;
     exportResetTemplate: string;
   };
+  mobile: {
+    tabOverview: string;
+    tab3d: string;
+    tab2d: string;
+    tabDesign: string;
+    tabAi: string;
+    moreLabel: string;
+    expandSheet: string;
+    halfSheet: string;
+    closeSheet: string;
+    languageSection: string;
+    exportSection: string;
+    toolsSection: string;
+  };
   tabs: {
     material: string;
     body: string;
@@ -243,6 +257,20 @@ export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
       exportOpenBundle: 'Open Project (.lunarproj)…',
       exportImportDxf: 'Import DXF Pattern…',
       exportResetTemplate: 'Reset Template Edits',
+    },
+    mobile: {
+      tabOverview: '3D+2D',
+      tab3d: '3D',
+      tab2d: '2D',
+      tabDesign: 'Design',
+      tabAi: 'AI',
+      moreLabel: 'More actions',
+      expandSheet: 'Full',
+      halfSheet: 'Half',
+      closeSheet: 'Close',
+      languageSection: 'Language',
+      exportSection: 'Export & Files',
+      toolsSection: 'Tools',
     },
     tabs: {
       material: 'Material',
@@ -438,6 +466,20 @@ export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
       exportImportDxf: '导入 DXF 纸样…',
       exportResetTemplate: '还原当前模板试改',
     },
+    mobile: {
+      tabOverview: '总览',
+      tab3d: '3D',
+      tab2d: '2D',
+      tabDesign: '设计',
+      tabAi: 'AI',
+      moreLabel: '更多功能',
+      expandSheet: '展开',
+      halfSheet: '半屏',
+      closeSheet: '收起',
+      languageSection: '界面语言',
+      exportSection: '导出与文件',
+      toolsSection: '工具',
+    },
     tabs: {
       material: '面料材质',
       body: '人台体型',
@@ -631,6 +673,20 @@ export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
       exportImportDxf: 'DXF 패턴 가져오기…',
       exportResetTemplate: '템플릿 수정 초기화',
     },
+    mobile: {
+      tabOverview: '3D+2D',
+      tab3d: '3D',
+      tab2d: '2D',
+      tabDesign: '디자인',
+      tabAi: 'AI',
+      moreLabel: '더 보기',
+      expandSheet: '전체',
+      halfSheet: '절반',
+      closeSheet: '닫기',
+      languageSection: '언어',
+      exportSection: '내보내기 및 파일',
+      toolsSection: '도구',
+    },
     tabs: {
       material: '원단·소재',
       body: '바디폼',
@@ -823,6 +879,20 @@ export const STUDIO_STRINGS: Record<StudioLocale, StudioStrings> = {
       exportOpenBundle: 'Buka Projek (.lunarproj)…',
       exportImportDxf: 'Import Pola DXF…',
       exportResetTemplate: 'Set Semula Suntingan Templat',
+    },
+    mobile: {
+      tabOverview: '3D+2D',
+      tab3d: '3D',
+      tab2d: '2D',
+      tabDesign: 'Reka',
+      tabAi: 'AI',
+      moreLabel: 'Lagi tindakan',
+      expandSheet: 'Penuh',
+      halfSheet: 'Separuh',
+      closeSheet: 'Tutup',
+      languageSection: 'Bahasa',
+      exportSection: 'Eksport & Fail',
+      toolsSection: 'Alatan',
     },
     tabs: {
       material: 'Fabrik',
