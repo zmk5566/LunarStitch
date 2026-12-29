@@ -292,3 +292,161 @@ export function computeAutoNestLayout(
 
   return out;
 }
+
+/**
+ * Exact Euclidean distance (mm) from a cutting-mat point to an oriented pattern-piece
+ * bounding rectangle centered at (centerXMm, centerYMm) and rotated by SVG `rotationDeg`.
+ * Returns 0 when the point lies inside or on the boundary of the rotated rectangle.
+ */
+export function distanceOrientedRectToPoint(
+  widthMm: number,
+  heightMm: number,
+  centerXMm: number,
+  centerYMm: number,
+  rotationDeg: number,
+  pointXMm: number,
+  pointYMm: number,
+): number {
+  const rad = (rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = pointXMm - centerXMm;
+  const dy = pointYMm - centerYMm;
+  // Inverse of SVG `translate(centerXMm, centerYMm) rotate(rotationDeg)`
+  const localX = dx * cos + dy * sin;
+  const localY = -dx * sin + dy * cos;
+  const qx = Math.max(0, Math.abs(localX) - widthMm * 0.5);
+  const qy = Math.max(0, Math.abs(localY) - heightMm * 0.5);
+  return Math.hypot(qx, qy);
+}
+
+/**
+ * Exact oriented-rectangle vs circle overlap check in physical cutting-mat millimetres.
+ * Prevents axis-aligned bounding-box inflation false positives on rotated slender pieces.
+ */
+export function doesOrientedRectOverlapCircle(
+  widthMm: number,
+  heightMm: number,
+  centerXMm: number,
+  centerYMm: number,
+  rotationDeg: number,
+  circleXMm: number,
+  circleYMm: number,
+  radiusMm: number,
+  extraMarginMm = 0,
+): boolean {
+  return (
+    distanceOrientedRectToPoint(
+      widthMm,
+      heightMm,
+      centerXMm,
+      centerYMm,
+      rotationDeg,
+      circleXMm,
+      circleYMm,
+    ) <
+    radiusMm + extraMarginMm
+  );
+}
+
+/**
+ * Computes a minimal cutting-mat shift (xMm, yMm) that moves an oriented pattern piece
+ * clear of a circular scar marker by `clearanceMm` when within `triggerMarginMm`.
+ * Returns null if the piece is already clear of the scar.
+ */
+export function computeOrientedRectScarAvoidanceShift(
+  widthMm: number,
+  heightMm: number,
+  centerXMm: number,
+  centerYMm: number,
+  rotationDeg: number,
+  scar: Pick<ProjectorScarMarker, 'xMm' | 'yMm' | 'radiusMm'>,
+  matWidthMm: number,
+  matHeightMm: number,
+  triggerMarginMm = 8,
+  clearanceMm = 14,
+): { xMm: number; yMm: number } | null {
+  const rad = (rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = scar.xMm - centerXMm;
+  const dy = scar.yMm - centerYMm;
+  const localX = dx * cos + dy * sin;
+  const localY = -dx * sin + dy * cos;
+  const halfW = widthMm * 0.5;
+  const halfH = heightMm * 0.5;
+  const clampedX = Math.max(-halfW, Math.min(halfW, localX));
+  const clampedY = Math.max(-halfH, Math.min(halfH, localY));
+  const vx = localX - clampedX;
+  const vy = localY - clampedY;
+  const dist = Math.hypot(vx, vy);
+
+  if (dist >= scar.radiusMm + triggerMarginMm) {
+    return null;
+  }
+
+  const candidatesLocal: Array<{ lx: number; ly: number }> = [];
+  if (dist > 1e-6) {
+    const needed = scar.radiusMm + clearanceMm - dist;
+    const alt = dist + scar.radiusMm + clearanceMm + Math.min(widthMm, heightMm);
+    candidatesLocal.push(
+      { lx: (-vx / dist) * needed, ly: (-vy / dist) * needed },
+      { lx: (vx / dist) * alt, ly: (vy / dist) * alt },
+    );
+  } else {
+    const signX = localX >= 0 ? -1 : 1;
+    const signY = localY >= 0 ? -1 : 1;
+    const shiftXPrimary = halfW - Math.abs(localX) + scar.radiusMm + clearanceMm;
+    const shiftYPrimary = halfH - Math.abs(localY) + scar.radiusMm + clearanceMm;
+    const shiftXAlt = halfW + Math.abs(localX) + scar.radiusMm + clearanceMm;
+    const shiftYAlt = halfH + Math.abs(localY) + scar.radiusMm + clearanceMm;
+    const ranked = [
+      { lx: signX * shiftXPrimary, ly: 0, mag: shiftXPrimary },
+      { lx: 0, ly: signY * shiftYPrimary, mag: shiftYPrimary },
+      { lx: -signX * shiftXAlt, ly: 0, mag: shiftXAlt },
+      { lx: 0, ly: -signY * shiftYAlt, mag: shiftYAlt },
+    ].sort((a, b) => a.mag - b.mag);
+    for (const r of ranked) {
+      candidatesLocal.push({ lx: r.lx, ly: r.ly });
+    }
+  }
+
+  const hwAabb = (widthMm * Math.abs(cos) + heightMm * Math.abs(sin)) * 0.5;
+  const hhAabb = (widthMm * Math.abs(sin) + heightMm * Math.abs(cos)) * 0.5;
+  const pad = 8;
+
+  const toWorld = (lx: number, ly: number) => ({
+    xMm: Number((centerXMm + lx * cos - ly * sin).toFixed(1)),
+    yMm: Number((centerYMm + lx * sin + ly * cos).toFixed(1)),
+  });
+
+  for (const cand of candidatesLocal) {
+    const pos = toWorld(cand.lx, cand.ly);
+    if (
+      pos.xMm - hwAabb >= pad &&
+      pos.xMm + hwAabb <= matWidthMm - pad &&
+      pos.yMm - hhAabb >= pad &&
+      pos.yMm + hhAabb <= matHeightMm - pad
+    ) {
+      return pos;
+    }
+  }
+
+  for (const cand of candidatesLocal) {
+    const pos = toWorld(cand.lx, cand.ly);
+    if (
+      pos.xMm >= pad &&
+      pos.xMm <= matWidthMm - pad &&
+      pos.yMm >= pad &&
+      pos.yMm <= matHeightMm - pad
+    ) {
+      return pos;
+    }
+  }
+
+  const primary = toWorld(candidatesLocal[0].lx, candidatesLocal[0].ly);
+  return {
+    xMm: Number(Math.max(pad, Math.min(matWidthMm - pad, primary.xMm)).toFixed(1)),
+    yMm: Number(Math.max(pad, Math.min(matHeightMm - pad, primary.yMm)).toFixed(1)),
+  };
+}

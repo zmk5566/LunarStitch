@@ -39,13 +39,16 @@ function pieceOverlapsScar(
   scar: ProjectorScarMarker,
 ): boolean {
   const rad = (placement.rotationDeg * Math.PI) / 180;
-  const c = Math.abs(Math.cos(rad));
-  const s = Math.abs(Math.sin(rad));
-  const halfW = (piece.widthMm * c + piece.heightMm * s) * 0.5;
-  const halfH = (piece.widthMm * s + piece.heightMm * c) * 0.5;
-  const dx = Math.max(0, Math.abs(scar.xMm - placement.xMm) - halfW);
-  const dy = Math.max(0, Math.abs(scar.yMm - placement.yMm) - halfH);
-  return Math.hypot(dx, dy) < scar.radiusMm;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = scar.xMm - placement.xMm;
+  const dy = scar.yMm - placement.yMm;
+  // Inverse of SVG `translate(xMm, yMm) rotate(rotationDeg)` into piece-local unrotated mm frame
+  const localX = dx * cos + dy * sin;
+  const localY = -dx * sin + dy * cos;
+  const qx = Math.max(0, Math.abs(localX) - piece.widthMm * 0.5);
+  const qy = Math.max(0, Math.abs(localY) - piece.heightMm * 0.5);
+  return Math.hypot(qx, qy) < scar.radiusMm;
 }
 
 /**

@@ -9,11 +9,14 @@ import { createEmptyDraftOverrides } from '@lunarstitch/plugin-pattern-editor';
 import {
   applyHomography,
   computeAutoNestLayout,
+  computeOrientedRectScarAvoidanceShift,
   computeQuadArea,
   cornersNormToPx,
   createDefaultCalibration,
   createDefaultNestState,
   CUTTING_MAT_PRESETS,
+  distanceOrientedRectToPoint,
+  doesOrientedRectOverlapCircle,
   evaluateCalibration,
   homographyToCssMatrix3d,
   invertHomography,
@@ -205,18 +208,26 @@ test('ProjectorService mounts /projector/** in VFS, tracks scars & calibration, 
   assert.equal(compiled.ok, true);
   assert.ok(compiled.ir);
 
-  // Convert compiled leather satchel panel extents into physical millimeter sizes for auto-nesting
+  // Read compiled leather satchel panel extents directly in physical millimetres for auto-nesting
   const piecesMm = Object.entries(compiled.ir.panels).map(([panelName, panel]) => ({
     panelName,
-    widthMm: Math.max(20, (panel.width ?? 0.12) * 1000),
-    heightMm: Math.max(20, (panel.height ?? 0.12) * 1000),
+    widthMm: Math.max(12, panel.width ?? 120),
+    heightMm: Math.max(12, panel.height ?? 120),
   }));
   assert.ok(piecesMm.length >= 4, 'Expected leather satchel panels in compiled IR');
+  const flapPiece = piecesMm.find((p) => p.panelName === 'flap');
+  assert.ok(flapPiece, 'Expected flap panel in satchel IR');
+  assert.ok(Math.abs(flapPiece.widthMm - 228) < 0.5, `Expected flap width ~228mm, got ${flapPiece.widthMm}`);
+  assert.ok(Math.abs(flapPiece.heightMm - 218) < 0.5, `Expected flap height ~218mm, got ${flapPiece.heightMm}`);
   assert.equal(await runtime.vfs.exists('/out/project.svg'), true, 'Expected SVG export alongside projector service');
 
   // Exercise ProjectorService nesting & scar marker CRUD
   const autoNested = runtime.projector.resetNestForPieces(piecesMm);
   assert.equal(Object.keys(autoNested.pieces).length, piecesMm.length);
+  assert.ok(
+    autoNested.pieces.flap.xMm > 0 && autoNested.pieces.flap.xMm < 2000,
+    `Expected auto-nested flap X in physical mm range, got ${autoNested.pieces.flap.xMm}`,
+  );
 
   const scar = runtime.projector.addScarMarker(180, 145, 32, 'Brand Mark');
   runtime.projector.updateScarMarker(scar.id, { radiusMm: 44 });
@@ -285,8 +296,55 @@ test('DSH-native projector tools inspect, configure, arrange pieces, manage scar
   assert.equal(stepped.nest.panXMm, 0);
   await tools.get('lunar_configure_projector')!.execute({ focusPiece: 'all' });
 
-  // 2. Auto-nest and move `flap` directly onto (200, 180)
+  // 2. Auto-nest and verify realistic mm placement, then place `flap` at (200, 200)
   await tools.get('lunar_arrange_projector_piece')!.execute({ autoNest: true });
+  const afterAutoNest = (await tools.get('lunar_inspect_projector')!.execute({})) as {
+    pieces: Array<{
+      panelName: string;
+      widthMm: number;
+      heightMm: number;
+      placement: { xMm: number; yMm: number } | null;
+      overlappingScars: string[];
+    }>;
+  };
+  const nestedFlap = afterAutoNest.pieces.find((p) => p.panelName === 'flap');
+  assert.ok(nestedFlap, 'Expected flap in projector inspection');
+  assert.ok(
+    Math.abs(nestedFlap.widthMm - 228) < 0.5 && Math.abs(nestedFlap.heightMm - 218) < 0.5,
+    `Expected flap to report true mm (228 x 218), got ${nestedFlap.widthMm} x ${nestedFlap.heightMm}`,
+  );
+  assert.ok(
+    nestedFlap.placement && nestedFlap.placement.xMm > 0 && nestedFlap.placement.xMm < 1200,
+    `Expected auto-nested flap inside mat mm scale, got x=${nestedFlap.placement?.xMm}`,
+  );
+
+  // 2b. Verify a distant scar at (700, 200) does NOT falsely trigger overlap with `flap` at (200, 200)
+  await tools.get('lunar_arrange_projector_piece')!.execute({
+    panel: 'flap',
+    xMm: 200,
+    yMm: 200,
+    rotationDeg: 0,
+  });
+  const distantScar = (await tools.get('lunar_manage_projector_scars')!.execute({
+    op: 'add',
+    xMm: 700,
+    yMm: 200,
+    radiusMm: 10,
+    label: 'Distant Mark',
+  })) as { ok: boolean; scar: { id: string } };
+  assert.equal(distantScar.ok, true);
+  const inspectedDistant = (await tools.get('lunar_inspect_projector')!.execute({})) as {
+    pieces: Array<{ panelName: string; overlappingScars: string[] }>;
+  };
+  const flapDistant = inspectedDistant.pieces.find((p) => p.panelName === 'flap');
+  assert.deepEqual(
+    flapDistant?.overlappingScars,
+    [],
+    'Distant scar 376mm beyond flap edge must not report overlap',
+  );
+  await tools.get('lunar_manage_projector_scars')!.execute({ op: 'clear' });
+
+  // 3. Move `flap` to (200, 180) rotated 90 deg, drop a scar right on (205, 185), and verify overlap + avoidScars
   await tools.get('lunar_arrange_projector_piece')!.execute({
     panel: 'flap',
     xMm: 200,
@@ -294,8 +352,6 @@ test('DSH-native projector tools inspect, configure, arrange pieces, manage scar
     rotationDeg: 90,
     mirrorX: true,
   });
-
-  // 3. Drop a leather scar right on (205, 185) and verify inspect reports overlap!
   const scarRes = (await tools.get('lunar_manage_projector_scars')!.execute({
     op: 'add',
     xMm: 205,
@@ -309,7 +365,7 @@ test('DSH-native projector tools inspect, configure, arrange pieces, manage scar
     calibration: { presetId: string; matWidthMm: number; valid: boolean };
     display: { theme: string; lineWidthPx: number; visibleLayers: Record<string, boolean> };
     scars: Array<{ id: string; label?: string }>;
-    pieces: Array<{ panelName: string; overlappingScars: string[] }>;
+    pieces: Array<{ panelName: string; widthMm: number; heightMm: number; overlappingScars: string[] }>;
   };
   assert.equal(inspected.calibration.presetId, 'a1-metric');
   assert.equal(inspected.calibration.matWidthMm, 900);
@@ -320,6 +376,21 @@ test('DSH-native projector tools inspect, configure, arrange pieces, manage scar
   assert.equal(inspected.scars.length, 1);
   const flapInfo = inspected.pieces.find((p) => p.panelName === 'flap');
   assert.ok(flapInfo && flapInfo.overlappingScars.includes(scarRes.scar.id));
+
+  // Verify avoidScars nudges flap clear of the scar
+  const avoided = (await tools.get('lunar_arrange_projector_piece')!.execute({
+    avoidScars: true,
+  })) as { ok: boolean; shiftedToAvoidScars?: string[] };
+  assert.equal(avoided.ok, true);
+  assert.ok(avoided.shiftedToAvoidScars?.includes('flap'));
+  const inspectedAfterAvoid = (await tools.get('lunar_inspect_projector')!.execute({})) as {
+    pieces: Array<{ panelName: string; overlappingScars: string[] }>;
+  };
+  assert.deepEqual(
+    inspectedAfterAvoid.pieces.find((p) => p.panelName === 'flap')?.overlappingScars,
+    [],
+    'Expected avoidScars to clear flap from brand mark scar',
+  );
 
   // 4. Verify projectorNest round-trips cleanly inside .lunarproj project bundles
   const nestSnapshot = runtime.projector!.getNestState();
@@ -340,4 +411,63 @@ test('DSH-native projector tools inspect, configure, arrange pieces, manage scar
   assert.equal(parsed.projectorNest?.scars.length, 1);
 
   await runtime.dispose();
+});
+
+test('doesOrientedRectOverlapCircle and scar avoidance handle rotated slender pieces accurately', () => {
+  // 1100 x 25 mm leather shoulder strap centered at (500, 500), rotated +45 deg in SVG coords
+  const widthMm = 1100;
+  const heightMm = 25;
+  const cx = 500;
+  const cy = 500;
+  const rotDeg = 45;
+  const radiusMm = 28;
+
+  // Center hit (dx=0): inside strap -> distance 0, overlap true
+  assert.equal(distanceOrientedRectToPoint(widthMm, heightMm, cx, cy, rotDeg, 500, 500), 0);
+  assert.equal(doesOrientedRectOverlapCircle(widthMm, heightMm, cx, cy, rotDeg, 500, 500, radiusMm), true);
+
+  // Horizontal offset dx=100mm: true perpendicular distance = 100/sqrt(2) - 12.5 = 58.2107mm (> 28mm radius -> +30.21mm clear!)
+  const dist100 = distanceOrientedRectToPoint(widthMm, heightMm, cx, cy, rotDeg, 600, 500);
+  assert.ok(Math.abs(dist100 - (100 / Math.SQRT2 - 12.5)) < 1e-4, `Expected ~58.2107mm, got ${dist100}`);
+  assert.equal(doesOrientedRectOverlapCircle(widthMm, heightMm, cx, cy, rotDeg, 600, 500, radiusMm), false);
+
+  // Horizontal offset dx=460mm: well outside both OBB and AABB -> false
+  assert.equal(doesOrientedRectOverlapCircle(widthMm, heightMm, cx, cy, rotDeg, 960, 500, radiusMm), false);
+
+  // Orientation sign check for SVG rotate(+45): (+100, +100) lies along strap centerline; (+100, -100) is perpendicular
+  assert.equal(doesOrientedRectOverlapCircle(widthMm, heightMm, cx, cy, rotDeg, 600, 600, radiusMm), true);
+  assert.equal(doesOrientedRectOverlapCircle(widthMm, heightMm, cx, cy, rotDeg, 600, 400, radiusMm), false);
+
+  // Avoidance shift should NOT nudge when already +30.21mm clear (> 8mm trigger margin)
+  const noShift = computeOrientedRectScarAvoidanceShift(
+    widthMm,
+    heightMm,
+    cx,
+    cy,
+    rotDeg,
+    { xMm: 600, yMm: 500, radiusMm },
+    900,
+    600,
+  );
+  assert.equal(noShift, null);
+
+  // Avoidance shift on center overlap should push minimally perpendicular to the 25mm strap width (not ~440mm AABB jump)
+  const shifted = computeOrientedRectScarAvoidanceShift(
+    widthMm,
+    heightMm,
+    cx,
+    cy,
+    rotDeg,
+    { xMm: 500, yMm: 500, radiusMm },
+    900,
+    600,
+  );
+  assert.ok(shifted, 'Expected avoidance shift for overlapping scar');
+  const travelMm = Math.hypot(shifted.xMm - cx, shifted.yMm - cy);
+  assert.ok(travelMm < 70, `Expected compact perpendicular shift (< 70mm), got ${travelMm.toFixed(1)}mm`);
+  assert.equal(
+    doesOrientedRectOverlapCircle(widthMm, heightMm, shifted.xMm, shifted.yMm, rotDeg, 500, 500, radiusMm),
+    false,
+    'Shifted rotated strap must be clear of the scar',
+  );
 });

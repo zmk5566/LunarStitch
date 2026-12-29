@@ -140,8 +140,8 @@ async function maybeLoadInitialProjectFromDisk(
       if (compiled?.ok && compiled.ir && ctx.get('projector')) {
         const pieces = Object.entries(compiled.ir.panels).map(([panelName, p]) => ({
           panelName,
-          widthMm: Math.max(20, (p.width ?? 0.12) * 1000),
-          heightMm: Math.max(20, (p.height ?? 0.12) * 1000),
+          widthMm: Math.max(12, p.width ?? 120),
+          heightMm: Math.max(12, p.height ?? 120),
         }));
         ctx.get('projector')?.resetNestForPieces(pieces);
       }

@@ -12,7 +12,9 @@ import {
   setSegmentHandlePosition,
 } from '@lunarstitch/plugin-pattern-editor';
 import {
+  computeOrientedRectScarAvoidanceShift,
   CUTTING_MAT_PRESETS,
+  doesOrientedRectOverlapCircle,
   type ProjectorContrastTheme,
 } from '@lunarstitch/plugin-projector';
 import { VirtualComputedMount, type VfsDiffEntry, type VfsOverlayBranch } from '@lunarstitch/vfs';
@@ -1445,22 +1447,24 @@ export function buildLunarTools(
         const evalRes = proj.evaluateForViewport(refVp.width, refVp.height);
         const panels = ir
           ? Object.entries(ir.panels).map(([panelName, p]) => {
-              const widthMm = Number(((p.width ?? 0.12) * 1000).toFixed(1));
-              const heightMm = Number(((p.height ?? 0.12) * 1000).toFixed(1));
+              const widthMm = Number((p.width ?? 120).toFixed(4));
+              const heightMm = Number((p.height ?? 120).toFixed(4));
               const pl = nest.pieces[panelName] ?? null;
               const overlappingScars =
                 pl && !pl.hidden
                   ? nest.scars
-                      .filter((sc) => {
-                        const rad = (pl.rotationDeg * Math.PI) / 180;
-                        const c = Math.abs(Math.cos(rad));
-                        const s = Math.abs(Math.sin(rad));
-                        const hw = (widthMm * c + heightMm * s) * 0.5;
-                        const hh = (widthMm * s + heightMm * c) * 0.5;
-                        const dx = Math.max(0, Math.abs(sc.xMm - pl.xMm) - hw);
-                        const dy = Math.max(0, Math.abs(sc.yMm - pl.yMm) - hh);
-                        return Math.hypot(dx, dy) < sc.radiusMm;
-                      })
+                      .filter((sc) =>
+                        doesOrientedRectOverlapCircle(
+                          widthMm,
+                          heightMm,
+                          pl.xMm,
+                          pl.yMm,
+                          pl.rotationDeg,
+                          sc.xMm,
+                          sc.yMm,
+                          sc.radiusMm,
+                        ),
+                      )
                       .map((sc) => sc.id)
                   : [];
               return { panelName, widthMm, heightMm, placement: pl, overlappingScars };
@@ -1627,47 +1631,102 @@ export function buildLunarTools(
         mirrorY: { type: 'boolean', description: 'Vertical mirror.' },
         hidden: { type: 'boolean', description: 'Hide or show this piece on the projector output.' },
         autoNest: { type: 'boolean', description: 'Re-pack all pieces cleanly inside the cutting mat.' },
+        avoidScars: {
+          type: 'boolean',
+          description: 'When true, nudge any visible pieces that overlap leather scar avoidance markers.',
+        },
       },
       async execute(args) {
         const proj = ctx.get('projector');
         if (!proj) throw new Error('projector plugin is not loaded.');
         const ir = getLunar().getActiveIr();
+        const cal = proj.getCalibration();
         if (args.autoNest === true) {
           const pieces = ir
             ? Object.entries(ir.panels).map(([panelName, p]) => ({
                 panelName,
-                widthMm: Math.max(20, (p.width ?? 0.12) * 1000),
-                heightMm: Math.max(20, (p.height ?? 0.12) * 1000),
+                widthMm: Math.max(12, p.width ?? 120),
+                heightMm: Math.max(12, p.height ?? 120),
               }))
             : [];
-          const next = proj.resetNestForPieces(pieces);
-          return { ok: true, autoNested: true, pieceCount: Object.keys(next.pieces).length };
+          proj.resetNestForPieces(pieces);
+        } else if (typeof args.panel === 'string' && args.panel.trim()) {
+          const panel = args.panel.trim();
+          const prev = proj.getNestState().pieces[panel];
+          const curX = prev?.xMm ?? cal.matWidthMm * 0.5;
+          const curY = prev?.yMm ?? cal.matHeightMm * 0.5;
+          proj.updatePiecePlacement(panel, {
+            ...(typeof args.xMm === 'number'
+              ? { xMm: args.xMm }
+              : typeof args.dxMm === 'number'
+                ? { xMm: Number((curX + args.dxMm).toFixed(1)) }
+                : {}),
+            ...(typeof args.yMm === 'number'
+              ? { yMm: args.yMm }
+              : typeof args.dyMm === 'number'
+                ? { yMm: Number((curY + args.dyMm).toFixed(1)) }
+                : {}),
+            ...(typeof args.rotationDeg === 'number'
+              ? { rotationDeg: ((args.rotationDeg % 360) + 360) % 360 }
+              : {}),
+            ...(typeof args.mirrorX === 'boolean' ? { mirrorX: args.mirrorX } : {}),
+            ...(typeof args.mirrorY === 'boolean' ? { mirrorY: args.mirrorY } : {}),
+            ...(typeof args.hidden === 'boolean' ? { hidden: args.hidden } : {}),
+          });
+        } else if (args.avoidScars !== true) {
+          throw new Error('Provide panel name or set autoNest=true.');
         }
-        const panel = String(args.panel ?? '').trim();
-        if (!panel) throw new Error('Provide panel name or set autoNest=true.');
-        const prev = proj.getNestState().pieces[panel];
-        const cal = proj.getCalibration();
-        const curX = prev?.xMm ?? cal.matWidthMm * 0.5;
-        const curY = prev?.yMm ?? cal.matHeightMm * 0.5;
-        proj.updatePiecePlacement(panel, {
-          ...(typeof args.xMm === 'number'
-            ? { xMm: args.xMm }
-            : typeof args.dxMm === 'number'
-              ? { xMm: Number((curX + args.dxMm).toFixed(1)) }
-              : {}),
-          ...(typeof args.yMm === 'number'
-            ? { yMm: args.yMm }
-            : typeof args.dyMm === 'number'
-              ? { yMm: Number((curY + args.dyMm).toFixed(1)) }
-              : {}),
-          ...(typeof args.rotationDeg === 'number'
-            ? { rotationDeg: ((args.rotationDeg % 360) + 360) % 360 }
-            : {}),
-          ...(typeof args.mirrorX === 'boolean' ? { mirrorX: args.mirrorX } : {}),
-          ...(typeof args.mirrorY === 'boolean' ? { mirrorY: args.mirrorY } : {}),
-          ...(typeof args.hidden === 'boolean' ? { hidden: args.hidden } : {}),
-        });
-        return { ok: true, panel, placement: proj.getNestState().pieces[panel] };
+
+        const shiftedToAvoidScars: string[] = [];
+        if (args.avoidScars === true && ir) {
+          const nextNest = proj.getNestState();
+          if (nextNest.scars.length > 0) {
+            for (const [panelName, p] of Object.entries(ir.panels)) {
+              const pl = nextNest.pieces[panelName];
+              if (!pl || pl.hidden) continue;
+              const widthMm = Math.max(12, p.width ?? 120);
+              const heightMm = Math.max(12, p.height ?? 120);
+              let moved = false;
+              for (const scar of nextNest.scars) {
+                const shifted = computeOrientedRectScarAvoidanceShift(
+                  widthMm,
+                  heightMm,
+                  pl.xMm,
+                  pl.yMm,
+                  pl.rotationDeg,
+                  scar,
+                  cal.matWidthMm,
+                  cal.matHeightMm,
+                );
+                if (shifted) {
+                  pl.xMm = shifted.xMm;
+                  pl.yMm = shifted.yMm;
+                  moved = true;
+                }
+              }
+              if (moved) shiftedToAvoidScars.push(panelName);
+            }
+            if (shiftedToAvoidScars.length > 0) {
+              proj.setNestState(nextNest);
+            }
+          }
+        }
+
+        const latest = proj.getNestState();
+        if (args.autoNest === true) {
+          return {
+            ok: true,
+            autoNested: true,
+            pieceCount: Object.keys(latest.pieces).length,
+            ...(args.avoidScars === true ? { shiftedToAvoidScars } : {}),
+          };
+        }
+        const panel = typeof args.panel === 'string' ? args.panel.trim() : undefined;
+        return {
+          ok: true,
+          ...(panel ? { panel, placement: latest.pieces[panel] } : {}),
+          ...(args.avoidScars === true ? { shiftedToAvoidScars } : {}),
+        };
       },
     },
     {
@@ -1794,8 +1853,8 @@ export function buildLunarTools(
         if (compiled.ok && compiled.ir && ctx.get('projector')) {
           const pieces = Object.entries(compiled.ir.panels).map(([panelName, p]) => ({
             panelName,
-            widthMm: Math.max(20, (p.width ?? 0.12) * 1000),
-            heightMm: Math.max(20, (p.height ?? 0.12) * 1000),
+            widthMm: Math.max(12, p.width ?? 120),
+            heightMm: Math.max(12, p.height ?? 120),
           }));
           ctx.get('projector')?.resetNestForPieces(pieces);
         }

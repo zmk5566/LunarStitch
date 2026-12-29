@@ -50,9 +50,11 @@ import {
 } from '@lunarstitch/plugin-pattern-editor';
 import {
   computeAutoNestLayout,
+  computeOrientedRectScarAvoidanceShift,
   createDefaultCalibration,
   createDefaultNestState,
   CUTTING_MAT_PRESETS,
+  doesOrientedRectOverlapCircle,
   parseProjectorCalibration,
   parseProjectorNestState,
   PROJECTOR_CALIBRATION_VFS_PATH,
@@ -4348,16 +4350,18 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         const overlappingScars =
           pl && !pl.hidden
             ? nest.scars
-                .filter((sc) => {
-                  const rad = (pl.rotationDeg * Math.PI) / 180;
-                  const c = Math.abs(Math.cos(rad));
-                  const s = Math.abs(Math.sin(rad));
-                  const hw = (p.widthMm * c + p.heightMm * s) * 0.5;
-                  const hh = (p.widthMm * s + p.heightMm * c) * 0.5;
-                  const dx = Math.max(0, Math.abs(sc.xMm - pl.xMm) - hw);
-                  const dy = Math.max(0, Math.abs(sc.yMm - pl.yMm) - hh);
-                  return Math.hypot(dx, dy) < sc.radiusMm;
-                })
+                .filter((sc) =>
+                  doesOrientedRectOverlapCircle(
+                    p.widthMm,
+                    p.heightMm,
+                    pl.xMm,
+                    pl.yMm,
+                    pl.rotationDeg,
+                    sc.xMm,
+                    sc.yMm,
+                    sc.radiusMm,
+                  ),
+                )
                 .map((sc) => sc.id)
             : [];
         return {
@@ -4578,29 +4582,21 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         for (const piece of projectorScene.pieces) {
           const pl = nextNest.pieces[piece.panelName];
           if (!pl || pl.hidden) continue;
-          const rad = (pl.rotationDeg * Math.PI) / 180;
-          const c = Math.abs(Math.cos(rad));
-          const s = Math.abs(Math.sin(rad));
-          const hw = (piece.widthMm * c + piece.heightMm * s) * 0.5;
-          const hh = (piece.widthMm * s + piece.heightMm * c) * 0.5;
           let moved = false;
           for (const scar of nextNest.scars) {
-            const dx = Math.max(0, Math.abs(scar.xMm - pl.xMm) - hw);
-            const dy = Math.max(0, Math.abs(scar.yMm - pl.yMm) - hh);
-            if (Math.hypot(dx, dy) < scar.radiusMm + 8) {
-              const dirX = pl.xMm >= scar.xMm ? 1 : -1;
-              const dirY = pl.yMm >= scar.yMm ? 1 : -1;
-              const pushX = scar.xMm + dirX * (hw + scar.radiusMm + 14);
-              const pushY = scar.yMm + dirY * (hh + scar.radiusMm + 14);
-              if (pushX - hw >= 8 && pushX + hw <= cal.matWidthMm - 8) {
-                pl.xMm = Number(pushX.toFixed(1));
-              } else if (pushY - hh >= 8 && pushY + hh <= cal.matHeightMm - 8) {
-                pl.yMm = Number(pushY.toFixed(1));
-              } else {
-                pl.xMm = Number(
-                  Math.max(hw + 8, Math.min(cal.matWidthMm - hw - 8, pushX)).toFixed(1),
-                );
-              }
+            const shifted = computeOrientedRectScarAvoidanceShift(
+              piece.widthMm,
+              piece.heightMm,
+              pl.xMm,
+              pl.yMm,
+              pl.rotationDeg,
+              scar,
+              cal.matWidthMm,
+              cal.matHeightMm,
+            );
+            if (shifted) {
+              pl.xMm = shifted.xMm;
+              pl.yMm = shifted.yMm;
               moved = true;
             }
           }
