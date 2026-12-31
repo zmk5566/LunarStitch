@@ -15,7 +15,10 @@ import {
   buildSeamGraphFoldedMeshes,
   buildSolverIrAndSeamAudit,
   computePanelStrainFields,
+  detectBagStraps,
+  HANG_SUSPENSION_LIFT_M,
   MANNEQUIN_PRESETS,
+  transformSupportForm,
   type CompiledMannequin,
   type MannequinMeasurementsMm,
   type PanelStrainField,
@@ -299,18 +302,49 @@ function runCandidatePhysicsBundle(
   if (!lunarSvc) throw new Error('LunarService is not active');
   const mesher = lunarSvc.getMesher();
   const simMeshes = mesher ? mesher.meshIr(ir) : null;
-  const mannequinMap =
+  const rawMannequinMap =
     (ir.extensions.mannequin?.bodies as Record<string, CompiledMannequin> | undefined) ?? {};
+  const mannequinSvc = ctx.get('mannequin');
+  const mannequinMap = mannequinSvc?.applyOverridesToBodies
+    ? mannequinSvc.applyOverridesToBodies(rawMannequinMap)
+    : rawMannequinMap;
   const mannequins = Object.values(mannequinMap);
   const compiledForms = Object.values(
     (ir.extensions.mannequin?.forms as Record<string, CompiledSupportForm> | undefined) ?? {},
   );
+  const customStlForm = mannequinSvc?.getCustomStlForm?.() ?? null;
+  const candidateForms = customStlForm ? [customStlForm, ...compiledForms] : compiledForms;
+  const modeOverride = mannequinSvc?.getSupportFormModeOverride?.() ?? null;
+  // When live mannequin is in auto mode (`modeOverride === null`), resolve support-form dynamics
+  // directly from the CANDIDATE IR's forms (matching what `MannequinService.getSupportFormMode()`
+  // will compute once applied), NEVER forcing the live IR's previous dynamics onto the candidate!
+  const supportFormMode: 'dynamic' | 'static' | 'off' =
+    modeOverride ??
+    (candidateForms.length === 0
+      ? 'off'
+      : candidateForms.some((f) => f.dynamics === 'dynamic')
+        ? 'dynamic'
+        : 'static');
   const supportFormsEnabled =
-    options.supportFormsEnabled ?? ctx.get('mannequin')?.isSupportFormsEnabled() ?? true;
-  const bagArrangement = options.bagArrangement ?? ctx.get('mannequin')?.getBagArrangement() ?? '3d';
-  const strapPosture = ctx.get('mannequin')?.getStrapPosture() ?? 'rest';
-  const hasBagStrap = ctx.get('mannequin')?.hasBagStrap() ?? false;
-  const supportForms = supportFormsEnabled ? compiledForms : [];
+    options.supportFormsEnabled ?? (supportFormMode !== 'off');
+  const bagArrangement = options.bagArrangement ?? mannequinSvc?.getBagArrangement() ?? '3d';
+  const candidateStraps = detectBagStraps(ir);
+  const hasBagStrap = mannequins.length === 0 && candidateStraps.length > 0;
+  const postureOverride = mannequinSvc?.getStrapPostureOverride?.() ?? null;
+  const strapPosture: 'rest' | 'hang' =
+    postureOverride ?? (candidateStraps.some((s) => s.fixtureEnabled) ? 'hang' : 'rest');
+  const liftY =
+    bagArrangement === '3d' && hasBagStrap && strapPosture === 'hang'
+      ? HANG_SUSPENSION_LIFT_M
+      : 0;
+  const supportForms = supportFormsEnabled
+    ? candidateForms.map((f) =>
+        transformSupportForm(f, {
+          dyM: liftY,
+          dynamicsOverride: supportFormMode === 'off' ? 'dynamic' : supportFormMode,
+        }),
+      )
+    : [];
 
   let panelMeshes: PanelMesh3D[];
   let arrangementMode: 'mannequin-wrap' | 'seam-graph-fold' | 'flat-sheet';
@@ -341,8 +375,13 @@ function runCandidatePhysicsBundle(
     strapPosture: hasBagStrap ? strapPosture : undefined,
   });
 
+  const embSvc = ctx.get('embellishment' as never) as
+    | { getPhysicsPointMasses?: () => Array<{ id: string; panelName: string; localXMm: number; localYMm: number; massKg: number }> }
+    | undefined;
+  const pointMasses = embSvc?.getPhysicsPointMasses?.() ?? [];
   const solver = new UnifiedAvbdThinShellSolver(solverIr, mannequins, supportForms, {
     mode: 'pro',
+    pointMasses,
   });
   const maxFrames = Math.max(15, Math.min(260, Math.round(options.maxFrames ?? 120)));
   const solverReport = solver.solveToEquilibrium({ maxFrames });

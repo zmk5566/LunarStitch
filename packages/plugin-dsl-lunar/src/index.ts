@@ -76,6 +76,9 @@ export function apply(ctx: Context, config: DslLunarConfig = {}): void {
       '/src',
       (event) => {
         if (event.type !== 'write' && event.type !== 'commit') return;
+        // Exclusive commit transactions compile explicitly with their own pre-publish guards;
+        // never let the background watcher race ahead and publish rejected intermediate writes!
+        if (ctx.vfs.isInExclusiveCommit()) return;
         const active = ctx.lunar.getActiveSourcePath();
         if (event.path === active || event.path === '/src') {
           void ctx.lunar.compileFromVfs(active).catch(() => {});

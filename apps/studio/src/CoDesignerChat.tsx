@@ -22,6 +22,7 @@ import {
   type DshStudioCommand,
 } from './dsh-bridge-client.ts';
 import { linearRgbToHex } from './source-patcher.ts';
+import { ManifestDiffBlock } from './ManifestDiffBlock.tsx';
 
 export type ChatAttachmentKind = 'image' | 'svg' | 'dxf' | 'stl' | 'lunar' | 'text' | 'file';
 
@@ -1983,6 +1984,13 @@ export function CoDesignerChat({
                         <div className="chat-proposal-summary">
                           {linkedProposal.physicsEvaluation.deltaFromBaseline.summary}
                         </div>
+                      )}
+
+                      {linkedProposal.manifestDiff && (
+                        <ManifestDiffBlock
+                          diff={linkedProposal.manifestDiff}
+                          candidateManifest={linkedProposal.candidateManifest}
+                        />
                       )}
 
                       {linkedProposal.physicsEvaluation?.visualDiff && (

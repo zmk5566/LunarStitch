@@ -93,23 +93,28 @@ export function createLunarRuntime(options: CreateLunarRuntimeOptions = {}): Lun
 
   const forks: Record<string, Fiber> = {};
 
+  let initialized = false;
   const togglePlugin = async (
     pluginId: keyof LunarPluginFlags,
     enabled: boolean,
   ): Promise<boolean> => {
-    const existing = forks[pluginId];
-    if (enabled && !existing) {
-      const fiber = ctx.plugin(OPTIONAL_PLUGINS[pluginId]);
-      forks[pluginId] = fiber;
-      await fiber;
-      return true;
-    }
-    if (!enabled && existing) {
-      delete forks[pluginId];
-      await existing.dispose();
-      return false;
-    }
-    return Boolean(forks[pluginId]);
+    const runToggle = async (): Promise<boolean> => {
+      const existing = forks[pluginId];
+      if (enabled && !existing) {
+        const fiber = ctx.plugin(OPTIONAL_PLUGINS[pluginId]);
+        forks[pluginId] = fiber;
+        await fiber;
+        return true;
+      }
+      if (!enabled && existing) {
+        delete forks[pluginId];
+        await existing.dispose();
+        return false;
+      }
+      return Boolean(forks[pluginId]);
+    };
+    const vfs = initialized ? ctx.get('vfs') : undefined;
+    return vfs ? await vfs.runExclusiveCommit(runToggle) : await runToggle();
   };
 
   const ready = (async () => {
@@ -124,6 +129,7 @@ export function createLunarRuntime(options: CreateLunarRuntimeOptions = {}): Lun
         await togglePlugin(key, true);
       }
     }
+    initialized = true;
   })();
 
   return {

@@ -56,8 +56,20 @@ export interface VfsPluginConfig {
 export class VfsService extends Service implements VfsWritable {
   private readonly mounts = new Map<string, MountRecord>();
   private readonly cachedTexts = new Map<string, string>();
+  private readonly pathMutationSeq = new Map<string, number>();
   private revisionCounter = 0;
+  private exclusiveCommitDepth = 0;
   private commitChain: Promise<void> = Promise.resolve();
+
+  isInExclusiveCommit(): boolean {
+    return this.exclusiveCommitDepth > 0;
+  }
+
+  private bumpPathMutation(path: string): number {
+    const next = (this.pathMutationSeq.get(path) ?? 0) + 1;
+    this.pathMutationSeq.set(path, next);
+    return next;
+  }
 
   constructor(ctx: Context, config: VfsPluginConfig = {}) {
     super(ctx, 'vfs');
@@ -66,6 +78,8 @@ export class VfsService extends Service implements VfsWritable {
     for (const [k, v] of Object.entries(config.initialFiles ?? {})) {
       if (typeof v === 'string') {
         this.cachedTexts.set(normalizeVfsPath(k), v);
+      } else if (v instanceof Uint8Array) {
+        this.cachedTexts.set(normalizeVfsPath(k), decodeUtf8(v));
       }
     }
   }
@@ -162,7 +176,20 @@ export class VfsService extends Service implements VfsWritable {
   }
 
   async readText(rawPath: string): Promise<string> {
-    return decodeUtf8(await this.readBytes(rawPath));
+    const path = normalizeVfsPath(rawPath);
+    const seqBefore = this.pathMutationSeq.get(path) ?? 0;
+    try {
+      const text = decodeUtf8(await this.readBytes(path));
+      if ((this.pathMutationSeq.get(path) ?? 0) === seqBefore) {
+        this.cachedTexts.set(path, text);
+      }
+      return text;
+    } catch (err) {
+      if ((this.pathMutationSeq.get(path) ?? 0) === seqBefore) {
+        this.cachedTexts.delete(path);
+      }
+      throw err;
+    }
   }
 
   async readJson<T = unknown>(rawPath: string): Promise<T> {
@@ -180,21 +207,59 @@ export class VfsService extends Service implements VfsWritable {
       release = resolve;
     });
     await previous;
+    this.exclusiveCommitDepth += 1;
     try {
       return await fn();
     } finally {
+      this.exclusiveCommitDepth -= 1;
       release();
     }
   }
 
-  async writeBytes(rawPath: string, data: Uint8Array): Promise<void> {
+  async writeBytes(
+    rawPath: string,
+    data: Uint8Array,
+    options?: { preEmitGuard?: () => void },
+  ): Promise<void> {
     const path = normalizeVfsPath(rawPath);
     const { record, relPath } = this.resolveMount(path);
     if (record.mount.readonly || !record.mount.writeFile) {
       throw new Error(`EROFS: mount '${record.prefix}' (${record.mount.kind}) is read-only`);
     }
+    let prevBytes: Uint8Array | null = null;
+    let hadPrev = false;
+    if (options?.preEmitGuard) {
+      options.preEmitGuard();
+      try {
+        prevBytes = await record.mount.readFile(relPath);
+        hadPrev = true;
+      } catch {
+        hadPrev = false;
+      }
+      options.preEmitGuard();
+    }
+    const seq = this.bumpPathMutation(path);
     await record.mount.writeFile(relPath, data);
-    this.cachedTexts.set(path, decodeUtf8(data));
+    if (options?.preEmitGuard) {
+      try {
+        options.preEmitGuard();
+      } catch (err) {
+        // Silently restore mount state and bump mutation seq so concurrent readers never cache aborted writes!
+        this.bumpPathMutation(path);
+        if (hadPrev && prevBytes) {
+          await record.mount.writeFile(relPath, prevBytes);
+          this.cachedTexts.set(path, decodeUtf8(prevBytes));
+        } else if (record.mount.deleteFile) {
+          await record.mount.deleteFile(relPath);
+          this.cachedTexts.delete(path);
+        }
+        this.bumpPathMutation(path);
+        throw err;
+      }
+    }
+    if ((this.pathMutationSeq.get(path) ?? 0) === seq) {
+      this.cachedTexts.set(path, decodeUtf8(data));
+    }
     this.bumpRevision();
     this.emitChange({ type: 'write', path });
   }
@@ -203,13 +268,38 @@ export class VfsService extends Service implements VfsWritable {
     await this.writeBytes(rawPath, encodeUtf8(content));
   }
 
-  async delete(rawPath: string): Promise<void> {
+  async delete(rawPath: string, options?: { preEmitGuard?: () => void }): Promise<void> {
     const path = normalizeVfsPath(rawPath);
     const { record, relPath } = this.resolveMount(path);
     if (record.mount.readonly || !record.mount.deleteFile) {
       throw new Error(`EROFS: mount '${record.prefix}' (${record.mount.kind}) is read-only`);
     }
+    let prevBytes: Uint8Array | null = null;
+    let prevText: string | undefined;
+    if (options?.preEmitGuard) {
+      options.preEmitGuard();
+      prevText = this.cachedTexts.get(path);
+      try {
+        prevBytes = await record.mount.readFile(relPath);
+      } catch {
+        prevBytes = null;
+      }
+      options.preEmitGuard();
+    }
+    this.bumpPathMutation(path);
+    this.cachedTexts.delete(path);
     await record.mount.deleteFile(relPath);
+    if (options?.preEmitGuard) {
+      try {
+        options.preEmitGuard();
+      } catch (err) {
+        if (prevBytes && record.mount.writeFile) {
+          await record.mount.writeFile(relPath, prevBytes);
+          if (prevText !== undefined) this.cachedTexts.set(path, prevText);
+        }
+        throw err;
+      }
+    }
     this.cachedTexts.delete(path);
     this.bumpRevision();
     this.emitChange({ type: 'delete', path });

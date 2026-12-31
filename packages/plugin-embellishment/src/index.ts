@@ -61,9 +61,12 @@ export interface AddPlacementInput {
  * 5. Physical point-mass coupling (`getPhysicsPointMasses()`) for AVBD thin-shell drape simulation
  * 6. Live VFS mount at `/ornaments` that unmounts cleanly on Cordis hot-unload
  */
+let nextEmbellishmentInstanceId = 0;
+
 export class EmbellishmentService extends Service {
   static inject = ['vfs', 'lunar'] as const;
 
+  private readonly instanceId = ++nextEmbellishmentInstanceId;
   private state: EmbellishmentState = createEmptyEmbellishmentState();
   private stateVersion = 0;
   private nextSeq = 1;
@@ -86,6 +89,16 @@ export class EmbellishmentService extends Service {
     // 2. Mount reactive read-only VFS directory `/ornaments` (auto-unmounts on plugin dispose!)
     const mount = new VirtualComputedMount(() => this.buildVirtualFiles());
     ctx.vfs.mount('/ornaments', mount, ctx);
+  }
+
+  getStateSignature(): string {
+    const placementsSig = this.state.placements
+      .map(
+        (p) =>
+          `${p.id}:${p.panel}:${Number(p.localXMm.toFixed(2))}:${Number(p.localYMm.toFixed(2))}:${Number((p.massGrams ?? 0).toFixed(2))}`,
+      )
+      .join(',');
+    return `emb${this.instanceId}:v${this.stateVersion}:${placementsSig}`;
   }
 
   getStateVersion(): number {

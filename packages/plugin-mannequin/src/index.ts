@@ -1,5 +1,6 @@
 import { Context, Service } from '@deepseek-ai/cordis';
 import {
+  hashCanonicalJson,
   lengthMm,
   nonNegativeLengthMm,
   positiveLengthMm,
@@ -201,9 +202,12 @@ export function auditSupportFormCollisions(
   };
 }
 
+let nextMannequinInstanceId = 0;
+
 export class MannequinService extends Service {
   static inject = ['vfs', 'lunar'];
 
+  private readonly instanceId = ++nextMannequinInstanceId;
   private bagArrangement: BagArrangementPreference = '3d';
   private strapPostureOverride: StrapPosture | null = null;
   private supportFormModeOverride: SupportFormMode | null = null;
@@ -587,6 +591,19 @@ export class MannequinService extends Service {
     );
   }
 
+  getStateVersion(): number {
+    return this.stateVersion;
+  }
+
+  getStateSignature(): string {
+    return (
+      `mq${this.instanceId}:v${this.stateVersion}:` +
+      `${this.supportFormModeOverride ?? 'auto'}:${this.bagArrangement}:${this.strapPostureOverride ?? 'auto'}:` +
+      `${this.presetOverride ?? 'default'}:${hashCanonicalJson(this.measurementOverrides).slice(0, 12)}:` +
+      `${this.customStlForm?.name ?? 'none'}:${this.externalArrangement ? hashCanonicalJson(this.externalArrangement).slice(0, 12) : 'none'}`
+    );
+  }
+
   getBagArrangement(): BagArrangementPreference {
     return this.bagArrangement;
   }
@@ -602,6 +619,10 @@ export class MannequinService extends Service {
     const ir = this.ctx.lunar.getActiveIr();
     if (!ir || Object.keys(this.getMannequins()).length > 0) return false;
     return detectBagStraps(ir).length > 0;
+  }
+
+  getStrapPostureOverride(): StrapPosture | null {
+    return this.strapPostureOverride;
   }
 
   getStrapPosture(): StrapPosture {
@@ -624,6 +645,10 @@ export class MannequinService extends Service {
     this.strapPostureOverride = null;
     this.stateVersion += 1;
     this.invalidateCaches();
+  }
+
+  getSupportFormModeOverride(): SupportFormMode | null {
+    return this.supportFormModeOverride;
   }
 
   getSupportFormMode(): SupportFormMode {
@@ -773,6 +798,28 @@ export class MannequinService extends Service {
     }));
   }
 
+  applyOverridesToBodies(
+    compiled: Record<string, CompiledMannequin>,
+  ): Record<string, CompiledMannequin> {
+    const hasMeasOverrides = Object.keys(this.measurementOverrides).length > 0;
+    if ((!this.presetOverride && !hasMeasOverrides) || Object.keys(compiled).length === 0) {
+      return compiled;
+    }
+    const overridden: Record<string, CompiledMannequin> = {};
+    for (const [bodyName, base] of Object.entries(compiled)) {
+      const targetPreset = this.presetOverride ?? base.preset;
+      overridden[bodyName] = generateParametricMannequin({
+        name: base.name,
+        preset: targetPreset,
+        overrides: this.measurementOverrides,
+        externalAsset: base.externalAsset,
+        arms: Boolean(base.colliderProxy.arms && base.colliderProxy.arms.length > 0),
+        legs: Boolean(base.colliderProxy.legs && base.colliderProxy.legs.length > 0),
+      });
+    }
+    return overridden;
+  }
+
   getMannequins(): Record<string, CompiledMannequin> {
     const ir = this.ctx.lunar.getActiveIr();
     if (!ir) return {};
@@ -790,18 +837,7 @@ export class MannequinService extends Service {
     ) {
       return this.cachedOverriddenBodies;
     }
-    const overridden: Record<string, CompiledMannequin> = {};
-    for (const [bodyName, base] of Object.entries(compiled)) {
-      const targetPreset = this.presetOverride ?? base.preset;
-      overridden[bodyName] = generateParametricMannequin({
-        name: base.name,
-        preset: targetPreset,
-        overrides: this.measurementOverrides,
-        externalAsset: base.externalAsset,
-        arms: Boolean(base.colliderProxy.arms && base.colliderProxy.arms.length > 0),
-        legs: Boolean(base.colliderProxy.legs && base.colliderProxy.legs.length > 0),
-      });
-    }
+    const overridden = this.applyOverridesToBodies(compiled);
     this.cachedOverriddenIr = ir;
     this.cachedOverriddenKey = cacheKey;
     this.cachedOverriddenBodies = overridden;

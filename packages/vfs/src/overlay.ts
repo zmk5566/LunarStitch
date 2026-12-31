@@ -16,6 +16,8 @@ export interface OverlayCommitOptions {
   checkStale?: boolean;
   /** Internal: caller already holds `parent.runExclusiveCommit()`. */
   alreadyLocked?: boolean;
+  /** Optional synchronous guard evaluated immediately before mutating parent VFS (after async diff). */
+  preWriteGuard?: () => void;
 }
 
 /**
@@ -260,16 +262,46 @@ export class VfsOverlayBranch implements VfsWritable {
         );
       }
       const diffEntries = await this.diff();
-      for (const path of this.deletes) {
+      // Re-verify overlay was not concurrently discarded/closed, parent did not drift,
+      // and caller's synchronous preWriteGuard still holds immediately BEFORE touching parent VFS!
+      this.assertOpen();
+      if (checkStale && this.isStale()) {
+        throw new Error(
+          `Stale VFS overlay '${this.name}': base revision '${this.baseRevision}' no longer matches live revision '${this.parent.revision}'`,
+        );
+      }
+      options.preWriteGuard?.();
+      const deletesSnapshot = [...this.deletes];
+      const writesSnapshot = [...this.writes.entries()];
+      for (const path of deletesSnapshot) {
+        this.assertOpen();
+        options.preWriteGuard?.();
         if (await this.parent.exists(path)) {
-          await this.parent.delete(path);
+          this.assertOpen();
+          options.preWriteGuard?.();
+          await this.parent.delete(path, {
+            preEmitGuard: () => {
+              this.assertOpen();
+              options.preWriteGuard?.();
+            },
+          });
         }
       }
-      for (const [path, data] of this.writes.entries()) {
-        await this.parent.writeBytes(path, data);
+      for (const [path, data] of writesSnapshot) {
+        this.assertOpen();
+        options.preWriteGuard?.();
+        await this.parent.writeBytes(path, data, {
+          preEmitGuard: () => {
+            this.assertOpen();
+            options.preWriteGuard?.();
+          },
+        });
       }
+      this.assertOpen();
+      options.preWriteGuard?.();
+      const committedPaths = this.changedPaths();
       this.closed = true;
-      this.parent.notifyOverlayLifecycle('commit', this.name, this.changedPaths());
+      this.parent.notifyOverlayLifecycle('commit', this.name, committedPaths);
       return diffEntries;
     };
     return options.alreadyLocked ? await run() : await this.parent.runExclusiveCommit(run);

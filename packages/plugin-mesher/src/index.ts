@@ -211,9 +211,13 @@ export function meshPanelCdt2D(
  * mounts `/mesher` in VFS exposing live mesh quality audits and per-panel
  * topology summaries.
  */
+let nextMesherInstanceId = 0;
+
 export class MesherService extends Service {
   static inject = ['vfs', 'lunar'];
 
+  private readonly instanceId = ++nextMesherInstanceId;
+  private stateVersion = 0;
   private config: MesherConfig;
   private hasUserSpacingOverride = false;
   private cachedIr: LunarIr | null = null;
@@ -279,6 +283,18 @@ export class MesherService extends Service {
     );
   }
 
+  getStateVersion(): number {
+    return this.stateVersion;
+  }
+
+  getStateSignature(): string {
+    return (
+      `mesh${this.instanceId}:v${this.stateVersion}:` +
+      `${this.hasUserSpacingOverride ? 1 : 0}:${this.config.targetSpacingMm}:` +
+      `${this.config.cutDarts ? 1 : 0}:${this.config.smoothingPasses}`
+    );
+  }
+
   getConfig(): MesherConfig {
     return { ...this.config };
   }
@@ -298,6 +314,7 @@ export class MesherService extends Service {
           ? Math.max(0, Math.min(6, Math.round(patch.smoothingPasses)))
           : this.config.smoothingPasses,
     };
+    this.stateVersion += 1;
     this.cachedIr = null;
     this.cachedMeshes = {};
     return this.getConfig();

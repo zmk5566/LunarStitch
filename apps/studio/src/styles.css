@@ -1853,6 +1853,39 @@ button.danger {
   color: var(--muted);
 }
 
+.chat-manifest-diff {
+  background: rgba(10, 14, 21, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 6px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.chat-manifest-diff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+
+.chat-manifest-diff-row {
+  color: #94a3b8;
+  word-break: break-word;
+}
+
+.chat-manifest-diff-row.err {
+  color: #fca5a5;
+}
+
+.chat-manifest-diff-row.ok {
+  color: #86efac;
+}
+
 .chat-proposal-diff-imgs {
   display: grid;
   grid-template-columns: 1fr 1fr;

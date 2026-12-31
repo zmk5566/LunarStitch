@@ -66,6 +66,7 @@ export interface GuardedProposal {
     holesTotal: number;
   };
   physicsEvaluation?: SandboxedPhysicsEvaluation;
+  evaluatedDependencySignature?: string;
   optimizationRounds?: AutoOptimizeResult['rounds'];
   candidateManifest?: FabricationManifest;
   manifestDiff?: FabricationManifestDiff;
@@ -124,10 +125,13 @@ export class GuardedProposalManager {
   private readonly overlays = new Map<string, VfsOverlayBranch>();
   private readonly candidateCompiled = new Map<string, { ir: LunarIr; sourceText: string }>();
   private readonly records = new Map<string, GuardedProposal>();
-  private readonly approvalTokens = new Map<string, string>();
+  private readonly approvalTokens = new Map<string, { token: string; dependencySignature: string }>();
+  private readonly hostDirectWriteTokens = new Set<string>();
+  private readonly inFlightApplyIds = new Set<string>();
   private baselineCache: { sourceHash: string; eval: SandboxedPhysicsEvaluation } | null = null;
   private hostVisualCapture: HostVisualCaptureProvider | null = null;
   private requireHumanApprovalToken = false;
+  private projectEpoch = 0;
   private counter = 0;
 
   readonly artifacts: CyberneticWorkspaceArtifacts = {
@@ -230,7 +234,8 @@ export class GuardedProposalManager {
   }
 
   /**
-   * Issues a single-use human approval token bound to a pending proposal.
+   * Issues a single-use human approval token bound to BOTH the pending proposal AND the
+   * current dependency signature (draft + projector layout + active plugins).
    * Intended strictly for UI / human host confirmation boundaries, never exposed to agent tool output.
    */
   issueHumanApprovalToken(proposalId: string): string {
@@ -239,12 +244,71 @@ export class GuardedProposalManager {
       throw new Error(`Proposal '${proposalId}' is not pending`);
     }
     const token = `human-approve:${proposalId}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 10)}`;
-    this.approvalTokens.set(proposalId, token);
+    this.approvalTokens.set(proposalId, {
+      token,
+      dependencySignature: this.computeDependencySignature(),
+    });
     return token;
   }
 
+  /**
+   * Issues a single-use host authorization token for direct-write operations (`load_project`,
+   * `set_material`, `write_project`) when strict human approval gating is enabled.
+   * Agents cannot self-report approval; only the host controller may issue this token.
+   */
+  issueHostDirectWriteToken(): string {
+    const token = `host-direct:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 10)}`;
+    this.hostDirectWriteTokens.add(token);
+    return token;
+  }
+
+  consumeHostDirectWriteToken(token: unknown): boolean {
+    if (typeof token !== 'string' || !this.hostDirectWriteTokens.has(token)) {
+      return false;
+    }
+    this.hostDirectWriteTokens.delete(token);
+    return true;
+  }
+
+  getProjectEpoch(): number {
+    return this.projectEpoch;
+  }
+
+  /**
+   * Invalidates outstanding host direct-write tokens and advances the project epoch
+   * without erasing prior applied proposal audit records (used on project reload).
+   */
+  invalidateDirectWriteTokens(): void {
+    this.projectEpoch += 1;
+    this.hostDirectWriteTokens.clear();
+    this.approvalTokens.clear();
+    this.baselineCache = null;
+  }
+
   private computeDependencySignature(): string {
-    const draftVer = this.ctx.get('patternEditor')?.getStateVersion() ?? 0;
+    const patternEditor = this.ctx.get('patternEditor');
+    const projector = this.ctx.get('projector');
+    const mannequin = this.ctx.get('mannequin');
+    const mesher = this.ctx.get('mesher');
+    const embellishment = this.ctx.get('embellishment' as never) as
+      | { getStateSignature?: () => string; getStateVersion?: () => number }
+      | undefined;
+    const draftSig = patternEditor
+      ? (patternEditor.getStateSignature?.() ?? String(patternEditor.getStateVersion()))
+      : 'none';
+    const projSig = projector
+      ? (projector.getStateSignature?.() ?? String(projector.getStateVersion()))
+      : 'none';
+    const mannequinSig = mannequin
+      ? (mannequin.getStateSignature?.() ??
+        `m${mannequin.getStateVersion?.() ?? 0}:${mannequin.getSupportFormModeOverride?.() ?? 'auto'}:${mannequin.getBagArrangement()}:${mannequin.getStrapPostureOverride?.() ?? 'auto'}`)
+      : 'none';
+    const mesherSig = mesher
+      ? (mesher.getStateSignature?.() ?? `mesh${mesher.getStateVersion?.() ?? 0}`)
+      : 'none';
+    const embSig = embellishment
+      ? (embellishment.getStateSignature?.() ?? `emb${embellishment.getStateVersion?.() ?? 0}`)
+      : 'none';
     const caps = this.lunar.listCapabilities();
     const blockSig = caps.customBlocks
       .map((b) => `${b.domain}:${b.type}`)
@@ -252,25 +316,35 @@ export class GuardedProposalManager {
       .join(',');
     const seamSig = [...caps.seamTypes].sort().join(',');
     const shapeSig = [...caps.shapes].sort().join(',');
-    return `draft=${draftVer}|blocks=${blockSig}|seams=${seamSig}|shapes=${shapeSig}`;
+    return `draft=${draftSig}|proj=${projSig}|mannequin=${mannequinSig}|mesher=${mesherSig}|emb=${embSig}|blocks=${blockSig}|seams=${seamSig}|shapes=${shapeSig}`;
   }
 
-  private async getOrComputeBaseline(maxFrames: number): Promise<SandboxedPhysicsEvaluation | null> {
-    const activeIr = this.lunar.getActiveIr();
-    if (!activeIr) return null;
-    const draftVer = this.ctx.get('patternEditor')?.getStateVersion() ?? 0;
+  private getOrComputeBaselineSync(
+    activeIr: LunarIr,
+    activeSource: string,
+    maxFrames: number,
+  ): SandboxedPhysicsEvaluation {
+    const draftSig =
+      this.ctx.get('patternEditor')?.getStateSignature?.() ??
+      String(this.ctx.get('patternEditor')?.getStateVersion() ?? 0);
     const mannequinSvc = this.ctx.get('mannequin');
-    const supportFormsEnabled = mannequinSvc?.isSupportFormsEnabled() ?? true;
-    const bagArrangement = mannequinSvc?.getBagArrangement() ?? '3d';
+    const mannequinSig =
+      mannequinSvc?.getStateSignature?.() ?? String(mannequinSvc?.getStateVersion?.() ?? 0);
+    const mesherSvc = this.ctx.get('mesher');
+    const mesherSig =
+      mesherSvc?.getStateSignature?.() ?? String(mesherSvc?.getStateVersion?.() ?? 0);
+    const embSvc = this.ctx.get('embellishment' as never) as
+      | { getStateSignature?: () => string; getStateVersion?: () => number }
+      | undefined;
+    const embSig = embSvc?.getStateSignature?.() ?? String(embSvc?.getStateVersion?.() ?? 0);
+    const supportFormMode = mannequinSvc?.getSupportFormMode() ?? 'off';
     const strapPosture = mannequinSvc?.getStrapPosture() ?? 'rest';
-    const sourceHash = `${activeIr.project.name}:${this.vfs.revision}:d${draftVer}:sf${supportFormsEnabled ? 1 : 0}:arr${bagArrangement}:sp${strapPosture}:f${maxFrames}`;
+    const sourceHash =
+      `${activeIr.project.name}:${this.vfs.revision}:d${draftSig}:mq${mannequinSig}:ms${mesherSig}:em${embSig}:` +
+      `sfm${supportFormMode}:sp${strapPosture}:f${maxFrames}`;
     if (this.baselineCache && this.baselineCache.sourceHash === sourceHash) {
       return this.baselineCache.eval;
     }
-    const activePath = this.lunar.getActiveSourcePath();
-    const activeSource = (await this.vfs.exists(activePath))
-      ? await this.vfs.readText(activePath)
-      : '';
     const baselineEval = evaluateCandidatePhysics(this.ctx, activeIr, activeSource, { maxFrames });
     this.baselineCache = { sourceHash, eval: baselineEval };
     return baselineEval;
@@ -426,12 +500,23 @@ export class GuardedProposalManager {
       throw new Error(`Proposal '${id}' is not pending or has no compiled candidate IR.`);
     }
     const maxFrames = Math.max(20, Math.min(240, Math.round(options.maxFrames ?? 120)));
-    const baseline = await this.getOrComputeBaseline(maxFrames);
+    // Perform all async VFS reads FIRST so baseline & candidate physics execute strictly
+    // synchronously in the same microtask against an identical frozen mannequin/scene state!
+    const activePath = this.lunar.getActiveSourcePath();
+    const activeSource = (await this.vfs.exists(activePath))
+      ? await this.vfs.readText(activePath)
+      : '';
+    if (this.records.get(id) !== record || record.status !== 'pending') {
+      throw new Error(`Proposal '${id}' is no longer pending.`);
+    }
+    const activeIr = this.lunar.getActiveIr();
+    const baseline = activeIr ? this.getOrComputeBaselineSync(activeIr, activeSource, maxFrames) : null;
     const evaluation = evaluateCandidatePhysics(this.ctx, candidate.ir, candidate.sourceText, {
       maxFrames,
       baseline,
     });
     record.physicsEvaluation = evaluation;
+    record.evaluatedDependencySignature = this.computeDependencySignature();
     this.recordDecision({
       actor: 'system',
       action: 'evaluate_what_if',
@@ -463,6 +548,7 @@ export class GuardedProposalManager {
     proposal: GuardedProposal | null;
   }> {
     this.ensureCyberneticMount();
+    const optStartDepSig = this.computeDependencySignature();
     const result = await runAutoFitOptimization(this.ctx, options);
     const { finalSource, ...summaryReport } = result;
     this.artifacts.lastOptimization = summaryReport;
@@ -477,6 +563,9 @@ export class GuardedProposalManager {
       });
       if (proposal.status === 'pending') {
         proposal.physicsEvaluation = result.finalEvaluation;
+        // Stamp the dependency signature from when optimization ran so any mid-run or post-run
+        // mannequin/mesher/ornament/draft change invalidates the stale optimization score!
+        proposal.evaluatedDependencySignature = optStartDepSig;
         proposal.optimizationRounds = result.rounds;
       }
     }
@@ -640,11 +729,14 @@ export class GuardedProposalManager {
   }
 
   resetForProjectSwitch(): void {
+    this.projectEpoch += 1;
     for (const overlay of this.overlays.values()) {
       overlay.discard();
     }
     this.overlays.clear();
     this.candidateCompiled.clear();
+    this.approvalTokens.clear();
+    this.hostDirectWriteTokens.clear();
     this.records.clear();
     this.baselineCache = null;
     this.artifacts.lastDiagnosis = null;
@@ -660,83 +752,207 @@ export class GuardedProposalManager {
 
   async apply(
     id: string,
-    options: { actor?: 'designer' | 'agent'; approvalToken?: string } = {},
+    options: {
+      actor?: 'designer' | 'agent';
+      approvalToken?: string;
+      onCommitted?: (info: { before: string; after: string; proposal: GuardedProposal }) => void;
+    } = {},
   ): Promise<{ proposal: GuardedProposal; diff: VfsDiffEntry[] }> {
-    return await this.vfs.runExclusiveCommit(async () => {
-      const record = this.records.get(id);
-      const overlay = this.overlays.get(id);
-      const candidate = this.candidateCompiled.get(id);
-      if (!record || !overlay || !candidate || record.status !== 'pending') {
-        throw new Error(`Proposal '${id}' is not pending`);
-      }
-      if (!record.compile.ok) {
-        throw new Error(`Cannot apply non-compiling proposal '${id}'`);
-      }
-      if (this.requireHumanApprovalToken) {
-        const expected = this.approvalTokens.get(id);
-        if (!expected || options.approvalToken !== expected) {
-          throw new Error(`EPERM: Proposal '${id}' requires explicit human approval token.`);
+    const applyEpoch = this.projectEpoch;
+    const preRecord = this.records.get(id);
+    if (!preRecord || preRecord.status !== 'pending') {
+      throw new Error(`Proposal '${id}' is not pending`);
+    }
+    if (this.inFlightApplyIds.has(id)) {
+      throw new Error(`Proposal '${id}' is already being applied`);
+    }
+    this.inFlightApplyIds.add(id);
+    try {
+      return await this.vfs.runExclusiveCommit(async () => {
+        if (this.projectEpoch !== applyEpoch) {
+          throw new Error(`Proposal '${id}' aborted: project switched or reset before commit.`);
         }
-      }
-      if (overlay.isStale()) {
-        throw new Error(
-          `Stale proposal '${id}': base revision '${record.baseRevision}' no longer matches live revision '${this.vfs.revision}'`,
-        );
-      }
-      const currentDepSig = this.computeDependencySignature();
-      if (record.baseDependencySignature && currentDepSig !== record.baseDependencySignature) {
-        throw new Error(
-          `Stale dependency state for proposal '${id}': draft or active plugin configuration changed since proposal creation.`,
-        );
-      }
-      // Pre-commit re-validation against current active plugins (non-publishing!) inside exclusive VFS lock
-      const recheck = this.lunar.compileSource(candidate.sourceText, {
-        sourcePath: record.targetPath,
-        publish: false,
-      });
-      if (!recheck.ok || !recheck.ir) {
-        const firstErr = recheck.diagnostics[0]?.message ?? 'Candidate failed re-validation under active plugins.';
-        throw new Error(`Cannot apply proposal '${id}': ${firstErr}`);
-      }
-
-      const prevLiveSource = (await this.vfs.exists(record.targetPath))
-        ? await this.vfs.readText(record.targetPath)
-        : null;
-      const committed = await overlay.commit({ checkStale: true, alreadyLocked: true });
-      const liveCompiled = await this.lunar.compileFromVfs(record.targetPath);
-      if (!liveCompiled.ok || !liveCompiled.ir) {
-        if (prevLiveSource !== null) {
-          await this.vfs.writeText(record.targetPath, prevLiveSource);
-          await this.lunar.compileFromVfs(record.targetPath);
+        const record = this.records.get(id);
+        const overlay = this.overlays.get(id);
+        const candidate = this.candidateCompiled.get(id);
+        if (!record || !overlay || !candidate || record.status !== 'pending' || overlay.isClosed) {
+          throw new Error(`Proposal '${id}' is not pending`);
         }
-        const firstErr = liveCompiled.diagnostics[0]?.message ?? 'Live recompile failed after commit.';
-        throw new Error(`Proposal '${id}' rolled back after live compile failure: ${firstErr}`);
-      }
+        if (!record.compile.ok) {
+          throw new Error(`Cannot apply non-compiling proposal '${id}'`);
+        }
+        const expectedDepSig = this.computeDependencySignature();
+        if (this.requireHumanApprovalToken) {
+          const expected = this.approvalTokens.get(id);
+          if (!expected || options.approvalToken !== expected.token) {
+            throw new Error(`EPERM: Proposal '${id}' requires explicit human approval token.`);
+          }
+          if (expected.dependencySignature !== expectedDepSig) {
+            throw new Error(
+              `Stale approval token for proposal '${id}': draft, projector layout, mannequin mode, or plugin state changed since approval was granted.`,
+            );
+          }
+        }
+        if (overlay.isStale()) {
+          throw new Error(
+            `Stale proposal '${id}': base revision '${record.baseRevision}' no longer matches live revision '${this.vfs.revision}'`,
+          );
+        }
+        if (record.baseDependencySignature && expectedDepSig !== record.baseDependencySignature) {
+          throw new Error(
+            `Stale dependency state for proposal '${id}': draft, projector layout, mannequin mode, mesher config, or active plugin configuration changed since proposal creation.`,
+          );
+        }
+        if (
+          record.evaluatedDependencySignature &&
+          expectedDepSig !== record.evaluatedDependencySignature
+        ) {
+          throw new Error(
+            `Stale physics evaluation for proposal '${id}': scene, mannequin, mesher, or plugin state changed since What-If evaluation.`,
+          );
+        }
+        // Pre-commit re-validation against current active plugins (non-publishing!) inside exclusive VFS lock
+        const recheck = this.lunar.compileSource(candidate.sourceText, {
+          sourcePath: record.targetPath,
+          publish: false,
+        });
+        if (!recheck.ok || !recheck.ir) {
+          const firstErr = recheck.diagnostics[0]?.message ?? 'Candidate failed re-validation under active plugins.';
+          throw new Error(`Cannot apply proposal '${id}': ${firstErr}`);
+        }
 
-      this.overlays.delete(id);
-      this.candidateCompiled.delete(id);
-      this.approvalTokens.delete(id);
-      this.baselineCache = null;
-      record.status = 'applied';
-      const actor = options.actor ?? 'designer';
-      this.recordDecision({
-        actor,
-        action: actor === 'agent' ? 'agent_apply' : 'human_apply',
-        proposalId: id,
-        fitScoreAfter: record.physicsEvaluation?.fitScore,
-        verdict: 'applied',
-        summary:
-          actor === 'agent'
-            ? `Agent tool applied '${record.summary}'`
-            : `Designer approved and applied '${record.summary}'`,
+        const prevLiveSource = (await this.vfs.exists(record.targetPath))
+          ? await this.vfs.readText(record.targetPath)
+          : null;
+
+        // Synchronous guard checked immediately before parent VFS mutation (zero-window against mid-apply races)
+        const prePublishGuard = () => {
+          if (this.projectEpoch !== applyEpoch || this.records.get(id) !== record) {
+            throw new Error(`Proposal '${id}' aborted: project switched or reset during apply.`);
+          }
+          if (this.computeDependencySignature() !== expectedDepSig) {
+            throw new Error(
+              `Stale dependency state for proposal '${id}': draft, projector layout, mannequin mode, mesher config, or active plugin configuration changed during apply.`,
+            );
+          }
+        };
+        const preWriteGuard = () => {
+          if (overlay.isClosed) {
+            throw new Error(`Proposal '${id}' aborted: overlay closed before commit.`);
+          }
+          prePublishGuard();
+        };
+        preWriteGuard();
+
+        const preCommitRev = this.vfs.revision;
+        const rollbackIfStillOurWrite = async () => {
+          if (prevLiveSource === null || this.vfs.revision === preCommitRev) return;
+          try {
+            const curOnDisk = (await this.vfs.exists(record.targetPath))
+              ? await this.vfs.readText(record.targetPath)
+              : null;
+            if (curOnDisk === candidate.sourceText) {
+              await this.vfs.writeText(record.targetPath, prevLiveSource);
+              await this.lunar.compileFromVfs(record.targetPath);
+            }
+          } catch {
+            // Best-effort rollback if target path was externally removed
+          }
+        };
+
+        let committed: VfsDiffEntry[];
+        try {
+          committed = await overlay.commit({
+            checkStale: true,
+            alreadyLocked: true,
+            preWriteGuard,
+          });
+        } catch (err) {
+          await rollbackIfStillOurWrite();
+          throw err;
+        }
+        if (committed.length === 0 || this.vfs.revision === preCommitRev) {
+          await rollbackIfStillOurWrite();
+          throw new Error(`Proposal '${id}' aborted: overlay produced no committed VFS changes.`);
+        }
+
+        if (this.projectEpoch !== applyEpoch || this.records.get(id) !== record) {
+          await rollbackIfStillOurWrite();
+          throw new Error(`Proposal '${id}' aborted and rolled back: project was reset during apply.`);
+        }
+        if (this.computeDependencySignature() !== expectedDepSig) {
+          await rollbackIfStillOurWrite();
+          throw new Error(
+            `Proposal '${id}' rolled back: draft, projector layout, mannequin mode, or plugin state mutated during commit.`,
+          );
+        }
+
+        let liveCompiled: CompileResult;
+        try {
+          liveCompiled = await this.lunar.compileFromVfs(record.targetPath, {
+            prePublishGuard,
+          });
+        } catch (err) {
+          await rollbackIfStillOurWrite();
+          throw err;
+        }
+        if (!liveCompiled.ok || !liveCompiled.ir) {
+          await rollbackIfStillOurWrite();
+          const firstErr = liveCompiled.diagnostics[0]?.message ?? 'Live recompile failed after commit.';
+          throw new Error(`Proposal '${id}' rolled back after live compile failure: ${firstErr}`);
+        }
+        if (this.projectEpoch !== applyEpoch || this.records.get(id) !== record) {
+          await rollbackIfStillOurWrite();
+          throw new Error(`Proposal '${id}' aborted and rolled back: project was reset during live compile.`);
+        }
+        if (this.computeDependencySignature() !== expectedDepSig) {
+          await rollbackIfStillOurWrite();
+          throw new Error(
+            `Proposal '${id}' rolled back: draft, projector layout, mannequin mode, or plugin state mutated during live compile.`,
+          );
+        }
+
+        this.overlays.delete(id);
+        this.candidateCompiled.delete(id);
+        this.approvalTokens.delete(id);
+        this.baselineCache = null;
+        record.status = 'applied';
+        // Refresh candidateManifest snapshot on record against final post-apply manifest
+        record.candidateManifest = buildCandidateFabricationManifest(
+          this.ctx,
+          liveCompiled.ir,
+          liveCompiled.sourceHash,
+        );
+        const actor = options.actor ?? 'designer';
+        this.recordDecision({
+          actor,
+          action: actor === 'agent' ? 'agent_apply' : 'human_apply',
+          proposalId: id,
+          fitScoreAfter: record.physicsEvaluation?.fitScore,
+          verdict: 'applied',
+          summary:
+            actor === 'agent'
+              ? `Agent tool applied '${record.summary}'`
+              : `Designer approved and applied '${record.summary}'`,
+        });
+        options.onCommitted?.({
+          before: prevLiveSource ?? '',
+          after: candidate.sourceText,
+          proposal: record,
+        });
+        return { proposal: record, diff: committed };
       });
-      return { proposal: record, diff: committed };
-    });
+    } finally {
+      this.inFlightApplyIds.delete(id);
+    }
   }
 
   discard(id: string, options: { actor?: 'designer' | 'agent' } = {}): GuardedProposal {
     const record = this.records.get(id);
     if (!record) throw new Error(`Unknown proposal '${id}'`);
+    if (this.inFlightApplyIds.has(id)) {
+      throw new Error(`Cannot discard proposal '${id}': apply is already in progress`);
+    }
     if (record.status !== 'pending') {
       throw new Error(`Cannot discard proposal '${id}': status is already '${record.status}'`);
     }
@@ -795,7 +1011,7 @@ export function buildLunarTools(
     return s;
   };
 
-  return [
+  const rawTools: LunarToolSpec[] = [
     {
       name: 'lunar_vfs_list',
       description:
@@ -2090,9 +2306,12 @@ export function buildLunarTools(
           loadedFrom = resolved;
         }
 
-        if (proposals.isHumanApprovalTokenRequired() && args.humanApproved !== true) {
+        if (
+          proposals.isHumanApprovalTokenRequired() &&
+          !proposals.consumeHostDirectWriteToken(args.hostApprovalToken)
+        ) {
           throw new Error(
-            'EPERM: Direct project load is blocked while strict human approval gating is enabled.',
+            'EPERM: Direct project load requires a host-issued approval token while strict approval gating is enabled.',
           );
         }
         const entryPath = lunar.getActiveSourcePath() || '/src/project.lunar';
@@ -2128,6 +2347,7 @@ export function buildLunarTools(
               diagnostics: compiled.diagnostics,
             };
           }
+          proposals.invalidateDirectWriteTokens();
           if (ctx.get('projector')) {
             const pieces = Object.entries(compiled.ir.panels).map(([panelName, p]) => {
               const b = p.outline && p.outline.length > 0 ? boundsOfPointSets([p.outline]) : null;
@@ -2287,48 +2507,56 @@ export function buildLunarTools(
         const vfs = getVfs();
         const lunar = getLunar();
         const entryPath = lunar.getActiveSourcePath() || '/src/project.lunar';
-        const ir = lunar.getActiveIr();
-        if (!ir) throw new Error('No compiled project loaded.');
-        let source = await vfs.readText(entryPath);
-        let targetMat = typeof args.material === 'string' && args.material.trim() ? args.material.trim() : '';
-
-        if (typeof args.panel === 'string' && args.panel.trim()) {
-          const panel = args.panel.trim();
-          if (!ir.panels[panel]) throw new Error(`Unknown panel '${panel}'.`);
-          const forked = forkMaterialForPanelIfShared(source, ir, panel);
-          source = forked.source;
-          targetMat = forked.materialName;
-        }
-        if (!targetMat) {
-          targetMat = Object.keys(ir.materials)[0] ?? '';
-        }
-        if (!targetMat) throw new Error('No material block found in active project.');
-
-        if (typeof args.baseColorHex === 'string' && args.baseColorHex.trim()) {
-          source = patchLunarBlockProperty(
-            source,
-            'material',
-            targetMat,
-            'base_color',
-            JSON.stringify(args.baseColorHex.trim()),
-          );
-        }
-        if (typeof args.roughness === 'string' && args.roughness.trim()) {
-          source = patchLunarBlockProperty(source, 'material', targetMat, 'roughness', args.roughness.trim());
-        }
-        if (typeof args.clearcoat === 'string' && args.clearcoat.trim()) {
-          source = patchLunarBlockProperty(source, 'material', targetMat, 'clearcoat', args.clearcoat.trim());
-        }
-        if (typeof args.grainAngle === 'string' && args.grainAngle.trim()) {
-          source = patchLunarBlockProperty(source, 'material', targetMat, 'grain_angle', args.grainAngle.trim());
-        }
-        if (proposals.isHumanApprovalTokenRequired() && args.humanApproved !== true) {
+        const cmdProjectEpoch = proposals.getProjectEpoch();
+        if (
+          proposals.isHumanApprovalTokenRequired() &&
+          !proposals.consumeHostDirectWriteToken(args.hostApprovalToken)
+        ) {
           throw new Error(
-            'EPERM: Direct material source edits are blocked while strict human approval gating is enabled. Use lunar_patch_param instead.',
+            'EPERM: Direct material source edits require a host-issued approval token while strict approval gating is enabled. Use lunar_patch_param instead.',
           );
         }
         return await vfs.runExclusiveCommit(async () => {
-          const prevSource = (await vfs.exists(entryPath)) ? await vfs.readText(entryPath) : null;
+          if (proposals.getProjectEpoch() !== cmdProjectEpoch) {
+            throw new Error('EPERM: Queued material mutation aborted because the active project switched.');
+          }
+          const ir = lunar.getActiveIr();
+          if (!ir) throw new Error('No compiled project loaded.');
+          const prevSource = await vfs.readText(entryPath);
+          let source = prevSource;
+          let targetMat = typeof args.material === 'string' && args.material.trim() ? args.material.trim() : '';
+
+          if (typeof args.panel === 'string' && args.panel.trim()) {
+            const panel = args.panel.trim();
+            if (!ir.panels[panel]) throw new Error(`Unknown panel '${panel}'.`);
+            const forked = forkMaterialForPanelIfShared(source, ir, panel);
+            source = forked.source;
+            targetMat = forked.materialName;
+          }
+          if (!targetMat) {
+            targetMat = Object.keys(ir.materials)[0] ?? '';
+          }
+          if (!targetMat) throw new Error('No material block found in active project.');
+
+          if (typeof args.baseColorHex === 'string' && args.baseColorHex.trim()) {
+            source = patchLunarBlockProperty(
+              source,
+              'material',
+              targetMat,
+              'base_color',
+              JSON.stringify(args.baseColorHex.trim()),
+            );
+          }
+          if (typeof args.roughness === 'string' && args.roughness.trim()) {
+            source = patchLunarBlockProperty(source, 'material', targetMat, 'roughness', args.roughness.trim());
+          }
+          if (typeof args.clearcoat === 'string' && args.clearcoat.trim()) {
+            source = patchLunarBlockProperty(source, 'material', targetMat, 'clearcoat', args.clearcoat.trim());
+          }
+          if (typeof args.grainAngle === 'string' && args.grainAngle.trim()) {
+            source = patchLunarBlockProperty(source, 'material', targetMat, 'grain_angle', args.grainAngle.trim());
+          }
+
           const precheck = lunar.compileSource(source, { sourcePath: entryPath, publish: false });
           if (!precheck.ok || !precheck.ir) {
             return {
@@ -2342,10 +2570,8 @@ export function buildLunarTools(
           await vfs.writeText(entryPath, source);
           const compiled = await lunar.compileFromVfs(entryPath);
           if (!compiled.ok || !compiled.ir) {
-            if (prevSource !== null) {
-              await vfs.writeText(entryPath, prevSource);
-              await lunar.compileFromVfs(entryPath);
-            }
+            await vfs.writeText(entryPath, prevSource);
+            await lunar.compileFromVfs(entryPath);
             return {
               ok: false,
               rolledBack: true,
@@ -2374,9 +2600,12 @@ export function buildLunarTools(
       async execute(args) {
         const vfs = getVfs();
         const lunar = getLunar();
-        if (proposals.isHumanApprovalTokenRequired() && args.humanApproved !== true) {
+        if (
+          proposals.isHumanApprovalTokenRequired() &&
+          !proposals.consumeHostDirectWriteToken(args.hostApprovalToken)
+        ) {
           throw new Error(
-            'EPERM: Direct full-file source writes are blocked while strict human approval gating is enabled. Use lunar_propose_edit instead.',
+            'EPERM: Direct full-file source writes require a host-issued approval token while strict approval gating is enabled. Use lunar_propose_edit instead.',
           );
         }
         const entryPath = lunar.getActiveSourcePath() || '/src/project.lunar';
@@ -2426,4 +2655,38 @@ export function buildLunarTools(
       },
     },
   ];
+
+  // Enforce strict host-issued direct-write tokens across ALL mutating native tools
+  // (excluding the 3 tools that already enforce & consume hostApprovalToken inline).
+  const STRICT_GATED_NATIVE_MUTATION_TOOLS = new Set([
+    'lunar_edit_draft_node',
+    'lunar_edit_draft_curve',
+    'lunar_edit_draft_dart',
+    'lunar_reset_draft',
+    'lunar_place_ornament',
+    'lunar_update_ornament',
+    'lunar_remove_ornament',
+    'lunar_configure_projector',
+    'lunar_arrange_projector_piece',
+    'lunar_manage_projector_scars',
+    'lunar_set_mannequin',
+  ]);
+  return rawTools.map((tool) => {
+    if (!STRICT_GATED_NATIVE_MUTATION_TOOLS.has(tool.name)) return tool;
+    const origExecute = tool.execute;
+    return {
+      ...tool,
+      async execute(args: Record<string, unknown>) {
+        if (
+          proposals.isHumanApprovalTokenRequired() &&
+          !proposals.consumeHostDirectWriteToken(args.hostApprovalToken)
+        ) {
+          throw new Error(
+            `EPERM: Native mutation '${tool.name}' requires a host-issued approval token while strict approval gating is enabled.`,
+          );
+        }
+        return await origExecute(args);
+      },
+    };
+  });
 }

@@ -1,4 +1,5 @@
 import { Context, Service } from '@deepseek-ai/cordis';
+import { hashCanonicalJson } from '@lunarstitch/core';
 import { VirtualComputedMount } from '@lunarstitch/vfs';
 import {
   applyDraftOverridesToIr,
@@ -26,9 +27,12 @@ declare module '@deepseek-ai/cordis' {
  * 3. Live Walk-Seam length differential auditing across joined garment/bag edges
  * 4. Virtual VFS mount at `/draft` exposing editable contours, overrides, and seam-walk reports
  */
+let nextPatternEditorInstanceId = 0;
+
 export class PatternEditorService extends Service {
   static inject = ['vfs', 'lunar'];
 
+  private readonly instanceId = ++nextPatternEditorInstanceId;
   private overrides: PatternDraftOverrides = createEmptyDraftOverrides();
   /** Snapshot of clean parametric base contours captured immediately before applying overrides. */
   private baseContours = new Map<string, PanelDraftContour>();
@@ -69,6 +73,10 @@ export class PatternEditorService extends Service {
 
   getStateVersion(): number {
     return this.stateVersion;
+  }
+
+  getStateSignature(): string {
+    return `pe${this.instanceId}:v${this.stateVersion}:${hashCanonicalJson(this.overrides).slice(0, 16)}`;
   }
 
   getOverrides(): PatternDraftOverrides {

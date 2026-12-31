@@ -278,6 +278,32 @@ export class PhysicsService extends Service {
    * Initializes (or re-initializes if scene/IR/mesher/forms/mode changed) the AVBD solver
    * directly from the active `SolverIR` and Stage A colliders.
    */
+  private computeSceneSignature(mode: SolverMode): string | null {
+    const mannequinSvc = this.ctx.get('mannequin');
+    const ir = this.ctx.lunar.getActiveIr();
+    if (!mannequinSvc || !ir) return null;
+    const solverIr = mannequinSvc.getSolverIr();
+    if (!solverIr) return null;
+    const supportForms = mannequinSvc.getActiveSupportForms();
+    const ornamentMass = this.getOrnamentMassContext();
+    const pinnedCount = (solverIr.pinnedVertices ?? []).reduce((s, g) => s + g.localVertexIndices.length, 0);
+    const closureSig = (solverIr.closures ?? [])
+      .map((c) => `${c.closureName}:${c.kind}:${c.initiallyClosed}`)
+      .join(',');
+    const mannequinSig = mannequinSvc.getStateSignature?.() ?? String(mannequinSvc.getStateVersion?.() ?? 0);
+    const mesherSvc = this.ctx.get('mesher' as never) as
+      | { getStateSignature?: () => string; getStateVersion?: () => number }
+      | undefined;
+    const mesherSig = mesherSvc?.getStateSignature?.() ?? String(mesherSvc?.getStateVersion?.() ?? 0);
+    return (
+      `${mode}:${ir.project.name}:${mannequinSig}:${mesherSig}:${solverIr.arrangementMode}:` +
+      `${solverIr.strapPosture ?? 'none'}:${pinnedCount}:${solverIr.totalVertices}:${solverIr.totalTriangles}:` +
+      `${solverIr.totalDartSlits}:${solverIr.totalSeamZippers}:${closureSig}:` +
+      `${supportForms.map((f) => `${f.name}:${f.dynamics ?? 'static'}:${f.massKg ?? 0}`).join(',')}:` +
+      `${ornamentMass.sig}`
+    );
+  }
+
   initializeFromScene(options: AvbdSolverOptions = {}): PhysicsFrameSnapshot | null {
     const mannequinSvc = this.ctx.get('mannequin');
     const ir = this.ctx.lunar.getActiveIr();
@@ -302,16 +328,7 @@ export class PhysicsService extends Service {
     const supportForms = mannequinSvc.getActiveSupportForms();
     const ornamentMass = this.getOrnamentMassContext();
     const pointMasses = options.pointMasses ?? ornamentMass.pointMasses;
-    const pinnedCount = (solverIr.pinnedVertices ?? []).reduce((s, g) => s + g.localVertexIndices.length, 0);
-    const closureSig = (solverIr.closures ?? [])
-      .map((c) => `${c.closureName}:${c.kind}:${c.initiallyClosed}`)
-      .join(',');
-    const sig =
-      `${mode}:${ir.project.name}:${solverIr.arrangementMode}:${solverIr.strapPosture ?? 'none'}:${pinnedCount}:` +
-      `${solverIr.totalVertices}:${solverIr.totalTriangles}:` +
-      `${solverIr.totalDartSlits}:${solverIr.totalSeamZippers}:${closureSig}:` +
-      `${supportForms.map((f) => `${f.name}:${f.dynamics ?? 'static'}:${f.massKg ?? 0}`).join(',')}:` +
-      `${ornamentMass.sig}`;
+    const sig = this.computeSceneSignature(mode) ?? '';
 
     this.basePanelMeshes = baseMeshes;
     this.boundSignature = sig;
@@ -329,24 +346,9 @@ export class PhysicsService extends Service {
   }
 
   private ensureInitialized(modeOverride?: SolverMode): UnifiedAvbdThinShellSolver | null {
-    const mannequinSvc = this.ctx.get('mannequin');
-    const ir = this.ctx.lunar.getActiveIr();
-    if (!mannequinSvc || !ir) return null;
-    const solverIr = mannequinSvc.getSolverIr();
-    if (!solverIr) return null;
     const mode: SolverMode = modeOverride ?? this.activeSolverMode;
-    const supportForms = mannequinSvc.getActiveSupportForms();
-    const ornamentMass = this.getOrnamentMassContext();
-    const pinnedCount = (solverIr.pinnedVertices ?? []).reduce((s, g) => s + g.localVertexIndices.length, 0);
-    const closureSig = (solverIr.closures ?? [])
-      .map((c) => `${c.closureName}:${c.kind}:${c.initiallyClosed}`)
-      .join(',');
-    const sig =
-      `${mode}:${ir.project.name}:${solverIr.arrangementMode}:${solverIr.strapPosture ?? 'none'}:${pinnedCount}:` +
-      `${solverIr.totalVertices}:${solverIr.totalTriangles}:` +
-      `${solverIr.totalDartSlits}:${solverIr.totalSeamZippers}:${closureSig}:` +
-      `${supportForms.map((f) => `${f.name}:${f.dynamics ?? 'static'}:${f.massKg ?? 0}`).join(',')}:` +
-      `${ornamentMass.sig}`;
+    const sig = this.computeSceneSignature(mode);
+    if (!sig) return null;
 
     if (!this.solver || this.boundSignature !== sig) {
       this.initializeFromScene({ mode });
@@ -640,6 +642,11 @@ export class PhysicsService extends Service {
   }
 
   getLastSnapshot(): PhysicsFrameSnapshot | null {
+    if (!this.lastSnapshot) return null;
+    const currentSig = this.computeSceneSignature(this.activeSolverMode);
+    if (!currentSig || this.boundSignature !== currentSig) {
+      return null;
+    }
     return this.lastSnapshot;
   }
 

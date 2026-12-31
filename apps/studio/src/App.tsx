@@ -88,6 +88,7 @@ import {
 } from './atelier-presets.ts';
 import { CoDesignerChat } from './CoDesignerChat.tsx';
 import { ColorWheelPicker } from './ColorWheelPicker.tsx';
+import { ManifestDiffBlock } from './ManifestDiffBlock.tsx';
 import { OrnamentsPanel, type OrnamentBrushTarget } from './OrnamentsPanel.tsx';
 import type { DshStudioCommand } from './dsh-bridge-client.ts';
 import {
@@ -593,6 +594,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const [templateModified, setTemplateModified] = useState(false);
   const [expiredNoticeCount, setExpiredNoticeCount] = useState(0);
   const skipNextDefaultArmResetRef = useRef(false);
+  const guestPersistEpochRef = useRef(0);
+  const guestPersistQueueRef = useRef<Promise<void>>(Promise.resolve());
   const opfsMountRef = useRef<BrowserOpfsMount | null>(null);
   const workerClientRef = useRef<AvbdWorkerClient | null>(null);
   const [workerOffThread, setWorkerOffThread] = useState(false);
@@ -761,39 +764,53 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   const refreshActiveGuestThumbnail = useCallback(async () => {
     const guestId = activeGuestProjectIdRef.current;
     if (!guestId || !opfsMountRef.current) return;
+    const myEpoch = guestPersistEpochRef.current;
     const [thumb3d, thumb2d] = await Promise.all([
       captureLatest3DThumbnail(),
       captureLatest2DThumbnail(),
     ]);
     if (!thumb3d && !thumb2d) return;
-    if (activeGuestProjectIdRef.current !== guestId) return;
-    const existing = guestIndexRef.current.projects.find((p) => p.id === guestId);
-    if (!existing) return;
-    const nextThumb3d = thumb3d ?? existing.thumbnailDataUrl;
-    const nextThumb2d = thumb2d ?? existing.thumbnail2dDataUrl;
-    const nextIndex: GuestWorkspaceIndex = {
-      ...guestIndexRef.current,
-      projects: guestIndexRef.current.projects.map((p) =>
-        p.id === guestId
-          ? { ...p, thumbnailDataUrl: nextThumb3d, thumbnail2dDataUrl: nextThumb2d }
-          : p,
-      ),
-    };
-    guestIndexRef.current = nextIndex;
-    setGuestIndex(nextIndex);
-    try {
-      await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
-      const payload = await readGuestProjectPayload(runtime.vfs, guestId);
-      if (payload) {
-        await writeGuestProjectPayload(runtime.vfs, {
-          ...payload,
-          thumbnailDataUrl: nextThumb3d,
-          thumbnail2dDataUrl: nextThumb2d,
-        });
-      }
-    } catch {
-      // Ignore transient thumbnail refresh errors
+    if (guestPersistEpochRef.current !== myEpoch || activeGuestProjectIdRef.current !== guestId) {
+      return;
     }
+    const task = guestPersistQueueRef.current.then(async () => {
+      if (guestPersistEpochRef.current !== myEpoch || activeGuestProjectIdRef.current !== guestId) {
+        return;
+      }
+      const existing = guestIndexRef.current.projects.find((p) => p.id === guestId);
+      if (!existing) return;
+      const nextThumb3d = thumb3d ?? existing.thumbnailDataUrl;
+      const nextThumb2d = thumb2d ?? existing.thumbnail2dDataUrl;
+      const nextIndex: GuestWorkspaceIndex = {
+        ...guestIndexRef.current,
+        projects: guestIndexRef.current.projects.map((p) =>
+          p.id === guestId
+            ? { ...p, thumbnailDataUrl: nextThumb3d, thumbnail2dDataUrl: nextThumb2d }
+            : p,
+        ),
+      };
+      guestIndexRef.current = nextIndex;
+      setGuestIndex(nextIndex);
+      try {
+        await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
+        const payload = await readGuestProjectPayload(runtime.vfs, guestId);
+        if (
+          payload &&
+          guestPersistEpochRef.current === myEpoch &&
+          activeGuestProjectIdRef.current === guestId
+        ) {
+          await writeGuestProjectPayload(runtime.vfs, {
+            ...payload,
+            thumbnailDataUrl: nextThumb3d,
+            thumbnail2dDataUrl: nextThumb2d,
+          });
+        }
+      } catch {
+        // Ignore transient thumbnail refresh errors
+      }
+    });
+    guestPersistQueueRef.current = task.catch(() => {});
+    await task;
   }, [runtime, captureLatest3DThumbnail, captureLatest2DThumbnail]);
 
   const scheduleGuestThumbnailRefresh = useCallback(
@@ -847,8 +864,13 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         return;
       }
       if (!opfsMountRef.current) return;
-      const existing = guestIndexRef.current.projects.find((p) => p.id === guestId);
-      if (!existing) return;
+      if (thumbRefreshTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(thumbRefreshTimerRef.current);
+        thumbRefreshTimerRef.current = null;
+      }
+      const myEpoch = ++guestPersistEpochRef.current;
+      const existingAtStart = guestIndexRef.current.projects.find((p) => p.id === guestId);
+      if (!existingAtStart) return;
 
       const rawMeas =
         overrides?.mannequinMeasurements ??
@@ -859,72 +881,100 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
           cleanMeas[k] = v;
         }
       }
+      const capturedSource = overrides?.source ?? activeSourceTextRef.current;
+      const capturedPreset =
+        overrides && 'mannequinPreset' in overrides
+          ? (overrides.mannequinPreset ?? null)
+          : (runtime.mannequin?.getPresetOverride() ?? null);
+      const capturedArmMode = overrides?.armDisplayMode ?? armDisplayModeRef.current;
+      const capturedLegMode = overrides?.legDisplayMode ?? legDisplayModeRef.current;
+      const capturedDraftOverrides = structuredClone(
+        overrides?.patternDraftOverrides ??
+          (runtime.patternEditor?.getOverrides() ?? createEmptyDraftOverrides()),
+      );
+      const capturedEmbellishments = structuredClone(
+        overrides?.embellishments ??
+          (runtime.embellishment?.getState() ?? createEmptyEmbellishmentState()),
+      );
+      const capturedProjectorNest = structuredClone(
+        overrides?.projectorNest ?? projectorNestRef.current,
+      );
 
       const [freshThumb, freshThumb2d] = await Promise.all([
         captureLatest3DThumbnail(),
         captureLatest2DThumbnail(),
       ]);
-      const nextThumb = freshThumb ?? existing.thumbnailDataUrl;
-      const nextThumb2d = freshThumb2d ?? existing.thumbnail2dDataUrl;
-
-      const payload: GuestProjectPayload = {
-        schemaVersion: GUEST_PROJECT_SCHEMA,
-        id: existing.id,
-        name: existing.name,
-        domain: existing.domain,
-        sourceTemplateId: existing.sourceTemplateId,
-        sourceTemplateHash: existing.sourceTemplateHash,
-        source: overrides?.source ?? activeSourceTextRef.current,
-        mannequinPreset:
-          overrides && 'mannequinPreset' in overrides
-            ? (overrides.mannequinPreset ?? null)
-            : (runtime.mannequin?.getPresetOverride() ?? null),
-        mannequinMeasurements: cleanMeas,
-        armDisplayMode: overrides?.armDisplayMode ?? armDisplayModeRef.current,
-        legDisplayMode: overrides?.legDisplayMode ?? legDisplayModeRef.current,
-        patternDraftOverrides:
-          overrides?.patternDraftOverrides ??
-          (runtime.patternEditor?.getOverrides() ?? createEmptyDraftOverrides()),
-        embellishments:
-          overrides?.embellishments ??
-          (runtime.embellishment?.getState() ?? createEmptyEmbellishmentState()),
-        projectorNest: overrides?.projectorNest ?? projectorNestRef.current,
-        thumbnailDataUrl: nextThumb,
-        thumbnail2dDataUrl: nextThumb2d,
-      };
-
-      try {
-        await writeGuestProjectPayload(runtime.vfs, payload);
-        if (await runtime.vfs.exists('/cybernetic/decision-trace.json')) {
-          const traceJson = await runtime.vfs.readText('/cybernetic/decision-trace.json');
-          await runtime.vfs.writeText(`/workspace/traces/${existing.id}-trace.json`, traceJson);
-        }
-        const now = Date.now();
-        const nextProjects = guestIndexRef.current.projects
-          .map((p) =>
-            p.id === existing.id
-              ? {
-                  ...p,
-                  updatedAt: now,
-                  lastOpenedAt: now,
-                  thumbnailDataUrl: nextThumb,
-                  thumbnail2dDataUrl: nextThumb2d,
-                }
-              : p,
-          )
-          .sort((a, b) => b.updatedAt - a.updatedAt);
-        const nextIndex: GuestWorkspaceIndex = {
-          ...guestIndexRef.current,
-          projects: nextProjects,
-        };
-        guestIndexRef.current = nextIndex;
-        setGuestIndex(nextIndex);
-        await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
-        // Re-capture cleanly once Three.js finishes uploading & rendering the updated meshes
-        scheduleGuestThumbnailRefresh(420);
-      } catch {
-        // Ignore transient storage errors
+      // Drop stale async saves immediately if a newer mutation or Undo/Redo already superseded us!
+      if (guestPersistEpochRef.current !== myEpoch || activeGuestProjectIdRef.current !== guestId) {
+        return;
       }
+
+      const writeTask = guestPersistQueueRef.current.then(async () => {
+        if (guestPersistEpochRef.current !== myEpoch || activeGuestProjectIdRef.current !== guestId) {
+          return;
+        }
+        const existing = guestIndexRef.current.projects.find((p) => p.id === guestId);
+        if (!existing) return;
+        const nextThumb = freshThumb ?? existing.thumbnailDataUrl;
+        const nextThumb2d = freshThumb2d ?? existing.thumbnail2dDataUrl;
+
+        const payload: GuestProjectPayload = {
+          schemaVersion: GUEST_PROJECT_SCHEMA,
+          id: existing.id,
+          name: existing.name,
+          domain: existing.domain,
+          sourceTemplateId: existing.sourceTemplateId,
+          sourceTemplateHash: existing.sourceTemplateHash,
+          source: capturedSource,
+          mannequinPreset: capturedPreset,
+          mannequinMeasurements: cleanMeas,
+          armDisplayMode: capturedArmMode,
+          legDisplayMode: capturedLegMode,
+          patternDraftOverrides: capturedDraftOverrides,
+          embellishments: capturedEmbellishments,
+          projectorNest: capturedProjectorNest,
+          thumbnailDataUrl: nextThumb,
+          thumbnail2dDataUrl: nextThumb2d,
+        };
+
+        try {
+          await writeGuestProjectPayload(runtime.vfs, payload);
+          if (await runtime.vfs.exists('/cybernetic/decision-trace.json')) {
+            const traceJson = await runtime.vfs.readText('/cybernetic/decision-trace.json');
+            await runtime.vfs.writeText(`/workspace/traces/${existing.id}-trace.json`, traceJson);
+          }
+          if (guestPersistEpochRef.current !== myEpoch || activeGuestProjectIdRef.current !== guestId) {
+            return;
+          }
+          const now = Date.now();
+          const nextProjects = guestIndexRef.current.projects
+            .map((p) =>
+              p.id === existing.id
+                ? {
+                    ...p,
+                    updatedAt: now,
+                    lastOpenedAt: now,
+                    thumbnailDataUrl: nextThumb,
+                    thumbnail2dDataUrl: nextThumb2d,
+                  }
+                : p,
+            )
+            .sort((a, b) => b.updatedAt - a.updatedAt);
+          const nextIndex: GuestWorkspaceIndex = {
+            ...guestIndexRef.current,
+            projects: nextProjects,
+          };
+          guestIndexRef.current = nextIndex;
+          setGuestIndex(nextIndex);
+          await saveGuestWorkspaceIndex(runtime.vfs, nextIndex);
+          // Re-capture cleanly once Three.js finishes uploading & rendering the updated meshes
+          scheduleGuestThumbnailRefresh(420);
+        } catch {
+          // Ignore transient storage errors
+        }
+      });
+      guestPersistQueueRef.current = writeTask.catch(() => {});
+      await writeTask;
     },
     [runtime, captureLatest3DThumbnail, captureLatest2DThumbnail, scheduleGuestThumbnailRefresh],
   );
@@ -1007,49 +1057,64 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       await runtime.ready;
       stopAndResetPhysics();
       draftBaselineRef.current = null;
-      await runtime.vfs.writeText('/src/project.lunar', snap.source);
-      setActiveSourceText(snap.source);
-      await persistActiveProjectToOpfs(exampleId, snap.source);
-      runtime.mannequin?.setPresetOverride(snap.mannequinPreset);
-      runtime.mannequin?.resetMeasurementOverrides();
-      if (Object.keys(snap.mannequinMeasurements).length > 0) {
-        runtime.mannequin?.setMeasurementOverrides(snap.mannequinMeasurements);
-      }
-      runtime.patternEditor?.setOverrides(
-        snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
-      );
-      await persistDraftOverridesToOpfs(
-        exampleId,
-        snap.patternDraftOverrides ?? createEmptyDraftOverrides(),
-      );
-      setDraftRev((r) => r + 1);
+      const nextDraft = snap.patternDraftOverrides ?? createEmptyDraftOverrides();
       const nextEmb = snap.embellishments ?? createEmptyEmbellishmentState();
-      runtime.embellishment?.setState(nextEmb);
-      await persistEmbellishmentsToOpfs(exampleId, nextEmb);
-      setOrnamentRev((r) => r + 1);
-      setSelectedOrnamentId((cur) =>
-        cur && nextEmb.placements.some((p) => p.id === cur) ? cur : null,
-      );
-      setArmDisplayMode(snap.armDisplayMode);
-      setLegDisplayMode(snap.legDisplayMode ?? 'off');
-      if (snap.projectorNest) {
-        const clonedNest = structuredClone(snap.projectorNest);
-        setProjectorNest(clonedNest);
-        projectorNestRef.current = clonedNest;
-        runtime.projector?.setNestState(clonedNest);
-        setProjectorRev((r) => r + 1);
-      }
+      const nextLeg = snap.legDisplayMode ?? 'off';
+      const clonedNest = snap.projectorNest ? structuredClone(snap.projectorNest) : undefined;
+      let persistPromise: Promise<void> = Promise.resolve();
+
+      // Linearize VFS write, live state restoration, and Guest persistence epoch stamping
+      // atomically inside `runExclusiveCommit` so concurrent Undo + Material/Apply edits can
+      // NEVER assign an older Undo snapshot a newer OPFS persistence epoch!
+      await runtime.vfs.runExclusiveCommit(async () => {
+        await runtime.vfs.writeText('/src/project.lunar', snap.source);
+        await runtime.lunar.compileFromVfs('/src/project.lunar');
+        setActiveSourceText(snap.source);
+        activeSourceTextRef.current = snap.source;
+        runtime.mannequin?.setPresetOverride(snap.mannequinPreset);
+        runtime.mannequin?.resetMeasurementOverrides();
+        if (Object.keys(snap.mannequinMeasurements).length > 0) {
+          runtime.mannequin?.setMeasurementOverrides(snap.mannequinMeasurements);
+        }
+        runtime.patternEditor?.setOverrides(nextDraft);
+        setDraftRev((r) => r + 1);
+        runtime.embellishment?.setState(nextEmb);
+        setOrnamentRev((r) => r + 1);
+        setSelectedOrnamentId((cur) =>
+          cur && nextEmb.placements.some((p) => p.id === cur) ? cur : null,
+        );
+        setArmDisplayMode(snap.armDisplayMode);
+        armDisplayModeRef.current = snap.armDisplayMode;
+        setLegDisplayMode(nextLeg);
+        legDisplayModeRef.current = nextLeg;
+        if (clonedNest) {
+          setProjectorNest(clonedNest);
+          projectorNestRef.current = clonedNest;
+          runtime.projector?.setNestState(clonedNest);
+          setProjectorRev((r) => r + 1);
+        }
+        // Stamp guestPersistEpochRef synchronously INSIDE the VFS lock before releasing!
+        persistPromise = persistActiveGuestState({
+          source: snap.source,
+          mannequinPreset: snap.mannequinPreset,
+          mannequinMeasurements: snap.mannequinMeasurements,
+          armDisplayMode: snap.armDisplayMode,
+          legDisplayMode: nextLeg,
+          patternDraftOverrides: nextDraft,
+          embellishments: nextEmb,
+          ...(clonedNest ? { projectorNest: clonedNest } : {}),
+        });
+      });
+
       setSceneRev((r) => r + 1);
+      await persistPromise;
       await refreshAll('/src/project.lunar');
       setHistoryRev((r) => r + 1);
     },
     [
       runtime,
       stopAndResetPhysics,
-      persistActiveProjectToOpfs,
-      persistDraftOverridesToOpfs,
-      persistEmbellishmentsToOpfs,
-      exampleId,
+      persistActiveGuestState,
       refreshAll,
     ],
   );
@@ -1642,6 +1707,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     runtime.mannequin?.resetStrapPostureAuto();
     runtime.mannequin?.resetSupportFormModeAuto();
 
+    guestPersistEpochRef.current += 1;
     activeGuestProjectIdRef.current = null;
     setActiveGuestProjectId(null);
     setTemplateModified(false);
@@ -1658,7 +1724,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     setProBridgeError(null);
 
     const sourceToLoad = example.source;
-    await runtime.vfs.writeText('/src/project.lunar', sourceToLoad);
+    await runtime.vfs.runExclusiveCommit(async () => {
+      proposalManager.resetForProjectSwitch();
+      await runtime.vfs.writeText('/src/project.lunar', sourceToLoad);
+    });
     setActiveSourceText(sourceToLoad);
     const firstParam = sourceToLoad.split('\n').find((line) => line.trim().startsWith('param '));
     if (firstParam) {
@@ -1719,7 +1788,11 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     setInfoOpen(false);
     setHistoryOpen(false);
 
-    await runtime.vfs.writeText('/src/project.lunar', payload.source);
+    guestPersistEpochRef.current += 1;
+    await runtime.vfs.runExclusiveCommit(async () => {
+      proposalManager.resetForProjectSwitch();
+      await runtime.vfs.writeText('/src/project.lunar', payload.source);
+    });
     setActiveSourceText(payload.source);
     runtime.mannequin?.setPresetOverride(payload.mannequinPreset);
     if (Object.keys(payload.mannequinMeasurements).length > 0) {
@@ -2640,37 +2713,67 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       materialName: string,
       patches: Array<{ prop: string; value: string | null }>,
       isolatePanelName?: string | null,
-      meta?: { label?: string; coalesceKey?: string; origin?: HistoryOrigin },
+      meta?: { label?: string; coalesceKey?: string; origin?: HistoryOrigin; expectedProjectEpoch?: number },
     ) => {
       await runtime.ready;
-      const prevSource = await runtime.vfs.readText('/src/project.lunar');
-      const before = captureSnapshot({ source: prevSource });
-      let nextSource = prevSource;
+      let prevSource = '';
+      let nextSource = '';
       let targetMatName = materialName;
-      const curIr = compileResult?.ok ? compileResult.ir : null;
-
-      if (isolatePanelName && curIr?.panels[isolatePanelName]) {
-        const res = forkMaterialForPanelIfShared(nextSource, curIr, isolatePanelName);
-        nextSource = res.source;
-        targetMatName = res.materialName;
-        if (res.forked) {
-          setActiveDesignMaterial(targetMatName);
+      let forkedMat = false;
+      let persistPromise: Promise<void> = Promise.resolve();
+      const compiled = await runtime.vfs.runExclusiveCommit(async () => {
+        if (
+          meta?.expectedProjectEpoch !== undefined &&
+          proposalManager.getProjectEpoch() !== meta.expectedProjectEpoch
+        ) {
+          throw new Error('EPERM: Queued material mutation aborted because the active project switched.');
         }
-      }
+        prevSource = await runtime.vfs.readText('/src/project.lunar');
+        nextSource = prevSource;
+        const curIr = runtime.lunar.getActiveIr();
 
-      for (const patch of patches) {
-        nextSource = patchLunarBlockProperty(
-          nextSource,
-          'material',
-          targetMatName,
-          patch.prop,
-          patch.value,
+        if (isolatePanelName && curIr?.panels[isolatePanelName]) {
+          const res = forkMaterialForPanelIfShared(nextSource, curIr, isolatePanelName);
+          nextSource = res.source;
+          targetMatName = res.materialName;
+          forkedMat = res.forked;
+        }
+
+        for (const patch of patches) {
+          nextSource = patchLunarBlockProperty(
+            nextSource,
+            'material',
+            targetMatName,
+            patch.prop,
+            patch.value,
+          );
+        }
+        await runtime.vfs.writeText('/src/project.lunar', nextSource);
+        const compiledResult = await runtime.lunar.compileFromVfs('/src/project.lunar');
+        const targetDisplay = isolatePanelName
+          ? humanizeIdentifier(isolatePanelName)
+          : humanizeIdentifier(targetMatName);
+        const fallbackLabel =
+          patches.length === 1
+            ? `${targetDisplay}: ${humanizeIdentifier(patches[0].prop)}`
+            : `Material: ${targetDisplay}`;
+        // Linearize activeSource, Undo/Redo history, and Guest persist epoch SYNCHRONOUSLY inside the commit lock!
+        setActiveSourceText(nextSource);
+        activeSourceTextRef.current = nextSource;
+        recordHistory(
+          captureSnapshot({ source: prevSource }),
+          captureSnapshot({ source: nextSource }),
+          meta?.label ?? fallbackLabel,
+          meta?.origin ?? 'user',
+          meta?.coalesceKey,
         );
+        persistPromise = persistActiveProjectToOpfs(exampleId, nextSource);
+        return compiledResult;
+      });
+      if (forkedMat) {
+        setActiveDesignMaterial(targetMatName);
       }
-      await runtime.vfs.writeText('/src/project.lunar', nextSource);
-      setActiveSourceText(nextSource);
-      await persistActiveProjectToOpfs(exampleId, nextSource);
-      const compiled = await runtime.lunar.compileFromVfs('/src/project.lunar');
+      await persistPromise;
       setCompileResult(compiled);
       setVfsFiles(await runtime.vfs.walk('/'));
       if (await runtime.vfs.exists('/out/project.svg')) {
@@ -2679,23 +2782,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       if (await runtime.vfs.exists(selectedVfsPath)) {
         setViewerContent(await runtime.vfs.readText(selectedVfsPath));
       }
-      const targetDisplay = isolatePanelName
-        ? humanizeIdentifier(isolatePanelName)
-        : humanizeIdentifier(targetMatName);
-      const fallbackLabel =
-        patches.length === 1
-          ? `${targetDisplay}: ${humanizeIdentifier(patches[0].prop)}`
-          : `Material: ${targetDisplay}`;
-      recordHistory(
-        before,
-        captureSnapshot({ source: nextSource }),
-        meta?.label ?? fallbackLabel,
-        meta?.origin ?? 'user',
-        meta?.coalesceKey,
-      );
     },
     [
-      compileResult,
       runtime,
       captureSnapshot,
       selectedVfsPath,
@@ -3313,25 +3401,45 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   };
 
   const handleDirectPatchParam = useCallback(
-    async (paramName: string, nextValue: string, origin: HistoryOrigin = 'user') => {
+    async (
+      paramName: string,
+      nextValue: string,
+      origin: HistoryOrigin = 'user',
+      expectedProjectEpoch?: number,
+    ) => {
       await runtime.ready;
-      const curSource = await runtime.vfs.readText('/src/project.lunar');
-      const escaped = paramName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const regex = new RegExp(`(^|\\n)(\\s*param\\s+${escaped}\\s*=\\s*)([^;\\n]+)(;)`);
-      if (!regex.test(curSource)) return;
-      const before = captureSnapshot({ source: curSource });
-      const nextSource = curSource.replace(regex, `$1$2${nextValue}$4`);
+      let changed = false;
+      let persistPromise: Promise<void> = Promise.resolve();
+      await runtime.vfs.runExclusiveCommit(async () => {
+        if (
+          expectedProjectEpoch !== undefined &&
+          proposalManager.getProjectEpoch() !== expectedProjectEpoch
+        ) {
+          throw new Error('EPERM: Queued parameter mutation aborted because the active project switched.');
+        }
+        const curSource = await runtime.vfs.readText('/src/project.lunar');
+        const escaped = paramName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const regex = new RegExp(`(^|\\n)(\\s*param\\s+${escaped}\\s*=\\s*)([^;\\n]+)(;)`);
+        if (!regex.test(curSource)) return;
+        const nextSource = curSource.replace(regex, `$1$2${nextValue}$4`);
+        await runtime.vfs.writeText('/src/project.lunar', nextSource);
+        await runtime.lunar.compileFromVfs('/src/project.lunar');
+        changed = true;
+        setActiveSourceText(nextSource);
+        activeSourceTextRef.current = nextSource;
+        recordHistory(
+          captureSnapshot({ source: curSource }),
+          captureSnapshot({ source: nextSource }),
+          `${humanizeIdentifier(paramName)} → ${nextValue}`,
+          origin,
+          `param:${paramName}`,
+        );
+        persistPromise = persistActiveProjectToOpfs(exampleId, nextSource);
+      });
+      if (!changed) return;
       stopAndResetPhysics();
-      await runtime.vfs.writeText('/src/project.lunar', nextSource);
-      await persistActiveProjectToOpfs(exampleId, nextSource);
+      await persistPromise;
       await refreshAll('/src/project.lunar');
-      recordHistory(
-        before,
-        captureSnapshot({ source: nextSource }),
-        `${humanizeIdentifier(paramName)} → ${nextValue}`,
-        origin,
-        `param:${paramName}`,
-      );
     },
     [
       runtime,
@@ -3369,20 +3477,32 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   ): Promise<{ ok: boolean; error?: string }> => {
     setProposalError(null);
     try {
-      const before = captureSnapshot();
       const targetProp = proposals.find((p) => p.id === id);
-      await proposalManager.apply(id, { actor });
+      const approvalToken =
+        actor === 'designer' && proposalManager.isHumanApprovalTokenRequired()
+          ? proposalManager.issueHumanApprovalToken(id)
+          : undefined;
+      let persistPromise: Promise<void> = Promise.resolve();
+      await proposalManager.apply(id, {
+        actor,
+        approvalToken,
+        onCommitted: ({ before, after }) => {
+          // Record history and stamp Guest persistence epoch synchronously in exact commit lock order!
+          setActiveSourceText(after);
+          activeSourceTextRef.current = after;
+          recordHistory(
+            captureSnapshot({ source: before }),
+            captureSnapshot({ source: after }),
+            targetProp?.summary ? targetProp.summary : 'Apply Co-Designer Proposal',
+            actor === 'agent' ? 'assistant' : 'user',
+          );
+          persistPromise = persistActiveProjectToOpfs(exampleId, after);
+        },
+      });
       stopAndResetPhysics();
       setFitDiagnosis(null);
-      const updatedSrc = await runtime.vfs.readText('/src/project.lunar');
-      await persistActiveProjectToOpfs(exampleId, updatedSrc);
+      await persistPromise;
       await refreshAll('/src/project.lunar');
-      recordHistory(
-        before,
-        captureSnapshot({ source: updatedSrc }),
-        targetProp?.summary ? targetProp.summary : 'Apply Co-Designer Proposal',
-        actor === 'agent' ? 'assistant' : 'user',
-      );
       return { ok: true };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -3405,6 +3525,42 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     await runtime.ready;
     const activeIr = runtime.lunar.getActiveIr();
     const action = command.action;
+
+    const STRICT_DIRECT_MUTATION_ACTIONS = new Set([
+      'patch_param',
+      'grade_pattern_to_body',
+      'set_material_preset',
+      'set_material_color',
+      'patch_material_property',
+      'attach_patch',
+      'write_lunar_project',
+      'set_hardware',
+      'edit_draft_node',
+      'edit_draft_curve',
+      'edit_draft_dart',
+      'reset_draft',
+      'undo_edit',
+      'redo_edit',
+      'set_mannequin',
+      'place_ornament',
+      'update_ornament',
+      'remove_ornament',
+      'configure_projector',
+      'arrange_projector_piece',
+      'manage_projector_scars',
+    ]);
+    const cmdProjectEpoch = proposalManager.getProjectEpoch();
+    if (
+      STRICT_DIRECT_MUTATION_ACTIONS.has(action) &&
+      proposalManager.isHumanApprovalTokenRequired() &&
+      !proposalManager.consumeHostDirectWriteToken(
+        (command as { hostApprovalToken?: unknown }).hostApprovalToken,
+      )
+    ) {
+      throw new Error(
+        `EPERM: Direct assistant mutation '${action}' requires a host-issued approval token while strict approval gating is enabled. Stage a Guarded Proposal instead.`,
+      );
+    }
 
     if (action === 'inspect_studio') {
       const src = await runtime.vfs.readText('/src/project.lunar');
@@ -3560,13 +3716,15 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         compileOk: prop.compile.ok,
         verdict: prop.physicsEvaluation?.deltaFromBaseline?.verdict ?? null,
         physicsSummary: prop.physicsEvaluation?.deltaFromBaseline?.summary ?? null,
+        candidateReadyForCut: prop.candidateManifest?.readyForCut ?? null,
+        manifestDiff: prop.manifestDiff ?? null,
       };
     }
 
     if (action === 'patch_param') {
       const paramName = String(command.paramName ?? '').trim();
       const value = String(command.value ?? '').trim();
-      await handleDirectPatchParam(paramName, value, 'assistant');
+      await handleDirectPatchParam(paramName, value, 'assistant', cmdProjectEpoch);
       return { ok: true, paramName, value };
     }
 
@@ -3579,6 +3737,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         summary: prop.summary,
         verdict: prop.physicsEvaluation?.deltaFromBaseline?.verdict ?? null,
         physicsSummary: prop.physicsEvaluation?.deltaFromBaseline?.summary ?? null,
+        candidateReadyForCut: prop.candidateManifest?.readyForCut ?? null,
+        manifestDiff: prop.manifestDiff ?? null,
       };
     }
 
@@ -3737,7 +3897,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         targetMat,
         [{ prop: 'base_color', value: `"${hex.toUpperCase()}"` }],
         panelArg,
-        { label: `AI Color → ${hex.toUpperCase()}`, origin: 'assistant' },
+        { label: `AI Color → ${hex.toUpperCase()}`, origin: 'assistant', expectedProjectEpoch: cmdProjectEpoch },
       );
       return { ok: true, hex: hex.toUpperCase(), panel: panelArg ?? 'shared', material: targetMat };
     }
@@ -3759,6 +3919,7 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       await handlePatchActiveMaterial(targetMat, [{ prop, value: val }], panelArg, {
         label: `AI Material: ${humanizeIdentifier(prop)} → ${val}`,
         origin: 'assistant',
+        expectedProjectEpoch: cmdProjectEpoch,
       });
       return { ok: true, prop, value: val, panel: panelArg ?? 'shared' };
     }
@@ -8310,6 +8471,12 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                               ))}
                             </div>
                           </details>
+                        )}
+                        {p.manifestDiff && (
+                          <ManifestDiffBlock
+                            diff={p.manifestDiff}
+                            candidateManifest={p.candidateManifest}
+                          />
                         )}
                         {p.diff[0]?.unifiedDiff && (
                           <details style={{ marginBottom: 6, fontSize: 11 }}>

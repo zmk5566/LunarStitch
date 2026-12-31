@@ -1629,6 +1629,7 @@ export function applyDraftOverridesToIr(ir: LunarIr, overrides: PatternDraftOver
       if (panel.sewOutline) panel.sewOutline = cleanLoop;
     }
 
+    const origPanelHeight = panel.height;
     const b = boundsOfPointSets([panel.sewOutline ?? panel.outline]);
     panel.width = Math.max(1, round2(b.maxX - b.minX));
     panel.height = Math.max(1, round2(b.maxY - b.minY));
@@ -1752,6 +1753,54 @@ export function applyDraftOverridesToIr(ir: LunarIr, overrides: PatternDraftOver
         }
 
         openChain = dedupeAdjacent(openChain);
+        // Clip openChain cleanly against explicit `regionMinY` / `regionMaxY` bounds (e.g. flap facing setback)
+        // so dragging panel corners outside the facing region NEVER spills stitch holes below/above the region!
+        const clipPolylineY = (pts: Point2D[], boundY: number, keepAbove: boolean): Point2D[] => {
+          if (pts.length < 2) return pts;
+          const inside = (y: number) => (keepAbove ? y >= boundY - 1e-6 : y <= boundY + 1e-6);
+          const out: Point2D[] = [];
+          for (let i = 0; i < pts.length - 1; i += 1) {
+            const a = pts[i];
+            const b = pts[i + 1];
+            const inA = inside(a.y);
+            const inB = inside(b.y);
+            if (inA && out.length === 0) out.push({ ...a });
+            if (inA && inB) {
+              out.push({ ...b });
+            } else if (inA && !inB) {
+              const t = (boundY - a.y) / (b.y - a.y);
+              out.push({ x: a.x + (b.x - a.x) * t, y: boundY });
+            } else if (!inA && inB) {
+              const t = (boundY - a.y) / (b.y - a.y);
+              const cross = { x: a.x + (b.x - a.x) * t, y: boundY };
+              if (out.length === 0 || distance2D(out[out.length - 1], cross) > 1e-6) {
+                out.push(cross);
+              }
+              out.push({ ...b });
+            }
+          }
+          return dedupeAdjacent(out);
+        };
+        const hasExplicitMinY = pathObj.metadata?.hasExplicitRegionMinY === true;
+        const hasExplicitMaxY = pathObj.metadata?.hasExplicitRegionMaxY === true;
+        const basePanelH =
+          typeof pathObj.metadata?.basePanelHeight === 'number'
+            ? pathObj.metadata.basePanelHeight
+            : origPanelHeight;
+        const rawRegMinY = Number(pathObj.metadata?.regionMinY ?? 0);
+        const rawRegMaxY =
+          pathObj.metadata?.regionMaxY !== undefined ? Number(pathObj.metadata.regionMaxY) : null;
+        if (Number.isFinite(rawRegMinY) && (hasExplicitMinY || rawRegMinY > 1e-6)) {
+          openChain = clipPolylineY(openChain, oy + rawRegMinY + pathObj.inset, true);
+        }
+        if (
+          rawRegMaxY !== null &&
+          Number.isFinite(rawRegMaxY) &&
+          (hasExplicitMaxY || rawRegMaxY < basePanelH - 1e-6)
+        ) {
+          openChain = clipPolylineY(openChain, oy + rawRegMaxY - pathObj.inset, false);
+        }
+
         if (openChain.length >= 2) {
           const oldPts = pathObj.points;
           if (oldPts.length >= 2) {

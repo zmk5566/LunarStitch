@@ -428,7 +428,14 @@ export class LunarService extends Service {
       return {
         inset,
         points: insetOpenPerimeter(panel, inset, 12, { regionMinY, regionMaxY, openSide }),
-        metadata: { regionMinY, regionMaxY, openSide },
+        metadata: {
+          regionMinY,
+          regionMaxY,
+          openSide,
+          hasExplicitRegionMinY: properties.region_min_y !== undefined,
+          hasExplicitRegionMaxY: properties.region_max_y !== undefined,
+          basePanelHeight: panel.height,
+        },
       };
     });
 
@@ -680,7 +687,10 @@ export class LunarService extends Service {
     return this.lastResult;
   }
 
-  compileSource(source: string, options: { languageId?: string; sourcePath?: string; publish?: boolean } = {}): CompileResult {
+  compileSource(
+    source: string,
+    options: { languageId?: string; sourcePath?: string; publish?: boolean; prePublishGuard?: () => void } = {},
+  ): CompileResult {
     const languageId = options.languageId ?? 'lunar';
     const compiler = this.compilers.get(languageId);
     const sourceHash = hashCanonicalJson(source);
@@ -718,6 +728,7 @@ export class LunarService extends Service {
         diagnostics: ir.diagnostics,
       };
       if (options.publish !== false) {
+        options.prePublishGuard?.();
         this.lastResult = result;
         this.ctx.emit('lunar/compiled', result);
       }
@@ -732,6 +743,10 @@ export class LunarService extends Service {
         diagnostics: [{ severity: 'error', message }],
       };
       if (options.publish !== false) {
+        // If `prePublishGuard` itself threw (e.g. transaction aborted mid-apply), rethrow without publishing!
+        if (options.prePublishGuard) {
+          options.prePublishGuard();
+        }
         this.lastResult = result;
         this.ctx.emit('lunar/compiled', result);
       }
@@ -739,15 +754,20 @@ export class LunarService extends Service {
     }
   }
 
-  async compileFromVfs(sourcePath = this.activeSourcePath, options: { publish?: boolean } = {}): Promise<CompileResult> {
+  async compileFromVfs(
+    sourcePath = this.activeSourcePath,
+    options: { publish?: boolean; prePublishGuard?: () => void } = {},
+  ): Promise<CompileResult> {
     const source = await this.ctx.vfs.readText(sourcePath);
     if (options.publish !== false) {
+      options.prePublishGuard?.();
       this.activeSourcePath = sourcePath;
     }
     return this.compileSource(source, {
       languageId: 'lunar',
       sourcePath,
       publish: options.publish,
+      prePublishGuard: options.prePublishGuard,
     });
   }
 

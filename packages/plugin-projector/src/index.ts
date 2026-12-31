@@ -1,4 +1,5 @@
 import { Context, Service } from '@deepseek-ai/cordis';
+import { hashCanonicalJson } from '@lunarstitch/core';
 import { VirtualComputedMount } from '@lunarstitch/vfs';
 import {
   evaluateCalibration,
@@ -28,9 +29,12 @@ declare module '@deepseek-ai/cordis' {
  * 2. Non-destructive per-piece light-table nesting & leather hide-aware scar avoidance markers
  * 3. Read-only virtual VFS mount at `/projector/**` (auto-unmounts cleanly on hot-unload)
  */
+let nextProjectorInstanceId = 0;
+
 export class ProjectorService extends Service {
   static inject = ['vfs', 'lunar'];
 
+  private readonly instanceId = ++nextProjectorInstanceId;
   private calibration: ProjectorCalibration = createDefaultCalibration();
   private nest: ProjectorNestState = createDefaultNestState();
   private stateVersion = 0;
@@ -44,6 +48,13 @@ export class ProjectorService extends Service {
 
   getStateVersion(): number {
     return this.stateVersion;
+  }
+
+  getStateSignature(): string {
+    return `proj${this.instanceId}:v${this.stateVersion}:${hashCanonicalJson({
+      calibration: this.calibration,
+      nest: this.nest,
+    }).slice(0, 16)}`;
   }
 
   getCalibration(): ProjectorCalibration {

@@ -32,9 +32,32 @@ export interface FabricationManifestClosureEntry {
   panelA: string;
   panelB: string;
   diameterMm: number;
+  holeDiameterMm: number;
   prongSpacingMm: number;
   slitLengthMm: number;
   angleRad: number;
+  pointA: { x: number; y: number };
+  pointB: { x: number; y: number };
+  localA: { x: number; y: number };
+  localB: { x: number; y: number };
+  adjustRangeMm: number;
+  slots: number;
+  activeOffsetMm: number;
+  adjustAxisAngleRad: number;
+  hardwareWidthMm: number;
+  hardwareLengthMm: number;
+}
+
+export interface FabricationManifestHardwareEntry {
+  name: string;
+  kind: string;
+  panel: string;
+  diameterMm: number;
+  holeDiameterMm: number;
+  lengthMm: number;
+  angleRad: number;
+  point: { x: number; y: number };
+  local: { x: number; y: number };
 }
 
 export interface FabricationManifestSeamEntry {
@@ -44,6 +67,7 @@ export interface FabricationManifestSeamEntry {
   holeCount: number;
   holesOutsideCutCount: number;
   holesOnOpenMouthCount: number;
+  holesOutsideRegionCount: number;
   pathLengthAMm: number | null;
   pathLengthBMm: number | null;
 }
@@ -64,6 +88,7 @@ export interface FabricationManifest {
   };
   panels: FabricationManifestPanelEntry[];
   closures: FabricationManifestClosureEntry[];
+  hardware: FabricationManifestHardwareEntry[];
   seams: FabricationManifestSeamEntry[];
   projector: {
     available: boolean;
@@ -100,6 +125,58 @@ export interface FabricationManifestDiff {
     toleranceAfter: boolean | null;
     holeCountBefore: number | null;
     holeCountAfter: number | null;
+  }>;
+  closureChanges: Array<{
+    closureName: string;
+    kindBefore: string | null;
+    kindAfter: string | null;
+    panelABefore: string | null;
+    panelAAfter: string | null;
+    panelBBefore: string | null;
+    panelBAfter: string | null;
+    diameterBeforeMm: number | null;
+    diameterAfterMm: number | null;
+    holeDiameterBeforeMm: number | null;
+    holeDiameterAfterMm: number | null;
+    prongSpacingBeforeMm: number | null;
+    prongSpacingAfterMm: number | null;
+    angleBeforeDeg: number | null;
+    angleAfterDeg: number | null;
+    pointABeforeMm: { x: number; y: number } | null;
+    pointAAfterMm: { x: number; y: number } | null;
+    pointBBeforeMm: { x: number; y: number } | null;
+    pointBAfterMm: { x: number; y: number } | null;
+    movedMm: number;
+    rotatedDeg: number;
+    slotsBefore: number | null;
+    slotsAfter: number | null;
+    adjustRangeBeforeMm: number | null;
+    adjustRangeAfterMm: number | null;
+    activeOffsetBeforeMm: number | null;
+    activeOffsetAfterMm: number | null;
+    adjustAngleBeforeDeg: number | null;
+    adjustAngleAfterDeg: number | null;
+    hardwareWidthBeforeMm: number | null;
+    hardwareWidthAfterMm: number | null;
+    hardwareLengthBeforeMm: number | null;
+    hardwareLengthAfterMm: number | null;
+  }>;
+  hardwareChanges: Array<{
+    hardwareName: string;
+    kindBefore: string | null;
+    kindAfter: string | null;
+    panelBefore: string | null;
+    panelAfter: string | null;
+    diameterBeforeMm: number | null;
+    diameterAfterMm: number | null;
+    holeDiameterBeforeMm: number | null;
+    holeDiameterAfterMm: number | null;
+    lengthBeforeMm: number | null;
+    lengthAfterMm: number | null;
+    angleBeforeDeg: number | null;
+    angleAfterDeg: number | null;
+    movedMm: number;
+    rotatedDeg: number;
   }>;
 }
 
@@ -225,14 +302,17 @@ export function buildFabricationManifest(
   const lastCompile = lunar?.getLastCompileResult() ?? null;
   const activeSourcePath = lunar?.getActiveSourcePath() || '/src/project.lunar';
   const cachedLiveSource = vfs?.getCachedText(activeSourcePath) ?? null;
+  const sourceMissing = options.isCandidate !== true && Boolean(vfs) && cachedLiveSource === null;
   const liveSourceHash = cachedLiveSource !== null ? hashCanonicalJson(cachedLiveSource) : null;
   const compiledSourceHash = options.candidateSourceHash ?? lastCompile?.sourceHash ?? null;
   const sourceSynced =
     options.isCandidate === true
       ? true
-      : liveSourceHash === null || compiledSourceHash === null
-        ? true
-        : liveSourceHash === compiledSourceHash;
+      : sourceMissing
+        ? false
+        : liveSourceHash === null || compiledSourceHash === null
+          ? true
+          : liveSourceHash === compiledSourceHash;
 
   const caps = lunar?.listCapabilities() ?? {
     customBlocks: [],
@@ -308,14 +388,39 @@ export function buildFabricationManifest(
     kind: cl.kind,
     panelA: cl.panelA,
     panelB: cl.panelB,
-    diameterMm: cl.diameterMm,
-    prongSpacingMm: cl.prongSpacingMm,
+    diameterMm: Number(cl.diameterMm.toFixed(6)),
+    holeDiameterMm: Number(cl.holeDiameterMm.toFixed(6)),
+    prongSpacingMm: Number(cl.prongSpacingMm.toFixed(6)),
     slitLengthMm: 3.2,
-    angleRad: cl.angleRad,
+    angleRad: Number(cl.angleRad.toFixed(6)),
+    pointA: { x: Number(cl.pointA.x.toFixed(6)), y: Number(cl.pointA.y.toFixed(6)) },
+    pointB: { x: Number(cl.pointB.x.toFixed(6)), y: Number(cl.pointB.y.toFixed(6)) },
+    localA: { x: Number(cl.localXA.toFixed(6)), y: Number(cl.localYA.toFixed(6)) },
+    localB: { x: Number(cl.localXB.toFixed(6)), y: Number(cl.localYB.toFixed(6)) },
+    adjustRangeMm: Number((cl.adjustRangeMm ?? 0).toFixed(6)),
+    slots: cl.slots ?? 0,
+    activeOffsetMm: Number((cl.activeOffsetMm ?? 0).toFixed(6)),
+    adjustAxisAngleRad: Number((cl.adjustAxisAngleRad ?? 0).toFixed(6)),
+    hardwareWidthMm: Number((cl.hardwareWidthMm ?? 0).toFixed(6)),
+    hardwareLengthMm: Number((cl.hardwareLengthMm ?? 0).toFixed(6)),
+  }));
+
+  const hardware: FabricationManifestHardwareEntry[] = Object.values(ir.hardware ?? {}).map((hw) => ({
+    name: hw.name,
+    kind: hw.kind,
+    panel: hw.panel,
+    diameterMm: Number(hw.diameterMm.toFixed(6)),
+    holeDiameterMm: Number(hw.holeDiameterMm.toFixed(6)),
+    lengthMm: Number(hw.lengthMm.toFixed(6)),
+    angleRad: Number(hw.angleRad.toFixed(6)),
+    point: { x: Number(hw.point.x.toFixed(6)), y: Number(hw.point.y.toFixed(6)) },
+    local: { x: Number(hw.localX.toFixed(6)), y: Number(hw.localY.toFixed(6)) },
   }));
 
   const blockers: string[] = [];
-  if (!sourceSynced) {
+  if (sourceMissing) {
+    blockers.push('source:missing_or_deleted');
+  } else if (!sourceSynced) {
     blockers.push('source:uncompiled_mismatch');
   }
 
@@ -332,22 +437,49 @@ export function buildFabricationManifest(
     const allHoles = [...(plan?.holesA ?? []), ...(plan?.holesB ?? [])];
     let holesOutsideCutCount = 0;
     let holesOnOpenMouthCount = 0;
+    let holesOutsideRegionCount = 0;
     for (const h of allHoles) {
       const panel = ir.panels[h.panel];
       if (panel && panel.outline.length >= 3 && !pointInPolygon(h, panel.outline)) {
         holesOutsideCutCount += 1;
       }
-      // Guard against stitch holes bridging across an open mouth of an `inset_open_perimeter` path
+      // Guard against stitch holes bridging across an open mouth OR spilling outside declared regionMinY/regionMaxY
       const srcPath = h.path ? ir.paths[h.path] : undefined;
-      if (srcPath?.kind === 'inset_open_perimeter' && srcPath.inset && panel?.namedEdges) {
+      if (srcPath?.kind === 'inset_open_perimeter' && typeof srcPath.inset === 'number' && Number.isFinite(srcPath.inset) && panel) {
+        const insetMm = srcPath.inset;
+        const hasExplicitMinY = srcPath.metadata?.hasExplicitRegionMinY === true;
+        const hasExplicitMaxY = srcPath.metadata?.hasExplicitRegionMaxY === true;
+        const basePanelH =
+          typeof srcPath.metadata?.basePanelHeight === 'number'
+            ? srcPath.metadata.basePanelHeight
+            : panel.height;
+        const regMinY = Number(srcPath.metadata?.regionMinY ?? 0);
+        const regMaxY =
+          srcPath.metadata?.regionMaxY !== undefined ? Number(srcPath.metadata.regionMaxY) : null;
+        let outsideRegion = false;
+        if (Number.isFinite(regMinY) && (hasExplicitMinY || regMinY > 1e-6)) {
+          if (h.y < panel.y + regMinY + insetMm - 1e-6) {
+            outsideRegion = true;
+          }
+        }
+        if (
+          regMaxY !== null &&
+          Number.isFinite(regMaxY) &&
+          (hasExplicitMaxY || regMaxY < basePanelH - 1e-6)
+        ) {
+          if (h.y > panel.y + regMaxY - insetMm + 1e-6) {
+            outsideRegion = true;
+          }
+        }
+        if (outsideRegion) {
+          holesOutsideRegionCount += 1;
+        }
         const openSide = String(srcPath.metadata?.openSide ?? 'max_y');
-        const openEdgePts = panel.namedEdges[openSide === 'min_y' ? 'bottom' : 'top'];
-        if (openEdgePts && openEdgePts.length >= 2) {
-          // A legitimate open-mouth endpoint starts ~inset from the mouth; holes running ALONG the mouth sit ~inset
-          // away from the open edge across its interior span (strictly away from both left/right side edges).
+        const openEdgePts = panel.namedEdges?.[openSide === 'min_y' ? 'bottom' : 'top'];
+        if (insetMm > 0 && openEdgePts && openEdgePts.length >= 2) {
           const dMouth = distancePointToPolyline(h, openEdgePts);
-          const leftEdge = panel.namedEdges.left;
-          const rightEdge = panel.namedEdges.right;
+          const leftEdge = panel.namedEdges?.left;
+          const rightEdge = panel.namedEdges?.right;
           const dLeft = leftEdge && leftEdge.length >= 2 ? distancePointToPolyline(h, leftEdge) : Infinity;
           const dRight = rightEdge && rightEdge.length >= 2 ? distancePointToPolyline(h, rightEdge) : Infinity;
           const minSideDist = Math.min(dLeft, dRight);
@@ -366,6 +498,9 @@ export function buildFabricationManifest(
     if (holesOnOpenMouthCount > 0) {
       blockers.push(`seam:${seam.name}:holes_on_open_mouth(${holesOnOpenMouthCount})`);
     }
+    if (holesOutsideRegionCount > 0) {
+      blockers.push(`seam:${seam.name}:holes_outside_region(${holesOutsideRegionCount})`);
+    }
     seams.push({
       name: seam.name,
       type: seam.type,
@@ -373,6 +508,7 @@ export function buildFabricationManifest(
       holeCount: typeof plan?.totalHoleCount === 'number' ? plan.totalHoleCount : allHoles.length,
       holesOutsideCutCount,
       holesOnOpenMouthCount,
+      holesOutsideRegionCount,
       pathLengthAMm: typeof plan?.pathLengthA === 'number' ? Number(plan.pathLengthA.toFixed(3)) : null,
       pathLengthBMm: typeof plan?.pathLengthB === 'number' ? Number(plan.pathLengthB.toFixed(3)) : null,
     });
@@ -530,6 +666,7 @@ export function buildFabricationManifest(
     },
     panels,
     closures,
+    hardware,
     seams,
     projector: projInfo,
     readyForCut: blockers.length === 0,
@@ -601,6 +738,134 @@ export function compareFabricationManifests(
     }
   }
 
+  const beforeClosures = new Map(before.closures.map((c) => [c.name, c]));
+  const afterClosures = new Map(after.closures.map((c) => [c.name, c]));
+  const allClosureNames = Array.from(new Set([...beforeClosures.keys(), ...afterClosures.keys()])).sort();
+  const closureChanges: FabricationManifestDiff['closureChanges'] = [];
+  for (const name of allClosureNames) {
+    const bc = beforeClosures.get(name) ?? null;
+    const ac = afterClosures.get(name) ?? null;
+    const dPointA = bc && ac ? Math.hypot(bc.pointA.x - ac.pointA.x, bc.pointA.y - ac.pointA.y) : 0;
+    const dPointB = bc && ac ? Math.hypot(bc.pointB.x - ac.pointB.x, bc.pointB.y - ac.pointB.y) : 0;
+    const dLocalA = bc && ac ? Math.hypot(bc.localA.x - ac.localA.x, bc.localA.y - ac.localA.y) : 0;
+    const dLocalB = bc && ac ? Math.hypot(bc.localB.x - ac.localB.x, bc.localB.y - ac.localB.y) : 0;
+    const movedMm = Number(Math.max(dPointA, dPointB, dLocalA, dLocalB).toFixed(4));
+    const angleBeforeDeg = bc ? Number(((bc.angleRad * 180) / Math.PI).toFixed(3)) : null;
+    const angleAfterDeg = ac ? Number(((ac.angleRad * 180) / Math.PI).toFixed(3)) : null;
+    const rotatedDeg =
+      bc && ac ? Number((Math.abs(bc.angleRad - ac.angleRad) * (180 / Math.PI)).toFixed(3)) : 0;
+    const adjustAngleBeforeDeg = bc ? Number((((bc.adjustAxisAngleRad ?? 0) * 180) / Math.PI).toFixed(3)) : null;
+    const adjustAngleAfterDeg = ac ? Number((((ac.adjustAxisAngleRad ?? 0) * 180) / Math.PI).toFixed(3)) : null;
+    const adjustRotatedDeg =
+      bc && ac
+        ? Number((Math.abs((bc.adjustAxisAngleRad ?? 0) - (ac.adjustAxisAngleRad ?? 0)) * (180 / Math.PI)).toFixed(3))
+        : 0;
+    const offsetDelta = bc && ac ? Math.abs((bc.activeOffsetMm ?? 0) - (ac.activeOffsetMm ?? 0)) : 0;
+    const rangeDelta = bc && ac ? Math.abs((bc.adjustRangeMm ?? 0) - (ac.adjustRangeMm ?? 0)) : 0;
+    const slotsChanged = bc && ac ? (bc.slots ?? 0) !== (ac.slots ?? 0) : false;
+    const hwWidthDelta = bc && ac ? Math.abs((bc.hardwareWidthMm ?? 0) - (ac.hardwareWidthMm ?? 0)) : 0;
+    const hwLengthDelta = bc && ac ? Math.abs((bc.hardwareLengthMm ?? 0) - (ac.hardwareLengthMm ?? 0)) : 0;
+    if (
+      !bc ||
+      !ac ||
+      bc.kind !== ac.kind ||
+      bc.panelA !== ac.panelA ||
+      bc.panelB !== ac.panelB ||
+      Math.abs(bc.diameterMm - ac.diameterMm) > 1e-6 ||
+      Math.abs(bc.holeDiameterMm - ac.holeDiameterMm) > 1e-6 ||
+      Math.abs(bc.prongSpacingMm - ac.prongSpacingMm) > 1e-6 ||
+      movedMm > 1e-6 ||
+      rotatedDeg > 1e-4 ||
+      slotsChanged ||
+      rangeDelta > 1e-6 ||
+      offsetDelta > 1e-6 ||
+      adjustRotatedDeg > 1e-4 ||
+      hwWidthDelta > 1e-6 ||
+      hwLengthDelta > 1e-6
+    ) {
+      closureChanges.push({
+        closureName: name,
+        kindBefore: bc ? bc.kind : null,
+        kindAfter: ac ? ac.kind : null,
+        panelABefore: bc ? bc.panelA : null,
+        panelAAfter: ac ? ac.panelA : null,
+        panelBBefore: bc ? bc.panelB : null,
+        panelBAfter: ac ? ac.panelB : null,
+        diameterBeforeMm: bc ? bc.diameterMm : null,
+        diameterAfterMm: ac ? ac.diameterMm : null,
+        holeDiameterBeforeMm: bc ? bc.holeDiameterMm : null,
+        holeDiameterAfterMm: ac ? ac.holeDiameterMm : null,
+        prongSpacingBeforeMm: bc ? bc.prongSpacingMm : null,
+        prongSpacingAfterMm: ac ? ac.prongSpacingMm : null,
+        angleBeforeDeg,
+        angleAfterDeg,
+        pointABeforeMm: bc ? bc.pointA : null,
+        pointAAfterMm: ac ? ac.pointA : null,
+        pointBBeforeMm: bc ? bc.pointB : null,
+        pointBAfterMm: ac ? ac.pointB : null,
+        movedMm,
+        rotatedDeg,
+        slotsBefore: bc ? bc.slots : null,
+        slotsAfter: ac ? ac.slots : null,
+        adjustRangeBeforeMm: bc ? bc.adjustRangeMm : null,
+        adjustRangeAfterMm: ac ? ac.adjustRangeMm : null,
+        activeOffsetBeforeMm: bc ? bc.activeOffsetMm : null,
+        activeOffsetAfterMm: ac ? ac.activeOffsetMm : null,
+        adjustAngleBeforeDeg,
+        adjustAngleAfterDeg,
+        hardwareWidthBeforeMm: bc ? bc.hardwareWidthMm : null,
+        hardwareWidthAfterMm: ac ? ac.hardwareWidthMm : null,
+        hardwareLengthBeforeMm: bc ? bc.hardwareLengthMm : null,
+        hardwareLengthAfterMm: ac ? ac.hardwareLengthMm : null,
+      });
+    }
+  }
+
+  const beforeHw = new Map((before.hardware ?? []).map((h) => [h.name, h]));
+  const afterHw = new Map((after.hardware ?? []).map((h) => [h.name, h]));
+  const allHwNames = Array.from(new Set([...beforeHw.keys(), ...afterHw.keys()])).sort();
+  const hardwareChanges: FabricationManifestDiff['hardwareChanges'] = [];
+  for (const name of allHwNames) {
+    const bh = beforeHw.get(name) ?? null;
+    const ah = afterHw.get(name) ?? null;
+    const dPt = bh && ah ? Math.hypot(bh.point.x - ah.point.x, bh.point.y - ah.point.y) : 0;
+    const dLoc = bh && ah ? Math.hypot(bh.local.x - ah.local.x, bh.local.y - ah.local.y) : 0;
+    const movedMm = Number(Math.max(dPt, dLoc).toFixed(4));
+    const angleBeforeDeg = bh ? Number(((bh.angleRad * 180) / Math.PI).toFixed(3)) : null;
+    const angleAfterDeg = ah ? Number(((ah.angleRad * 180) / Math.PI).toFixed(3)) : null;
+    const rotatedDeg =
+      bh && ah ? Number((Math.abs(bh.angleRad - ah.angleRad) * (180 / Math.PI)).toFixed(3)) : 0;
+    if (
+      !bh ||
+      !ah ||
+      bh.kind !== ah.kind ||
+      bh.panel !== ah.panel ||
+      Math.abs(bh.diameterMm - ah.diameterMm) > 1e-6 ||
+      Math.abs(bh.holeDiameterMm - ah.holeDiameterMm) > 1e-6 ||
+      Math.abs(bh.lengthMm - ah.lengthMm) > 1e-6 ||
+      movedMm > 1e-6 ||
+      rotatedDeg > 1e-4
+    ) {
+      hardwareChanges.push({
+        hardwareName: name,
+        kindBefore: bh ? bh.kind : null,
+        kindAfter: ah ? ah.kind : null,
+        panelBefore: bh ? bh.panel : null,
+        panelAfter: ah ? ah.panel : null,
+        diameterBeforeMm: bh ? bh.diameterMm : null,
+        diameterAfterMm: ah ? ah.diameterMm : null,
+        holeDiameterBeforeMm: bh ? bh.holeDiameterMm : null,
+        holeDiameterAfterMm: ah ? ah.holeDiameterMm : null,
+        lengthBeforeMm: bh ? bh.lengthMm : null,
+        lengthAfterMm: ah ? ah.lengthMm : null,
+        angleBeforeDeg,
+        angleAfterDeg,
+        movedMm,
+        rotatedDeg,
+      });
+    }
+  }
+
   return {
     readyForCutBefore: before.readyForCut,
     readyForCutAfter: after.readyForCut,
@@ -608,6 +873,8 @@ export function compareFabricationManifests(
     resolvedBlockers,
     panelCutDeltas,
     seamChanges,
+    closureChanges,
+    hardwareChanges,
   };
 }
 
