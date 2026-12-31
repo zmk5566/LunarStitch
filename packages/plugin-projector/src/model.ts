@@ -450,3 +450,25 @@ export function computeOrientedRectScarAvoidanceShift(
     yMm: Number(Math.max(pad, Math.min(matHeightMm - pad, primary.yMm)).toFixed(1)),
   };
 }
+
+/**
+ * Exact closed-form test for whether a `pieceW x pieceH` rectangle can fit inside a
+ * `matW x matH` cutting mat at ANY rotation angle (including square-vs-narrow-mat cases
+ * such as 700x700 mm on a 900x600 mm mat).
+ */
+export function canRectFitInMat(
+  pieceW: number,
+  pieceH: number,
+  matW: number,
+  matH: number,
+): boolean {
+  const a = Math.max(pieceW, pieceH);
+  const b = Math.min(pieceW, pieceH);
+  const W = Math.max(matW, matH);
+  const H = Math.min(matW, matH);
+  if (a <= W + 1e-6 && b <= H + 1e-6) return true;
+  if (b > H + 1e-6) return false;
+  if (a > Math.hypot(W, H) + 1e-6) return false;
+  const lhs = Math.pow((W + H) / (a + b), 2) + Math.pow((W - H) / Math.max(1e-6, a - b), 2);
+  return lhs >= 2 - 1e-6;
+}

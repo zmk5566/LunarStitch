@@ -142,8 +142,109 @@ export function apply(ctx: Context): void {
         threadEstimate,
         withinTolerance: plan.withinTolerance,
         ...(constructionIntent ? { constructionIntent } : {}),
-        metadata: { holeTool: holeTool.name, pitch, pitchMode: pitchModeRaw, endMargin },
+        metadata: { holeTool: holeTool.name, pitch, pitchMode: pitchModeRaw, endMargin, pitchTolerance },
       };
+    },
+    ctx,
+  );
+
+  // 3a. Post-draft IR transformer (priority 20 > pattern-editor priority 10):
+  // Re-plan leather saddle stitch holes & BOM whenever direct 2D draft overrides modify seam paths
+  // so punch holes NEVER drift outside edited CUT contours or report stale tolerances.
+  ctx.lunar.registerIrTransformer(
+    {
+      id: 'leather-post-draft-seam-replan',
+      label: 'Post-Draft Leather Paired-Hole Re-Planner',
+      domain: 'leather',
+      priority: 20,
+      transform: (ir) => {
+        const holeTools =
+          (ir.extensions.leather?.holeTools as Record<string, LeatherHoleTool> | undefined) ?? {};
+        let replannedAny = false;
+        for (const seam of Object.values(ir.seams)) {
+          if (seam.type !== 'saddle') continue;
+          const pathA = ir.paths[seam.pathA];
+          const pathB = ir.paths[seam.pathB];
+          const meta = seam.metadata ?? {};
+          const holeTool = holeTools[String(meta.holeTool ?? '')];
+          const thread = seam.thread ? ir.threads[seam.thread] : undefined;
+          if (!pathA || !pathB || !holeTool || !thread) continue;
+
+          const prevPlan = seam.plan as unknown as PairedHolePlan | undefined;
+          const mA = polylineMetrics(pathA.points);
+          const mB = polylineMetrics(pathB.points);
+          const lenA = mA.length;
+          const lenB = mB.length;
+          const firstHoleA = prevPlan?.holesA?.[0];
+          const firstHoleB = prevPlan?.holesB?.[0];
+          const endMargin = Number(meta.endMargin ?? 0);
+          const checkMarginA = prevPlan?.endMarginA ?? endMargin;
+          const checkMarginB = prevPlan?.endMarginB ?? endMargin;
+          const expectedFirstA = pointAtDistance(mA, Math.min(checkMarginA, mA.length * 0.5));
+          const expectedFirstB = pointAtDistance(mB, Math.min(checkMarginB, mB.length * 0.5));
+          const driftA = firstHoleA
+            ? Math.hypot(firstHoleA.x - expectedFirstA.x, firstHoleA.y - expectedFirstA.y)
+            : Infinity;
+          const driftB = firstHoleB
+            ? Math.hypot(firstHoleB.x - expectedFirstB.x, firstHoleB.y - expectedFirstB.y)
+            : Infinity;
+
+          if (
+            prevPlan &&
+            Math.abs(lenA - prevPlan.pathLengthA) <= 1e-3 &&
+            Math.abs(lenB - prevPlan.pathLengthB) <= 1e-3 &&
+            driftA <= 1e-2 &&
+            driftB <= 1e-2
+          ) {
+            continue;
+          }
+
+          const pitch = Number(meta.pitch ?? 4);
+          const pitchMode = meta.pitchMode === 'exact' ? 'exact' : 'fit';
+          const pitchTolerance = Number(meta.pitchTolerance ?? 0.2);
+          const nextPlan = planPairedHoles({
+            pathA,
+            pathB,
+            pitch,
+            pitchMode,
+            endMargin,
+            holeTool,
+            pitchTolerance,
+          });
+          const nextThread = estimateSaddleThread({
+            plan: nextPlan,
+            assembledThickness: seam.assembledThickness,
+            threadDiameter: thread.diameter,
+            tailEach: thread.tailEach,
+          });
+          seam.plan = nextPlan as unknown as Record<string, unknown>;
+          seam.withinTolerance = nextPlan.withinTolerance;
+          seam.threadEstimate = nextThread;
+          replannedAny = true;
+        }
+
+        if (replannedAny) {
+          let holesTotal = 0;
+          for (const seam of Object.values(ir.seams)) {
+            const p = seam.plan as Partial<PairedHolePlan> | undefined;
+            const seamHoles =
+              typeof p?.totalHoleCount === 'number'
+                ? p.totalHoleCount
+                : (p?.holesA?.length ?? 0) + (p?.holesB?.length ?? 0);
+            const holePairs =
+              typeof p?.countPerPanel === 'number' ? p.countPerPanel : Math.floor(seamHoles / 2);
+            holesTotal += seamHoles;
+            const bomEntry = ir.bom.thread.find((t) => t.seam === seam.name);
+            if (bomEntry && seam.threadEstimate) {
+              bomEntry.lengthMm = seam.threadEstimate.length;
+              bomEntry.segments = seam.threadEstimate.count;
+              bomEntry.holePairs = holePairs;
+              bomEntry.holesTotal = seamHoles;
+            }
+          }
+          ir.bom.holesTotal = holesTotal;
+        }
+      },
     },
     ctx,
   );

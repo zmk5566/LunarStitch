@@ -981,6 +981,8 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       embellishments:
         override?.embellishments ??
         (runtime.embellishment?.getState() ?? createEmptyEmbellishmentState()),
+      projectorNest:
+        override?.projectorNest ?? structuredClone(projectorNestRef.current),
     }),
     [runtime],
   );
@@ -1030,6 +1032,13 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
       );
       setArmDisplayMode(snap.armDisplayMode);
       setLegDisplayMode(snap.legDisplayMode ?? 'off');
+      if (snap.projectorNest) {
+        const clonedNest = structuredClone(snap.projectorNest);
+        setProjectorNest(clonedNest);
+        projectorNestRef.current = clonedNest;
+        runtime.projector?.setNestState(clonedNest);
+        setProjectorRev((r) => r + 1);
+      }
       setSceneRev((r) => r + 1);
       await refreshAll('/src/project.lunar');
       setHistoryRev((r) => r + 1);
@@ -3354,12 +3363,15 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
     }
   };
 
-  const handleApplyProposal = async (id: string) => {
+  const handleApplyProposal = async (
+    id: string,
+    actor: 'designer' | 'agent' = 'designer',
+  ): Promise<{ ok: boolean; error?: string }> => {
     setProposalError(null);
     try {
       const before = captureSnapshot();
       const targetProp = proposals.find((p) => p.id === id);
-      await proposalManager.apply(id);
+      await proposalManager.apply(id, { actor });
       stopAndResetPhysics();
       setFitDiagnosis(null);
       const updatedSrc = await runtime.vfs.readText('/src/project.lunar');
@@ -3369,10 +3381,13 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
         before,
         captureSnapshot({ source: updatedSrc }),
         targetProp?.summary ? targetProp.summary : 'Apply Co-Designer Proposal',
-        'assistant',
+        actor === 'agent' ? 'assistant' : 'user',
       );
+      return { ok: true };
     } catch (error) {
-      setProposalError(error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
+      setProposalError(message);
+      return { ok: false, error: message };
     }
   };
 
@@ -3569,7 +3584,10 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
 
     if (action === 'apply_proposal') {
       const pid = String(command.proposalId ?? '').trim();
-      await handleApplyProposal(pid);
+      const res = await handleApplyProposal(pid, 'agent');
+      if (!res.ok) {
+        throw new Error(res.error || `Failed to apply proposal '${pid}'.`);
+      }
       return { ok: true, appliedProposalId: pid };
     }
 
@@ -4882,16 +4900,34 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
   );
 
   const handleChangeProjectorNest = useCallback(
-    (nextNest: ProjectorNestState) => {
+    (
+      nextNest: ProjectorNestState,
+      historyOpts?: {
+        label?: string;
+        origin?: HistoryOrigin;
+        coalesceKey?: string;
+        skipHistory?: boolean;
+      },
+    ) => {
+      const prevNest = structuredClone(projectorNestRef.current);
       setProjectorNest(nextNest);
       projectorNestRef.current = nextNest;
       runtime.projector?.setNestState(nextNest);
       setProjectorRev((r) => r + 1);
+      if (!historyOpts?.skipHistory) {
+        recordHistory(
+          captureSnapshot({ projectorNest: prevNest }),
+          captureSnapshot({ projectorNest: structuredClone(nextNest) }),
+          historyOpts?.label ?? 'Adjust Projector Layout',
+          historyOpts?.origin ?? 'user',
+          historyOpts?.coalesceKey ?? 'projector:nest',
+        );
+      }
       if (activeGuestProjectIdRef.current) {
         void persistActiveGuestState({ projectorNest: nextNest });
       }
     },
-    [runtime, persistActiveGuestState],
+    [runtime, persistActiveGuestState, recordHistory, captureSnapshot],
   );
 
   const handleAutoNestProjector = useCallback(() => {
@@ -8844,7 +8880,9 @@ export function App({ hostMode: explicitHostMode }: AppProps = {}) {
                 onProposeParamPatch={(paramName, nextValue, summary, evaluatePhysics) =>
                   handleTestSliderParam(paramName, nextValue, summary, evaluatePhysics)
                 }
-                onApplyProposal={handleApplyProposal}
+                onApplyProposal={async (id) => {
+                  await handleApplyProposal(id, 'designer');
+                }}
                 onDiscardProposal={handleDiscardProposal}
                 onPatchMaterial={(materialName, prop, value) =>
                   handlePatchLunarProperties(

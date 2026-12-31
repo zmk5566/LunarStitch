@@ -328,6 +328,10 @@ export async function readGuestProjectPayload(
         placements: [],
         customAssets: {},
       },
+      projectorNest:
+        parsed.projectorNest && typeof parsed.projectorNest === 'object'
+          ? parsed.projectorNest
+          : undefined,
       thumbnailDataUrl:
         typeof parsed.thumbnailDataUrl === 'string' && parsed.thumbnailDataUrl.startsWith('data:image/')
           ? parsed.thumbnailDataUrl

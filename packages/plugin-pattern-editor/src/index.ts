@@ -44,15 +44,18 @@ export class PatternEditorService extends Service {
         label: 'Direct 2D Point/Bézier/Dart Draft Overrides',
         domain: 'pattern-editor',
         priority: 10,
-        transform: (ir) => {
-          // Capture clean un-overridden base contours first so UI drags compute exact deltas
-          this.baseContours.clear();
-          for (const panelName of Object.keys(ir.panels)) {
-            const base = extractPanelDraftContour(ir, panelName, null);
-            if (base) this.baseContours.set(panelName, base);
+        transform: (ir, context) => {
+          // Only update shared live baseContours during published compiles so
+          // speculative/candidate compiles (`publish: false`) NEVER pollute active Draft state.
+          if (context?.publish !== false) {
+            this.baseContours.clear();
+            for (const panelName of Object.keys(ir.panels)) {
+              const base = extractPanelDraftContour(ir, panelName, null);
+              if (base) this.baseContours.set(panelName, base);
+            }
+            attachCrossPanelMirrors(this.baseContours, ir);
           }
-          attachCrossPanelMirrors(this.baseContours, ir);
-          // Apply non-destructive user deltas cleanly on top
+          // Apply non-destructive user deltas cleanly on top of this IR instance
           applyDraftOverridesToIr(ir, this.overrides);
         },
       },

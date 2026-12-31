@@ -10,11 +10,11 @@ import {
 import {
   auditMannequinCollisions,
   auditMannequinFit,
+  auditSupportFormCollisions,
   buildScenePanelMeshes,
   buildSeamGraphFoldedMeshes,
   buildSolverIrAndSeamAudit,
   computePanelStrainFields,
-  evaluateSupportFormSdf,
   MANNEQUIN_PRESETS,
   type CompiledMannequin,
   type MannequinMeasurementsMm,
@@ -250,7 +250,9 @@ export interface DecisionTraceEntry {
     | 'grade_audit'
     | 'render_views'
     | 'human_apply'
-    | 'human_discard';
+    | 'agent_apply'
+    | 'human_discard'
+    | 'agent_discard';
   summary: string;
   proposalId?: string;
   fitScoreBefore?: number;
@@ -284,61 +286,6 @@ interface CandidateSceneBundle {
   };
 }
 
-function auditSupportFormsPure(
-  forms: CompiledSupportForm[],
-  panelMeshes: PanelMesh3D[],
-): SceneCollisionAudit | null {
-  if (forms.length === 0) return null;
-  let totalPenetratingVertices = 0;
-  let minClearanceMm = Number.POSITIVE_INFINITY;
-  const panels: SceneCollisionAudit['panels'] = [];
-
-  for (const pm of panelMeshes) {
-    const vCount = Math.floor(pm.positions.length / 3);
-    let penVerts = 0;
-    let panelMinMm = Number.POSITIVE_INFINITY;
-    let panelMaxMm = Number.NEGATIVE_INFINITY;
-    let sumMm = 0;
-    for (let i = 0; i < vCount; i += 1) {
-      const x = pm.positions[i * 3];
-      const y = pm.positions[i * 3 + 1];
-      const z = pm.positions[i * 3 + 2];
-      let dMin = Number.POSITIVE_INFINITY;
-      for (const form of forms) {
-        const s = evaluateSupportFormSdf(form, x, y, z);
-        if (s.distanceM < dMin) dMin = s.distanceM;
-      }
-      const dMm = dMin * 1000;
-      if (dMm < panelMinMm) panelMinMm = dMm;
-      if (dMm > panelMaxMm) panelMaxMm = dMm;
-      sumMm += dMm;
-      if (dMm < 0) penVerts += 1;
-    }
-    totalPenetratingVertices += penVerts;
-    if (panelMinMm < minClearanceMm) minClearanceMm = panelMinMm;
-    panels.push({
-      panelName: pm.panelName,
-      vertexCount: vCount,
-      triangleCount: Math.floor(pm.indices.length / 3),
-      penetratingVertexCount: penVerts,
-      intersectingTriangleCount: 0,
-      minClearanceMm: Number((Number.isFinite(panelMinMm) ? panelMinMm : 0).toFixed(2)),
-      maxClearanceMm: Number((Number.isFinite(panelMaxMm) ? panelMaxMm : 0).toFixed(2)),
-      meanClearanceMm: Number((vCount > 0 ? sumMm / vCount : 0).toFixed(2)),
-      worstVertices: [],
-    });
-  }
-
-  return {
-    mannequinName: forms[0].name,
-    collisionFree: totalPenetratingVertices === 0,
-    totalPenetratingVertices,
-    totalIntersectingTriangles: 0,
-    minClearanceMm: Number((Number.isFinite(minClearanceMm) ? minClearanceMm : 0).toFixed(2)),
-    panels,
-  };
-}
-
 /**
  * Runs the complete compile -> CDT -> Stage A -> AVBD Pro pipeline on an arbitrary candidate
  * `LunarIr` strictly in memory, NEVER mutating live VFS, MannequinService, or PhysicsService.
@@ -361,6 +308,8 @@ function runCandidatePhysicsBundle(
   const supportFormsEnabled =
     options.supportFormsEnabled ?? ctx.get('mannequin')?.isSupportFormsEnabled() ?? true;
   const bagArrangement = options.bagArrangement ?? ctx.get('mannequin')?.getBagArrangement() ?? '3d';
+  const strapPosture = ctx.get('mannequin')?.getStrapPosture() ?? 'rest';
+  const hasBagStrap = ctx.get('mannequin')?.hasBagStrap() ?? false;
   const supportForms = supportFormsEnabled ? compiledForms : [];
 
   let panelMeshes: PanelMesh3D[];
@@ -369,7 +318,7 @@ function runCandidatePhysicsBundle(
     panelMeshes = buildScenePanelMeshes(ir, mannequinMap, simMeshes);
     arrangementMode = 'mannequin-wrap';
   } else if (bagArrangement === '3d') {
-    const folded = buildSeamGraphFoldedMeshes(ir, simMeshes, supportForms);
+    const folded = buildSeamGraphFoldedMeshes(ir, simMeshes, supportForms, { strapPosture });
     if (folded) {
       panelMeshes = folded;
       arrangementMode = 'seam-graph-fold';
@@ -389,6 +338,7 @@ function runCandidatePhysicsBundle(
     arrangementMode,
     mannequinNames: Object.keys(mannequinMap),
     supportForms,
+    strapPosture: hasBagStrap ? strapPosture : undefined,
   });
 
   const solver = new UnifiedAvbdThinShellSolver(solverIr, mannequins, supportForms, {
@@ -399,10 +349,11 @@ function runCandidatePhysicsBundle(
   const settledMeshes = solver.exportPanelMeshes(panelMeshes);
   const { fields: strainFields, audit: strainAudit } = computePanelStrainFields(settledMeshes);
   const primaryMannequin = mannequins[0] ?? null;
+  const supportFormPoses = solver.getSupportFormPoses();
   const collisionAudit = primaryMannequin
     ? auditMannequinCollisions(primaryMannequin, settledMeshes)
     : supportForms.length > 0 && arrangementMode === 'seam-graph-fold'
-      ? auditSupportFormsPure(supportForms, settledMeshes)
+      ? auditSupportFormCollisions(supportForms, settledMeshes, supportFormPoses)
       : null;
   const fitAudit = primaryMannequin ? auditMannequinFit(ir, primaryMannequin) : null;
 
@@ -888,6 +839,12 @@ export function evaluateCandidatePhysics(
     hotspots: diagnosis.hotspots,
   });
 
+  // Gate verdict on solver convergence: unconverged equilibria may never be reported as 'optimal'.
+  const gatedVerdict: CyberneticFitDiagnosis['verdict'] =
+    !bundle.solverReport.converged && diagnosis.verdict === 'optimal'
+      ? 'needs_adjustment'
+      : diagnosis.verdict;
+
   const evalRes: SandboxedPhysicsEvaluation = {
     schemaVersion: 'lunarstitch.what-if-eval/1',
     evaluatedAt: new Date().toISOString(),
@@ -896,7 +853,7 @@ export function evaluateCandidatePhysics(
     wallTimeMs: bundle.solverReport.wallTimeMs,
     arrangementMode: bundle.arrangementMode,
     fitScore: diagnosis.fitScore,
-    verdict: diagnosis.verdict,
+    verdict: gatedVerdict,
     metrics: {
       ...diagnosis.metrics,
       finalMaxVelocityMs: bundle.solverReport.finalMaxVelocityMs,
@@ -904,7 +861,7 @@ export function evaluateCandidatePhysics(
       cutAreaMm2: Number(ir.bom.cutAreaMm2.toFixed(1)),
     },
     fitAudit: bundle.fitAudit,
-    diagnosis,
+    diagnosis: { ...diagnosis, verdict: gatedVerdict },
     previewSvg,
   };
 
@@ -925,12 +882,18 @@ export function evaluateCandidatePhysics(
     const dartMeanGapDeltaMm = Number((evalRes.metrics.dartMeanGapMm - b.metrics.dartMeanGapMm).toFixed(2));
     const penetratingVerticesDelta = evalRes.metrics.penetratingVertices - b.metrics.penetratingVertices;
     const bomAreaDeltaMm2 = Number((evalRes.metrics.cutAreaMm2 - b.metrics.cutAreaMm2).toFixed(1));
+    const convergenceRegressed = b.converged && !evalRes.converged;
 
     const improved =
-      fitScoreDelta > 0 ||
-      (fitScoreDelta === 0 && (maxStretchDelta < -0.005 || penetratingVerticesDelta < 0));
+      !convergenceRegressed &&
+      evalRes.converged &&
+      (fitScoreDelta > 0 ||
+        (fitScoreDelta === 0 && (maxStretchDelta < -0.005 || penetratingVerticesDelta < 0)));
     const regressed =
-      fitScoreDelta < 0 || penetratingVerticesDelta > 0 || maxStretchDelta > 0.03;
+      convergenceRegressed ||
+      fitScoreDelta < 0 ||
+      penetratingVerticesDelta > 0 ||
+      maxStretchDelta > 0.03;
     const verdict = improved && !regressed ? 'improved' : regressed ? 'regressed' : 'neutral';
 
     evalRes.deltaFromBaseline = {

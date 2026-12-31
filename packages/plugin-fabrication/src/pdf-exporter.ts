@@ -463,33 +463,91 @@ export function exportTiledPdf(
               }
             }
           } else if (closure.kind === 'tuck_lock') {
-            const halfW = rMm * 0.9;
-            const topH = side === 'a' ? rMm * 0.72 : rMm * 0.55;
-            const botH = rMm * 1.02;
+            // Exact single-source-of-truth tuck-lock matching SVG & DXF (`exporters.ts:571-632`):
+            // Side A: frame + twin rivet circles + tongue plate; Side B: frame + twin prong slits + release line
+            const ca = Math.cos(closure.angleRad);
+            const sa = Math.sin(closure.angleRad);
+            const px = -sa;
+            const py = ca;
+            const xform = (lx: number, ly: number) => ({
+              x: point.x + ca * lx + px * ly,
+              y: point.y + sa * lx + py * ly,
+            });
+            const hwW = closure.diameterMm * 0.45;
+            const hwH = closure.diameterMm * (side === 'a' ? 0.38 : 0.48);
+            const halfProng = closure.prongSpacingMm * 0.5;
+            const slitHalf = 1.6;
+            const rectPts = (rx: number, ry: number, cyOff = 0) => [
+              xform(-rx, cyOff - ry),
+              xform(rx, cyOff - ry),
+              xform(rx, cyOff + ry),
+              xform(-rx, cyOff + ry),
+            ];
+            ops.push(strokePolyline(rectPts(hwW, hwH), toPtX, toPtY, true));
+            if (side === 'a') {
+              const pL = xform(-halfProng, 0);
+              const pR = xform(halfProng, 0);
+              const rivetR = Math.max(1.2, closure.holeDiameterMm * 0.5) * MM_TO_PT;
+              ops.push(pdfCirclePath(toPtX(pL.x), toPtY(pL.y), rivetR));
+              ops.push(pdfCirclePath(toPtX(pR.x), toPtY(pR.y), rivetR));
+              ops.push(
+                strokePolyline(
+                  rectPts(hwW * 0.42, hwH * 0.42, hwH + hwH * 0.35),
+                  toPtX,
+                  toPtY,
+                  true,
+                ),
+              );
+            } else {
+              ops.push(
+                strokePolyline(
+                  [xform(-halfProng, -slitHalf), xform(-halfProng, slitHalf)],
+                  toPtX,
+                  toPtY,
+                  false,
+                ),
+              );
+              ops.push(
+                strokePolyline(
+                  [xform(halfProng, -slitHalf), xform(halfProng, slitHalf)],
+                  toPtX,
+                  toPtY,
+                  false,
+                ),
+              );
+              ops.push(
+                strokePolyline(
+                  [xform(-hwW * 0.55, -hwH * 0.52), xform(hwW * 0.55, -hwH * 0.52)],
+                  toPtX,
+                  toPtY,
+                  false,
+                ),
+              );
+            }
+          } else {
+            // Magnetic snap: exact single-source-of-truth disc + center hole + parallel prong slits
+            // matching SVG & DXF (`exporters.ts`: `prongSpacingMm * 0.5`, `slitHalf = 1.6`, rotated by `angleRad`).
+            const ca = Math.cos(closure.angleRad);
+            const sa = Math.sin(closure.angleRad);
+            const px = -sa;
+            const py = ca;
+            const xform = (lx: number, ly: number) => ({
+              x: point.x + ca * lx + px * ly,
+              y: point.y + sa * lx + py * ly,
+            });
+            const halfProng = closure.prongSpacingMm * 0.5;
+            const slitHalf = 1.6;
+            ops.push(pdfCirclePath(toPtX(point.x), toPtY(point.y), rMm * MM_TO_PT));
             ops.push(
-              strokePolyline(
-                [
-                  { x: point.x - halfW, y: point.y - botH },
-                  { x: point.x + halfW, y: point.y - botH },
-                  { x: point.x + halfW, y: point.y + topH },
-                  { x: point.x - halfW, y: point.y + topH },
-                ],
-                toPtX,
-                toPtY,
-                true,
+              pdfCirclePath(
+                toPtX(point.x),
+                toPtY(point.y),
+                Math.max(1.2, closure.holeDiameterMm * 0.5) * MM_TO_PT,
               ),
             );
-          } else {
-            // Magnetic flat disc / turn-lock circle + twin prong slits
-            ops.push(pdfCirclePath(toPtX(point.x), toPtY(point.y), rMm * MM_TO_PT));
-            const prongOff = rMm * 0.52;
-            const slitH = 2.0;
             ops.push(
               strokePolyline(
-                [
-                  { x: point.x - prongOff, y: point.y - slitH },
-                  { x: point.x - prongOff, y: point.y + slitH },
-                ],
+                [xform(-halfProng, -slitHalf), xform(-halfProng, slitHalf)],
                 toPtX,
                 toPtY,
                 false,
@@ -497,10 +555,7 @@ export function exportTiledPdf(
             );
             ops.push(
               strokePolyline(
-                [
-                  { x: point.x + prongOff, y: point.y - slitH },
-                  { x: point.x + prongOff, y: point.y + slitH },
-                ],
+                [xform(halfProng, -slitHalf), xform(halfProng, slitHalf)],
                 toPtX,
                 toPtY,
                 false,

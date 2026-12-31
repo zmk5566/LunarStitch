@@ -146,7 +146,7 @@ export interface IrTransformer {
   domain: string;
   /** Lower priority runs earlier (default 10). */
   priority?: number;
-  transform: (ir: LunarIr) => void;
+  transform: (ir: LunarIr, context?: { publish: boolean }) => void;
 }
 
 export interface ArrangementStrategyContext {
@@ -706,8 +706,9 @@ export class LunarService extends Service {
 
     try {
       const ir = compiler(source, this);
+      const transformContext = { publish: options.publish !== false };
       for (const transformer of this.listIrTransformers()) {
-        transformer.transform(ir);
+        transformer.transform(ir, transformContext);
       }
       const result: CompileResult = {
         ok: true,

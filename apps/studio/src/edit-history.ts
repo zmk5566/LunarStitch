@@ -15,6 +15,7 @@ import {
   draftOverridesEqual,
   type PatternDraftOverrides,
 } from '@lunarstitch/plugin-pattern-editor';
+import type { ProjectorNestState } from '@lunarstitch/plugin-projector';
 
 export type HistoryOrigin = 'user' | 'assistant';
 
@@ -26,6 +27,7 @@ export interface StudioSnapshot {
   legDisplayMode?: MannequinLegMode;
   patternDraftOverrides?: PatternDraftOverrides;
   embellishments?: EmbellishmentState;
+  projectorNest?: ProjectorNestState;
 }
 
 export interface HistoryEntry {
@@ -51,6 +53,7 @@ function cloneSnapshot(snap: StudioSnapshot): StudioSnapshot {
     embellishments: snap.embellishments
       ? cloneEmbellishmentState(snap.embellishments)
       : createEmptyEmbellishmentState(),
+    ...(snap.projectorNest ? { projectorNest: structuredClone(snap.projectorNest) } : {}),
   };
 }
 
@@ -65,6 +68,7 @@ export function snapshotsEqual(a: StudioSnapshot, b: StudioSnapshot): boolean {
   const embA = a.embellishments ?? createEmptyEmbellishmentState();
   const embB = b.embellishments ?? createEmptyEmbellishmentState();
   if (!embellishmentStatesEqual(embA, embB)) return false;
+  if (JSON.stringify(a.projectorNest ?? null) !== JSON.stringify(b.projectorNest ?? null)) return false;
   const keysA = Object.keys(a.mannequinMeasurements) as Array<keyof MannequinMeasurementsMm>;
   const keysB = Object.keys(b.mannequinMeasurements) as Array<keyof MannequinMeasurementsMm>;
   if (keysA.length !== keysB.length) return false;

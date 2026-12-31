@@ -174,13 +174,10 @@ export function extractProjectorSceneSnapshot(
       if (sy < minY) minY = sy;
       if (sy > maxYBox) maxYBox = sy;
     }
-    const sa = Math.max(0, panel.seamAllowanceMm ?? 0);
-    const padMinX = minX - sa;
-    const padMaxX = maxX + sa;
-    const padMinY = minY - sa;
-    const padMaxY = maxYBox + sa;
-    const cx = (padMinX + padMaxX) * 0.5;
-    const cy = (padMinY + padMaxY) * 0.5;
+    // `panel.outline` already represents the authoritative outer CUT contour (including seamAllowanceMm when > 0).
+    // Never double-add `seamAllowanceMm` on top of `panel.outline`.
+    const cx = (minX + maxX) * 0.5;
+    const cy = (minY + maxYBox) * 0.5;
     const outlinePathD =
       pts
         .map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${(pt.x - cx).toFixed(2)} ${(transformY(pt.y) - cy).toFixed(2)}`)
@@ -188,14 +185,14 @@ export function extractProjectorSceneSnapshot(
 
     panelBoxes.set(panelName, {
       panelName,
-      minX: padMinX,
-      minY: padMinY,
-      maxX: padMaxX,
-      maxY: padMaxY,
+      minX,
+      minY,
+      maxX,
+      maxY: maxYBox,
       cx,
       cy,
-      widthMm: Math.max(10, padMaxX - padMinX),
-      heightMm: Math.max(10, padMaxY - padMinY),
+      widthMm: Math.max(10, maxX - minX),
+      heightMm: Math.max(10, maxYBox - minY),
       outlinePathD,
       layerBuckets: {},
     });

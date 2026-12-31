@@ -14,6 +14,8 @@ import type { VfsService } from './service.ts';
 export interface OverlayCommitOptions {
   /** If true, fails when parent VFS revision changed since fork(). Defaults to true. */
   checkStale?: boolean;
+  /** Internal: caller already holds `parent.runExclusiveCommit()`. */
+  alreadyLocked?: boolean;
 }
 
 /**
@@ -249,25 +251,28 @@ export class VfsOverlayBranch implements VfsWritable {
   }
 
   async commit(options: OverlayCommitOptions = {}): Promise<VfsDiffEntry[]> {
-    this.assertOpen();
-    const checkStale = options.checkStale ?? true;
-    if (checkStale && this.isStale()) {
-      throw new Error(
-        `Stale VFS overlay '${this.name}': base revision '${this.baseRevision}' no longer matches live revision '${this.parent.revision}'`,
-      );
-    }
-    const diffEntries = await this.diff();
-    for (const path of this.deletes) {
-      if (await this.parent.exists(path)) {
-        await this.parent.delete(path);
+    const run = async (): Promise<VfsDiffEntry[]> => {
+      this.assertOpen();
+      const checkStale = options.checkStale ?? true;
+      if (checkStale && this.isStale()) {
+        throw new Error(
+          `Stale VFS overlay '${this.name}': base revision '${this.baseRevision}' no longer matches live revision '${this.parent.revision}'`,
+        );
       }
-    }
-    for (const [path, data] of this.writes.entries()) {
-      await this.parent.writeBytes(path, data);
-    }
-    this.closed = true;
-    this.parent.notifyOverlayLifecycle('commit', this.name, this.changedPaths());
-    return diffEntries;
+      const diffEntries = await this.diff();
+      for (const path of this.deletes) {
+        if (await this.parent.exists(path)) {
+          await this.parent.delete(path);
+        }
+      }
+      for (const [path, data] of this.writes.entries()) {
+        await this.parent.writeBytes(path, data);
+      }
+      this.closed = true;
+      this.parent.notifyOverlayLifecycle('commit', this.name, this.changedPaths());
+      return diffEntries;
+    };
+    return options.alreadyLocked ? await run() : await this.parent.runExclusiveCommit(run);
   }
 
   discard(): void {

@@ -1597,15 +1597,27 @@ export function applyDraftOverridesToIr(ir: LunarIr, overrides: PatternDraftOver
       }
     }
 
-    // 2. Assemble closed CCW sew/cut outline
-    const closedLoop: Point2D[] = [];
+    // 2. Assemble closed CCW sew/cut outline while tracking semantic edge ownership per vertex
+    const rawLoop: Point2D[] = [];
+    const rawEdgeOwners: string[] = [];
     for (let i = 0; i < contour.segments.length; i += 1) {
-      const pts = sampledById.get(contour.segments[i].id) ?? [];
-      if (i === 0) closedLoop.push(...pts);
-      else if (i === contour.segments.length - 1) closedLoop.push(...pts.slice(1, -1));
-      else closedLoop.push(...pts.slice(1));
+      const seg = contour.segments[i];
+      const pts = sampledById.get(seg.id) ?? [];
+      if (pts.length < 2) continue;
+      // Each segment contributes vertices pts[0 .. pts.length - 2] whose outgoing edge belongs to seg.edgeName
+      for (let j = 0; j < pts.length - 1; j += 1) {
+        const pt = pts[j];
+        if (rawLoop.length === 0 || distance2D(rawLoop[rawLoop.length - 1], pt) > 1e-6) {
+          rawLoop.push(pt);
+          rawEdgeOwners.push(seg.edgeName);
+        }
+      }
     }
-    const cleanLoop = dedupeAdjacent(closedLoop);
+    if (rawLoop.length > 2 && distance2D(rawLoop[0], rawLoop[rawLoop.length - 1]) <= 1e-6) {
+      rawLoop.pop();
+      rawEdgeOwners.pop();
+    }
+    const cleanLoop = rawLoop;
     if (cleanLoop.length < 3) continue;
 
     panel.namedEdges = newNamedEdges;
@@ -1642,21 +1654,118 @@ export function applyDraftOverridesToIr(ir: LunarIr, overrides: PatternDraftOver
           ? [...cand].reverse().map((p) => ({ ...p }))
           : cand.map((p) => ({ ...p }));
       } else if (pathObj.kind === 'inset_open_perimeter' && pathObj.inset && pathObj.inset > 0) {
-        // Re-inset edited leather panel contour cleanly for open-top/open-bottom leather stitch paths
-        const insetLoop = offsetPolygon(panel.outline, -pathObj.inset);
-        if (insetLoop.length >= 3) {
-          const openSide = String(pathObj.metadata?.openSide ?? 'max_y');
-          const regMinY = Number(pathObj.metadata?.regionMinY ?? 0);
-          const regMaxY = Number(pathObj.metadata?.regionMaxY ?? panel.height);
-          const yLow = oy + regMinY + pathObj.inset * 0.5;
-          const yHigh = oy + regMaxY - pathObj.inset * 0.5;
-          // Filter points on the closed 3 sides while preserving path travel orientation
-          const kept = insetLoop.filter((p) =>
-            openSide === 'min_y' ? p.y >= yLow : p.y <= yHigh,
-          );
-          if (kept.length >= 2) {
-            pathObj.points = kept;
+        // Semantically exclude the open-mouth edge (`top` for `max_y`, `bottom` for `min_y`)
+        // using segment ownership recorded from `contour.segments`, so tilting or curving mouth
+        // vertices NEVER causes stitch holes to bridge across the bag opening.
+        const openSide = String(pathObj.metadata?.openSide ?? 'max_y');
+        const openEdgeName = openSide === 'min_y' ? 'bottom' : 'top';
+        const netOffsetMm = (panel.seamAllowanceMm ?? 0) - pathObj.inset;
+        const n = cleanLoop.length;
+
+        // Compute 1-to-1 vertex-indexed inset polygon directly against `cleanLoop`
+        // (preserving exact vertex index correspondence with `rawEdgeOwners`).
+        let signedArea2 = 0;
+        for (let i = 0; i < n; i += 1) {
+          const a = cleanLoop[i];
+          const b = cleanLoop[(i + 1) % n];
+          signedArea2 += a.x * b.y - b.x * a.y;
+        }
+        const ccwSign = signedArea2 >= 0 ? 1 : -1;
+        const insetVerts: Point2D[] = [];
+        for (let i = 0; i < n; i += 1) {
+          const prev = cleanLoop[(i - 1 + n) % n];
+          const curr = cleanLoop[i];
+          const next = cleanLoop[(i + 1) % n];
+          const e1x = curr.x - prev.x;
+          const e1y = curr.y - prev.y;
+          const l1 = Math.hypot(e1x, e1y) || 1;
+          const e2x = next.x - curr.x;
+          const e2y = next.y - curr.y;
+          const l2 = Math.hypot(e2x, e2y) || 1;
+          const n1x = (ccwSign * e1y) / l1;
+          const n1y = (-ccwSign * e1x) / l1;
+          const n2x = (ccwSign * e2y) / l2;
+          const n2y = (-ccwSign * e2x) / l2;
+          let bx = n1x + n2x;
+          let by = n1y + n2y;
+          const bl = Math.hypot(bx, by);
+          if (bl < 1e-6) {
+            insetVerts.push({ x: curr.x + n1x * netOffsetMm, y: curr.y + n1y * netOffsetMm });
+          } else {
+            bx /= bl;
+            by /= bl;
+            const dot = Math.max(0.35, bx * n1x + by * n1y);
+            const scale = Math.min(2.5, 1 / dot) * netOffsetMm;
+            insetVerts.push({ x: curr.x + bx * scale, y: curr.y + by * scale });
           }
+        }
+
+        const isSemanticOpenEdge = (i: number): boolean => rawEdgeOwners[i] === openEdgeName;
+        let openStart = -1;
+        for (let i = 0; i < n; i += 1) {
+          if (isSemanticOpenEdge(i)) {
+            openStart = i;
+            break;
+          }
+        }
+        // Fallback for non-standard contours without named top/bottom edge: pick edge with extreme average Y
+        if (openStart < 0) {
+          let bestVal = openSide === 'min_y' ? Infinity : -Infinity;
+          for (let i = 0; i < n; i += 1) {
+            const avgY = 0.5 * (insetVerts[i].y + insetVerts[(i + 1) % n].y);
+            if (openSide === 'min_y' ? avgY < bestVal : avgY > bestVal) {
+              bestVal = avgY;
+              openStart = i;
+            }
+          }
+        }
+
+        let openChain: Point2D[] = [];
+        if (openStart >= 0) {
+          const hasSemantic = isSemanticOpenEdge(openStart);
+          let runStart = openStart;
+          let runEnd = openStart;
+          if (hasSemantic) {
+            while (
+              isSemanticOpenEdge((runStart - 1 + n) % n) &&
+              (runStart - 1 + n) % n !== openStart
+            ) {
+              runStart = (runStart - 1 + n) % n;
+            }
+            while (
+              isSemanticOpenEdge((runEnd + 1) % n) &&
+              (runEnd + 1) % n !== runStart
+            ) {
+              runEnd = (runEnd + 1) % n;
+            }
+          }
+          const chainStartVertex = (runEnd + 1) % n;
+          const chainEndVertex = runStart;
+          let cur = chainStartVertex;
+          openChain.push({ ...insetVerts[cur] });
+          let guard = 0;
+          while (cur !== chainEndVertex && guard < n) {
+            cur = (cur + 1) % n;
+            openChain.push({ ...insetVerts[cur] });
+            guard += 1;
+          }
+        }
+
+        openChain = dedupeAdjacent(openChain);
+        if (openChain.length >= 2) {
+          const oldPts = pathObj.points;
+          if (oldPts.length >= 2) {
+            const sameDir =
+              distance2D(oldPts[0], openChain[0]) +
+              distance2D(oldPts[oldPts.length - 1], openChain[openChain.length - 1]);
+            const flipDir =
+              distance2D(oldPts[0], openChain[openChain.length - 1]) +
+              distance2D(oldPts[oldPts.length - 1], openChain[0]);
+            if (flipDir < sameDir) {
+              openChain = [...openChain].reverse();
+            }
+          }
+          pathObj.points = openChain;
         }
       }
     }
@@ -1701,6 +1810,8 @@ export function applyDraftOverridesToIr(ir: LunarIr, overrides: PatternDraftOver
               name: string;
               panel: string;
               edge?: string;
+              fraction?: number;
+              distanceMm?: number;
               point: Point2D;
               inwardTip: Point2D;
               depthMm: number;
@@ -1738,21 +1849,40 @@ export function applyDraftOverridesToIr(ir: LunarIr, overrides: PatternDraftOver
       }
     }
 
-    // 5. Re-sync notches sitting on edited edges
+    // 5. Re-sync notches sitting on edited edges:
+    // Preserve semantic `fraction` (e.g. 50% midpoint) or explicit `distanceMm` from the compiled notch;
+    // fall back to continuous polyline projection only when neither is recorded.
     if (apparelExt?.notches) {
       for (const notch of Object.values(apparelExt.notches)) {
         if (notch.panel !== panelName || !notch.edge) continue;
         const edgePts = newNamedEdges[notch.edge];
         if (!edgePts || edgePts.length < 2) continue;
         const metrics = polylineMetrics(edgePts);
-        // Project existing notch onto nearest station along new edge (or midpoint)
-        let bestDist = Infinity;
-        let bestStation = metrics.length * 0.5;
-        for (let i = 0; i < edgePts.length; i += 1) {
-          const d = distance2D(notch.point, edgePts[i]);
-          if (d < bestDist) {
-            bestDist = d;
-            bestStation = metrics.cumulative[i];
+        let bestStation: number;
+        if (typeof notch.fraction === 'number' && Number.isFinite(notch.fraction)) {
+          bestStation = Math.max(0, Math.min(metrics.length, notch.fraction * metrics.length));
+        } else if (typeof notch.distanceMm === 'number' && Number.isFinite(notch.distanceMm)) {
+          bestStation = Math.max(0, Math.min(metrics.length, notch.distanceMm));
+        } else {
+          let bestDist = Infinity;
+          bestStation = metrics.length * 0.5;
+          for (let i = 0; i < edgePts.length - 1; i += 1) {
+            const a = edgePts[i];
+            const b = edgePts[i + 1];
+            const abx = b.x - a.x;
+            const aby = b.y - a.y;
+            const segLenSq = abx * abx + aby * aby;
+            const t =
+              segLenSq > 1e-9
+                ? Math.max(0, Math.min(1, ((notch.point.x - a.x) * abx + (notch.point.y - a.y) * aby) / segLenSq))
+                : 0;
+            const projX = a.x + abx * t;
+            const projY = a.y + aby * t;
+            const d = Math.hypot(notch.point.x - projX, notch.point.y - projY);
+            if (d < bestDist) {
+              bestDist = d;
+              bestStation = metrics.cumulative[i] + Math.sqrt(segLenSq) * t;
+            }
           }
         }
         const sampled = pointAtDistance(metrics, bestStation);

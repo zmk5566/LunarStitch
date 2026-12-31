@@ -244,12 +244,18 @@ export function apply(ctx: Context): void {
           }
 
           const metrics = polylineMetrics(polyline);
-          const targetDistance =
-            props.distance !== undefined
-              ? nonNegativeLengthMm(props.distance, `${block.name}.distance`)
-              : (props.fraction !== undefined
-                  ? scalarValue(props.fraction, `${block.name}.fraction`)
-                  : 0.5) * metrics.length;
+          const hasExplicitDistance = props.distance !== undefined;
+          const explicitDistanceMm = hasExplicitDistance
+            ? nonNegativeLengthMm(props.distance, `${block.name}.distance`)
+            : undefined;
+          const fraction = !hasExplicitDistance
+            ? props.fraction !== undefined
+              ? scalarValue(props.fraction, `${block.name}.fraction`)
+              : 0.5
+            : undefined;
+          const targetDistance = hasExplicitDistance
+            ? explicitDistanceMm!
+            : fraction! * metrics.length;
           const sampled = pointAtDistance(metrics, targetDistance);
           const depthMm =
             props.depth !== undefined
@@ -267,6 +273,8 @@ export function apply(ctx: Context): void {
             panel: panel.name,
             ...(edgeName ? { edge: edgeName } : {}),
             ...(pathName ? { path: pathName } : {}),
+            ...(fraction !== undefined ? { fraction } : {}),
+            ...(explicitDistanceMm !== undefined ? { distanceMm: explicitDistanceMm } : {}),
             point: { x: sampled.x, y: sampled.y },
             inwardTip: { x: sampled.x + nx * depthMm, y: sampled.y + ny * depthMm },
             kind: kindRaw,

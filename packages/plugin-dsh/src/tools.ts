@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis';
-import type { CompileResult, LunarIr } from '@lunarstitch/core';
+import { boundsOfPointSets, type CompileResult, type LunarIr } from '@lunarstitch/core';
 import {
   BUILTIN_ORNAMENT_CATALOG,
   type BuiltinOrnamentId,
@@ -7,11 +7,19 @@ import {
   type OrnamentMountKind,
 } from '@lunarstitch/plugin-embellishment';
 import {
+  buildCandidateFabricationManifest,
+  buildFabricationManifest,
+  compareFabricationManifests,
+  type FabricationManifest,
+  type FabricationManifestDiff,
+} from '@lunarstitch/plugin-fabrication';
+import {
   setAnchorNodePosition,
   setDartGeometryEdit,
   setSegmentHandlePosition,
 } from '@lunarstitch/plugin-pattern-editor';
 import {
+  canRectFitInMat,
   computeOrientedRectScarAvoidanceShift,
   CUTTING_MAT_PRESETS,
   doesOrientedRectOverlapCircle,
@@ -45,6 +53,7 @@ export interface GuardedProposal {
   summary: string;
   targetPath: string;
   baseRevision: string;
+  baseDependencySignature?: string;
   createdAt: string;
   status: 'pending' | 'applied' | 'discarded';
   compile: {
@@ -58,16 +67,19 @@ export interface GuardedProposal {
   };
   physicsEvaluation?: SandboxedPhysicsEvaluation;
   optimizationRounds?: AutoOptimizeResult['rounds'];
+  candidateManifest?: FabricationManifest;
+  manifestDiff?: FabricationManifestDiff;
   diff: VfsDiffEntry[];
 }
 
 export interface ProposeEditInput {
   path?: string;
   summary: string;
-  /** Full replacement content OR targeted search/replace patch. */
+  /** Full replacement content, targeted search/replace, or pure transform over the forked overlay text. */
   content?: string;
   search?: string;
   replace?: string;
+  transformContent?: (currentText: string) => string;
   /** When true, immediately runs sandboxed What-If Pro AVBD physics vs live baseline. */
   evaluatePhysics?: boolean;
   maxFrames?: number;
@@ -112,8 +124,10 @@ export class GuardedProposalManager {
   private readonly overlays = new Map<string, VfsOverlayBranch>();
   private readonly candidateCompiled = new Map<string, { ir: LunarIr; sourceText: string }>();
   private readonly records = new Map<string, GuardedProposal>();
+  private readonly approvalTokens = new Map<string, string>();
   private baselineCache: { sourceHash: string; eval: SandboxedPhysicsEvaluation } | null = null;
   private hostVisualCapture: HostVisualCaptureProvider | null = null;
+  private requireHumanApprovalToken = false;
   private counter = 0;
 
   readonly artifacts: CyberneticWorkspaceArtifacts = {
@@ -207,10 +221,49 @@ export class GuardedProposalManager {
     return this.hostVisualCapture;
   }
 
+  setRequireHumanApprovalToken(enabled: boolean): void {
+    this.requireHumanApprovalToken = enabled;
+  }
+
+  isHumanApprovalTokenRequired(): boolean {
+    return this.requireHumanApprovalToken;
+  }
+
+  /**
+   * Issues a single-use human approval token bound to a pending proposal.
+   * Intended strictly for UI / human host confirmation boundaries, never exposed to agent tool output.
+   */
+  issueHumanApprovalToken(proposalId: string): string {
+    const record = this.records.get(proposalId);
+    if (!record || record.status !== 'pending') {
+      throw new Error(`Proposal '${proposalId}' is not pending`);
+    }
+    const token = `human-approve:${proposalId}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 10)}`;
+    this.approvalTokens.set(proposalId, token);
+    return token;
+  }
+
+  private computeDependencySignature(): string {
+    const draftVer = this.ctx.get('patternEditor')?.getStateVersion() ?? 0;
+    const caps = this.lunar.listCapabilities();
+    const blockSig = caps.customBlocks
+      .map((b) => `${b.domain}:${b.type}`)
+      .sort()
+      .join(',');
+    const seamSig = [...caps.seamTypes].sort().join(',');
+    const shapeSig = [...caps.shapes].sort().join(',');
+    return `draft=${draftVer}|blocks=${blockSig}|seams=${seamSig}|shapes=${shapeSig}`;
+  }
+
   private async getOrComputeBaseline(maxFrames: number): Promise<SandboxedPhysicsEvaluation | null> {
     const activeIr = this.lunar.getActiveIr();
     if (!activeIr) return null;
-    const sourceHash = `${activeIr.project.name}:${this.vfs.revision}`;
+    const draftVer = this.ctx.get('patternEditor')?.getStateVersion() ?? 0;
+    const mannequinSvc = this.ctx.get('mannequin');
+    const supportFormsEnabled = mannequinSvc?.isSupportFormsEnabled() ?? true;
+    const bagArrangement = mannequinSvc?.getBagArrangement() ?? '3d';
+    const strapPosture = mannequinSvc?.getStrapPosture() ?? 'rest';
+    const sourceHash = `${activeIr.project.name}:${this.vfs.revision}:d${draftVer}:sf${supportFormsEnabled ? 1 : 0}:arr${bagArrangement}:sp${strapPosture}:f${maxFrames}`;
     if (this.baselineCache && this.baselineCache.sourceHash === sourceHash) {
       return this.baselineCache.eval;
     }
@@ -228,9 +281,18 @@ export class GuardedProposalManager {
     this.counter += 1;
     const id = `proposal-${this.counter}`;
     const overlay = this.vfs.fork(id);
+    const baseDependencySignature = this.computeDependencySignature();
 
     let nextText: string;
-    if (input.content !== undefined) {
+    if (input.transformContent) {
+      try {
+        const current = await overlay.readText(targetPath);
+        nextText = input.transformContent(current);
+      } catch (err) {
+        overlay.discard();
+        throw err;
+      }
+    } else if (input.content !== undefined) {
       nextText = input.content;
     } else if (input.search !== undefined && input.replace !== undefined) {
       const current = await overlay.readText(targetPath);
@@ -241,7 +303,7 @@ export class GuardedProposalManager {
       nextText = current.replace(input.search, input.replace);
     } else {
       overlay.discard();
-      throw new Error('Provide either content or (search + replace)');
+      throw new Error('Provide either content, transformContent, or (search + replace)');
     }
 
     await overlay.writeText(targetPath, nextText);
@@ -251,11 +313,23 @@ export class GuardedProposalManager {
       publish: false,
     });
 
+    let candidateManifest: FabricationManifest | undefined;
+    let manifestDiff: FabricationManifestDiff | undefined;
+    if (compiled.ok && compiled.ir) {
+      candidateManifest = buildCandidateFabricationManifest(this.ctx, compiled.ir, compiled.sourceHash);
+      const liveIr = this.lunar.getActiveIr();
+      if (liveIr) {
+        const liveManifest = buildFabricationManifest(this.ctx, liveIr);
+        manifestDiff = compareFabricationManifests(liveManifest, candidateManifest);
+      }
+    }
+
     const proposal: GuardedProposal = {
       id,
       summary: input.summary,
       targetPath,
       baseRevision: overlay.baseRevision,
+      baseDependencySignature,
       createdAt: new Date().toISOString(),
       status: 'pending',
       compile: {
@@ -267,6 +341,8 @@ export class GuardedProposalManager {
         cutAreaMm2: compiled.ir?.bom.cutAreaMm2 ?? 0,
         holesTotal: compiled.ir?.bom.holesTotal ?? 0,
       },
+      ...(candidateManifest ? { candidateManifest } : {}),
+      ...(manifestDiff ? { manifestDiff } : {}),
       diff,
     };
 
@@ -294,32 +370,33 @@ export class GuardedProposalManager {
   /**
    * Semantic parameter/property actuator (`lunar_patch_param`):
    * patches a top-level `param` or a typed block property with syntax validation
-   * inside an isolated CoW Overlay, optionally running What-If Pro AVBD physics.
+   * inside an isolated CoW Overlay (forked BEFORE reading source to eliminate TOCTOU races),
+   * optionally running What-If Pro AVBD physics.
    */
   async proposeParamPatch(input: ProposeParamPatchInput): Promise<GuardedProposal> {
     const targetPath = input.path ?? this.lunar.getActiveSourcePath();
-    const current = await this.vfs.readText(targetPath);
-    let patched: string;
     let defaultSummary: string;
+    let transformContent: (current: string) => string;
 
     if (input.paramName) {
       if (input.value === null) {
         throw new Error(`Top-level param '${input.paramName}' cannot be set to null.`);
       }
-      patched = patchLunarParam(current, input.paramName, input.value);
-      defaultSummary = `Set param ${input.paramName} = ${input.value}`;
+      const paramName = input.paramName;
+      const value = input.value;
+      defaultSummary = `Set param ${paramName} = ${value}`;
+      transformContent = (current) => patchLunarParam(current, paramName, value);
     } else if (input.blockType && input.blockName && input.propertyName) {
-      patched = patchLunarBlockProperty(
-        current,
-        input.blockType,
-        input.blockName,
-        input.propertyName,
-        input.value,
-      );
+      const blockType = input.blockType;
+      const blockName = input.blockName;
+      const propertyName = input.propertyName;
+      const value = input.value;
       defaultSummary =
-        input.value === null
-          ? `Remove ${input.blockType} ${input.blockName}.${input.propertyName}`
-          : `Set ${input.blockType} ${input.blockName}.${input.propertyName} = ${input.value}`;
+        value === null
+          ? `Remove ${blockType} ${blockName}.${propertyName}`
+          : `Set ${blockType} ${blockName}.${propertyName} = ${value}`;
+      transformContent = (current) =>
+        patchLunarBlockProperty(current, blockType, blockName, propertyName, value);
     } else {
       throw new Error(
         'Provide either paramName + value, OR (blockType + blockName + propertyName + value).',
@@ -329,7 +406,7 @@ export class GuardedProposalManager {
     return this.propose({
       path: targetPath,
       summary: input.summary ?? defaultSummary,
-      content: patched,
+      transformContent,
       evaluatePhysics: input.evaluatePhysics,
       maxFrames: input.maxFrames,
     });
@@ -581,49 +658,106 @@ export class GuardedProposalManager {
     return this.records.get(id);
   }
 
-  async apply(id: string): Promise<{ proposal: GuardedProposal; diff: VfsDiffEntry[] }> {
-    const record = this.records.get(id);
-    const overlay = this.overlays.get(id);
-    if (!record || !overlay || record.status !== 'pending') {
-      throw new Error(`Proposal '${id}' is not pending`);
-    }
-    if (!record.compile.ok) {
-      throw new Error(`Cannot apply non-compiling proposal '${id}'`);
-    }
-    const committed = await overlay.commit({ checkStale: true });
-    this.overlays.delete(id);
-    this.candidateCompiled.delete(id);
-    this.baselineCache = null;
-    record.status = 'applied';
-    this.recordDecision({
-      actor: 'designer',
-      action: 'human_apply',
-      proposalId: id,
-      fitScoreAfter: record.physicsEvaluation?.fitScore,
-      verdict: 'applied',
-      summary: `Designer approved and applied '${record.summary}'`,
+  async apply(
+    id: string,
+    options: { actor?: 'designer' | 'agent'; approvalToken?: string } = {},
+  ): Promise<{ proposal: GuardedProposal; diff: VfsDiffEntry[] }> {
+    return await this.vfs.runExclusiveCommit(async () => {
+      const record = this.records.get(id);
+      const overlay = this.overlays.get(id);
+      const candidate = this.candidateCompiled.get(id);
+      if (!record || !overlay || !candidate || record.status !== 'pending') {
+        throw new Error(`Proposal '${id}' is not pending`);
+      }
+      if (!record.compile.ok) {
+        throw new Error(`Cannot apply non-compiling proposal '${id}'`);
+      }
+      if (this.requireHumanApprovalToken) {
+        const expected = this.approvalTokens.get(id);
+        if (!expected || options.approvalToken !== expected) {
+          throw new Error(`EPERM: Proposal '${id}' requires explicit human approval token.`);
+        }
+      }
+      if (overlay.isStale()) {
+        throw new Error(
+          `Stale proposal '${id}': base revision '${record.baseRevision}' no longer matches live revision '${this.vfs.revision}'`,
+        );
+      }
+      const currentDepSig = this.computeDependencySignature();
+      if (record.baseDependencySignature && currentDepSig !== record.baseDependencySignature) {
+        throw new Error(
+          `Stale dependency state for proposal '${id}': draft or active plugin configuration changed since proposal creation.`,
+        );
+      }
+      // Pre-commit re-validation against current active plugins (non-publishing!) inside exclusive VFS lock
+      const recheck = this.lunar.compileSource(candidate.sourceText, {
+        sourcePath: record.targetPath,
+        publish: false,
+      });
+      if (!recheck.ok || !recheck.ir) {
+        const firstErr = recheck.diagnostics[0]?.message ?? 'Candidate failed re-validation under active plugins.';
+        throw new Error(`Cannot apply proposal '${id}': ${firstErr}`);
+      }
+
+      const prevLiveSource = (await this.vfs.exists(record.targetPath))
+        ? await this.vfs.readText(record.targetPath)
+        : null;
+      const committed = await overlay.commit({ checkStale: true, alreadyLocked: true });
+      const liveCompiled = await this.lunar.compileFromVfs(record.targetPath);
+      if (!liveCompiled.ok || !liveCompiled.ir) {
+        if (prevLiveSource !== null) {
+          await this.vfs.writeText(record.targetPath, prevLiveSource);
+          await this.lunar.compileFromVfs(record.targetPath);
+        }
+        const firstErr = liveCompiled.diagnostics[0]?.message ?? 'Live recompile failed after commit.';
+        throw new Error(`Proposal '${id}' rolled back after live compile failure: ${firstErr}`);
+      }
+
+      this.overlays.delete(id);
+      this.candidateCompiled.delete(id);
+      this.approvalTokens.delete(id);
+      this.baselineCache = null;
+      record.status = 'applied';
+      const actor = options.actor ?? 'designer';
+      this.recordDecision({
+        actor,
+        action: actor === 'agent' ? 'agent_apply' : 'human_apply',
+        proposalId: id,
+        fitScoreAfter: record.physicsEvaluation?.fitScore,
+        verdict: 'applied',
+        summary:
+          actor === 'agent'
+            ? `Agent tool applied '${record.summary}'`
+            : `Designer approved and applied '${record.summary}'`,
+      });
+      return { proposal: record, diff: committed };
     });
-    // Recompile live project immediately after commit
-    await this.lunar.compileFromVfs(record.targetPath);
-    return { proposal: record, diff: committed };
   }
 
-  discard(id: string): GuardedProposal {
+  discard(id: string, options: { actor?: 'designer' | 'agent' } = {}): GuardedProposal {
     const record = this.records.get(id);
     if (!record) throw new Error(`Unknown proposal '${id}'`);
+    if (record.status !== 'pending') {
+      throw new Error(`Cannot discard proposal '${id}': status is already '${record.status}'`);
+    }
     const overlay = this.overlays.get(id);
     if (overlay) {
       overlay.discard();
       this.overlays.delete(id);
     }
     this.candidateCompiled.delete(id);
+    this.approvalTokens.delete(id);
     record.status = 'discarded';
+    const actor = options.actor ?? 'designer';
     this.recordDecision({
-      actor: 'designer',
-      action: 'human_discard',
+      actor,
+      action: actor === 'agent' ? 'agent_discard' : 'human_discard',
       proposalId: id,
       verdict: 'discarded',
-      summary: `Designer kept original pattern and discarded '${record.summary}'`,
+      summary:
+        actor === 'agent'
+          ? `Agent tool discarded '${record.summary}'`
+          : `Designer kept original pattern and discarded '${record.summary}'`,
     });
     return record;
   }
@@ -1445,31 +1579,80 @@ export function buildLunarTools(
         const ir = getLunar().getActiveIr();
         const refVp = cal.calibratedViewport ?? { width: 1920, height: 1080 };
         const evalRes = proj.evaluateForViewport(refVp.width, refVp.height);
+        const focusedPanel = nest.focusedPanel ?? null;
+        const panXMm = nest.panXMm ?? 0;
+        const panYMm = nest.panYMm ?? 0;
         const panels = ir
           ? Object.entries(ir.panels).map(([panelName, p]) => {
               const widthMm = Number((p.width ?? 120).toFixed(4));
               const heightMm = Number((p.height ?? 120).toFixed(4));
+              const cutBounds = p.outline && p.outline.length > 0 ? boundsOfPointSets([p.outline]) : null;
+              const cutWidthMm = cutBounds
+                ? Number((cutBounds.maxX - cutBounds.minX).toFixed(4))
+                : widthMm;
+              const cutHeightMm = cutBounds
+                ? Number((cutBounds.maxY - cutBounds.minY).toFixed(4))
+                : heightMm;
               const pl = nest.pieces[panelName] ?? null;
-              const overlappingScars =
-                pl && !pl.hidden
-                  ? nest.scars
-                      .filter((sc) =>
-                        doesOrientedRectOverlapCircle(
-                          widthMm,
-                          heightMm,
-                          pl.xMm,
-                          pl.yMm,
-                          pl.rotationDeg,
-                          sc.xMm,
-                          sc.yMm,
-                          sc.radiusMm,
-                        ),
-                      )
-                      .map((sc) => sc.id)
-                  : [];
-              return { panelName, widthMm, heightMm, placement: pl, overlappingScars };
+              const isVisible = focusedPanel ? panelName === focusedPanel : Boolean(pl && !pl.hidden);
+              const renderX = focusedPanel
+                ? cal.matWidthMm * 0.5 + panXMm
+                : (pl?.xMm ?? cal.matWidthMm * 0.5) + panXMm;
+              const renderY = focusedPanel
+                ? cal.matHeightMm * 0.5 + panYMm
+                : (pl?.yMm ?? cal.matHeightMm * 0.5) + panYMm;
+              const rotDeg = pl?.rotationDeg ?? 0;
+              const infeasible = !canRectFitInMat(cutWidthMm, cutHeightMm, cal.matWidthMm, cal.matHeightMm);
+              const overlappingScars = isVisible
+                ? nest.scars
+                    .filter((sc) =>
+                      doesOrientedRectOverlapCircle(
+                        cutWidthMm,
+                        cutHeightMm,
+                        renderX,
+                        renderY,
+                        rotDeg,
+                        sc.xMm,
+                        sc.yMm,
+                        sc.radiusMm,
+                      ),
+                    )
+                    .map((sc) => sc.id)
+                : [];
+              let outOfBounds = false;
+              let matOverflowMm = 0;
+              if (isVisible) {
+                const rad = (rotDeg * Math.PI) / 180;
+                const hw = (cutWidthMm * Math.abs(Math.cos(rad)) + cutHeightMm * Math.abs(Math.sin(rad))) * 0.5;
+                const hh = (cutWidthMm * Math.abs(Math.sin(rad)) + cutHeightMm * Math.abs(Math.cos(rad))) * 0.5;
+                const over = Math.max(
+                  0,
+                  -(renderX - hw),
+                  renderX + hw - cal.matWidthMm,
+                  -(renderY - hh),
+                  renderY + hh - cal.matHeightMm,
+                );
+                matOverflowMm = Number(over.toFixed(2));
+                outOfBounds = over > 0.5;
+              }
+              return {
+                panelName,
+                widthMm,
+                heightMm,
+                nominalWidthMm: widthMm,
+                nominalHeightMm: heightMm,
+                cutWidthMm,
+                cutHeightMm,
+                placement: pl,
+                infeasible,
+                outOfBounds,
+                matOverflowMm,
+                overlappingScars,
+              };
             })
           : [];
+        const outOfBoundsPanels = panels.filter((p) => p.outOfBounds).map((p) => p.panelName);
+        const infeasiblePanels = panels.filter((p) => p.infeasible).map((p) => p.panelName);
         return {
           calibration: {
             presetId: cal.presetId,
@@ -1477,12 +1660,13 @@ export function buildLunarTools(
             matHeightMm: cal.matHeightMm,
             unit: cal.unit,
             calibratedAt: cal.calibratedAt,
+            physicallyCalibrated: typeof cal.calibratedAt === 'number' && cal.calibratedAt > 0,
             valid: evalRes.quality.valid,
           },
           display: {
-            focusedPanel: nest.focusedPanel ?? null,
-            panXMm: nest.panXMm ?? 0,
-            panYMm: nest.panYMm ?? 0,
+            focusedPanel,
+            panXMm,
+            panYMm,
             theme: nest.theme,
             lineWidthPx: nest.lineWidthPx,
             showRulerGrid: nest.showRulerGrid,
@@ -1492,6 +1676,8 @@ export function buildLunarTools(
           },
           scars: nest.scars,
           pieces: panels,
+          outOfBoundsPanels,
+          infeasiblePanels,
           vfsPaths: ['/projector/calibration.json', '/projector/nest.json', '/projector/homography.json'],
         };
       },
@@ -1641,12 +1827,18 @@ export function buildLunarTools(
         if (!proj) throw new Error('projector plugin is not loaded.');
         const ir = getLunar().getActiveIr();
         const cal = proj.getCalibration();
+        const getCutDims = (p: { width?: number; height?: number; outline?: Array<{ x: number; y: number }> }) => {
+          const b = p.outline && p.outline.length > 0 ? boundsOfPointSets([p.outline]) : null;
+          return {
+            widthMm: Math.max(12, b ? b.maxX - b.minX : (p.width ?? 120)),
+            heightMm: Math.max(12, b ? b.maxY - b.minY : (p.height ?? 120)),
+          };
+        };
         if (args.autoNest === true) {
           const pieces = ir
             ? Object.entries(ir.panels).map(([panelName, p]) => ({
                 panelName,
-                widthMm: Math.max(12, p.width ?? 120),
-                heightMm: Math.max(12, p.height ?? 120),
+                ...getCutDims(p),
               }))
             : [];
           proj.resetNestForPieces(pieces);
@@ -1678,33 +1870,55 @@ export function buildLunarTools(
         }
 
         const shiftedToAvoidScars: string[] = [];
+        const remainingOverlaps: Array<{ panelName: string; scarIds: string[] }> = [];
         if (args.avoidScars === true && ir) {
           const nextNest = proj.getNestState();
           if (nextNest.scars.length > 0) {
             for (const [panelName, p] of Object.entries(ir.panels)) {
               const pl = nextNest.pieces[panelName];
               if (!pl || pl.hidden) continue;
-              const widthMm = Math.max(12, p.width ?? 120);
-              const heightMm = Math.max(12, p.height ?? 120);
+              const { widthMm, heightMm } = getCutDims(p);
               let moved = false;
-              for (const scar of nextNest.scars) {
-                const shifted = computeOrientedRectScarAvoidanceShift(
-                  widthMm,
-                  heightMm,
-                  pl.xMm,
-                  pl.yMm,
-                  pl.rotationDeg,
-                  scar,
-                  cal.matWidthMm,
-                  cal.matHeightMm,
-                );
-                if (shifted) {
-                  pl.xMm = shifted.xMm;
-                  pl.yMm = shifted.yMm;
-                  moved = true;
+              for (let pass = 0; pass < 6; pass += 1) {
+                let passMoved = false;
+                for (const scar of nextNest.scars) {
+                  const shifted = computeOrientedRectScarAvoidanceShift(
+                    widthMm,
+                    heightMm,
+                    pl.xMm,
+                    pl.yMm,
+                    pl.rotationDeg,
+                    scar,
+                    cal.matWidthMm,
+                    cal.matHeightMm,
+                  );
+                  if (shifted) {
+                    pl.xMm = shifted.xMm;
+                    pl.yMm = shifted.yMm;
+                    moved = true;
+                    passMoved = true;
+                  }
                 }
+                if (!passMoved) break;
               }
               if (moved) shiftedToAvoidScars.push(panelName);
+              const unresolved = nextNest.scars
+                .filter((sc) =>
+                  doesOrientedRectOverlapCircle(
+                    widthMm,
+                    heightMm,
+                    pl.xMm,
+                    pl.yMm,
+                    pl.rotationDeg,
+                    sc.xMm,
+                    sc.yMm,
+                    sc.radiusMm,
+                  ),
+                )
+                .map((sc) => sc.id);
+              if (unresolved.length > 0) {
+                remainingOverlaps.push({ panelName, scarIds: unresolved });
+              }
             }
             if (shiftedToAvoidScars.length > 0) {
               proj.setNestState(nextNest);
@@ -1713,19 +1927,47 @@ export function buildLunarTools(
         }
 
         const latest = proj.getNestState();
+        const outOfBoundsPanels: string[] = [];
+        const infeasiblePanels: string[] = [];
+        if (ir) {
+          for (const [panelName, p] of Object.entries(ir.panels)) {
+            const { widthMm, heightMm } = getCutDims(p);
+            if (!canRectFitInMat(widthMm, heightMm, cal.matWidthMm, cal.matHeightMm)) {
+              infeasiblePanels.push(panelName);
+            }
+            const pl = latest.pieces[panelName];
+            if (!pl || pl.hidden) continue;
+            const rad = (pl.rotationDeg * Math.PI) / 180;
+            const hw = (widthMm * Math.abs(Math.cos(rad)) + heightMm * Math.abs(Math.sin(rad))) * 0.5;
+            const hh = (widthMm * Math.abs(Math.sin(rad)) + heightMm * Math.abs(Math.cos(rad))) * 0.5;
+            if (
+              pl.xMm - hw < -0.5 ||
+              pl.xMm + hw > cal.matWidthMm + 0.5 ||
+              pl.yMm - hh < -0.5 ||
+              pl.yMm + hh > cal.matHeightMm + 0.5
+            ) {
+              outOfBoundsPanels.push(panelName);
+            }
+          }
+        }
+
         if (args.autoNest === true) {
           return {
             ok: true,
             autoNested: true,
             pieceCount: Object.keys(latest.pieces).length,
-            ...(args.avoidScars === true ? { shiftedToAvoidScars } : {}),
+            outOfBoundsPanels,
+            infeasiblePanels,
+            ...(args.avoidScars === true ? { shiftedToAvoidScars, remainingOverlaps } : {}),
           };
         }
         const panel = typeof args.panel === 'string' ? args.panel.trim() : undefined;
         return {
           ok: true,
           ...(panel ? { panel, placement: latest.pieces[panel] } : {}),
-          ...(args.avoidScars === true ? { shiftedToAvoidScars } : {}),
+          outOfBoundsPanels,
+          infeasiblePanels,
+          ...(args.avoidScars === true ? { shiftedToAvoidScars, remainingOverlaps } : {}),
         };
       },
     },
@@ -1806,8 +2048,10 @@ export function buildLunarTools(
           'tailored-studio-waistcoat': 'examples/apparel/dis-fit-study-vest.lunar',
           'draped-collar-capelet': 'examples/apparel/draped-collar-capelet.lunar',
           'a-line-skirt': 'examples/apparel/a-line-skirt.lunar',
-          'atelier-shiba-bandana': 'examples/pets/atelier-shiba-bandana.lunar',
-          'atelier-shiba-dog-coat': 'examples/pets/atelier-shiba-dog-coat.lunar',
+          'wide-leg-trousers': 'examples/apparel/wide-leg-trousers.lunar',
+          'blank-studio': 'examples/apparel/blank-studio.lunar',
+          'atelier-shiba-bandana': 'examples/apparel/atelier-shiba-bandana.lunar',
+          'atelier-shiba-dog-coat': 'examples/apparel/atelier-shiba-dog-coat.lunar',
           'macbook-13-sleeve': 'examples/leather/macbook-13-sleeve.lunar',
           'lunar-mini-satchel-220': 'examples/leather/lunar-mini-satchel-220.lunar',
           'lunar-accordion-zip-bag': 'examples/leather/lunar-accordion-zip-bag.lunar',
@@ -1846,25 +2090,63 @@ export function buildLunarTools(
           loadedFrom = resolved;
         }
 
-        const entryPath = lunar.getActiveSourcePath() || '/src/project.lunar';
-        ctx.get('patternEditor')?.clearAllOverrides();
-        await vfs.writeText(entryPath, source);
-        const compiled = await lunar.compileFromVfs(entryPath);
-        if (compiled.ok && compiled.ir && ctx.get('projector')) {
-          const pieces = Object.entries(compiled.ir.panels).map(([panelName, p]) => ({
-            panelName,
-            widthMm: Math.max(12, p.width ?? 120),
-            heightMm: Math.max(12, p.height ?? 120),
-          }));
-          ctx.get('projector')?.resetNestForPieces(pieces);
+        if (proposals.isHumanApprovalTokenRequired() && args.humanApproved !== true) {
+          throw new Error(
+            'EPERM: Direct project load is blocked while strict human approval gating is enabled.',
+          );
         }
-        return {
-          ok: compiled.ok,
-          loadedFrom,
-          projectName: compiled.ir?.project.name ?? null,
-          panels: compiled.ir ? Object.keys(compiled.ir.panels) : [],
-          diagnostics: compiled.diagnostics,
-        };
+        const entryPath = lunar.getActiveSourcePath() || '/src/project.lunar';
+        return await vfs.runExclusiveCommit(async () => {
+          const precheck = lunar.compileSource(source, { sourcePath: entryPath, publish: false });
+          if (!precheck.ok || !precheck.ir) {
+            return {
+              ok: false,
+              loadedFrom,
+              rolledBack: true,
+              projectName: lunar.getActiveIr()?.project.name ?? null,
+              panels: lunar.getActiveIr() ? Object.keys(lunar.getActiveIr()!.panels) : [],
+              diagnostics: precheck.diagnostics,
+            };
+          }
+          const prevSource = (await vfs.exists(entryPath)) ? await vfs.readText(entryPath) : null;
+          const prevOverrides = ctx.get('patternEditor')?.getOverrides();
+          ctx.get('patternEditor')?.clearAllOverrides();
+          await vfs.writeText(entryPath, source);
+          const compiled = await lunar.compileFromVfs(entryPath);
+          if (!compiled.ok || !compiled.ir) {
+            if (prevOverrides) ctx.get('patternEditor')?.setOverrides(prevOverrides);
+            if (prevSource !== null) {
+              await vfs.writeText(entryPath, prevSource);
+              await lunar.compileFromVfs(entryPath);
+            }
+            return {
+              ok: false,
+              loadedFrom,
+              rolledBack: true,
+              projectName: lunar.getActiveIr()?.project.name ?? null,
+              panels: lunar.getActiveIr() ? Object.keys(lunar.getActiveIr()!.panels) : [],
+              diagnostics: compiled.diagnostics,
+            };
+          }
+          if (ctx.get('projector')) {
+            const pieces = Object.entries(compiled.ir.panels).map(([panelName, p]) => {
+              const b = p.outline && p.outline.length > 0 ? boundsOfPointSets([p.outline]) : null;
+              return {
+                panelName,
+                widthMm: Math.max(12, b ? b.maxX - b.minX : (p.width ?? 120)),
+                heightMm: Math.max(12, b ? b.maxY - b.minY : (p.height ?? 120)),
+              };
+            });
+            ctx.get('projector')?.resetNestForPieces(pieces);
+          }
+          return {
+            ok: compiled.ok,
+            loadedFrom,
+            projectName: compiled.ir.project.name ?? null,
+            panels: Object.keys(compiled.ir.panels),
+            diagnostics: compiled.diagnostics,
+          };
+        });
       },
     },
     {
@@ -1896,6 +2178,10 @@ export function buildLunarTools(
           'pdf-a4': { vfsPath: '/out/project-a4.pdf', fileName: 'project-a4.pdf' },
           'pdf-a0': { vfsPath: '/out/project-a0.pdf', fileName: 'project-a0.pdf' },
           bom: { vfsPath: '/out/bom.json', fileName: 'bom.json' },
+          manifest: {
+            vfsPath: '/out/fabrication-manifest.json',
+            fileName: 'fabrication-manifest.json',
+          },
         };
         const requested =
           Array.isArray(args.formats) && args.formats.length > 0
@@ -1921,11 +2207,18 @@ export function buildLunarTools(
         'Commit a pending guarded VFS overlay proposal (from lunar_propose_edit, lunar_patch_param, or lunar_auto_optimize) into live /src and recompile.',
       parameters: {
         proposalId: { type: 'string', required: true, description: 'Pending proposal ID (e.g. "proposal-1").' },
+        approvalToken: {
+          type: 'string',
+          description: 'Optional human approval token required when strict approval gating is enabled.',
+        },
       },
       async execute(args) {
         const id = String(args.proposalId ?? args.id ?? '').trim();
         if (!id) throw new Error('proposalId is required.');
-        const applied = await proposals.apply(id);
+        const applied = await proposals.apply(id, {
+          actor: 'agent',
+          approvalToken: typeof args.approvalToken === 'string' ? args.approvalToken : undefined,
+        });
         return { ok: true, proposal: applied };
       },
     },
@@ -1938,7 +2231,7 @@ export function buildLunarTools(
       async execute(args) {
         const id = String(args.proposalId ?? args.id ?? '').trim();
         if (!id) throw new Error('proposalId is required.');
-        const discarded = proposals.discard(id);
+        const discarded = proposals.discard(id, { actor: 'agent' });
         return { ok: true, proposal: discarded };
       },
     },
@@ -2029,14 +2322,45 @@ export function buildLunarTools(
         if (typeof args.grainAngle === 'string' && args.grainAngle.trim()) {
           source = patchLunarBlockProperty(source, 'material', targetMat, 'grain_angle', args.grainAngle.trim());
         }
-        await vfs.writeText(entryPath, source);
-        const compiled = await lunar.compileFromVfs(entryPath);
-        return {
-          ok: compiled.ok,
-          material: targetMat,
-          panel: typeof args.panel === 'string' ? args.panel : null,
-          diagnostics: compiled.diagnostics,
-        };
+        if (proposals.isHumanApprovalTokenRequired() && args.humanApproved !== true) {
+          throw new Error(
+            'EPERM: Direct material source edits are blocked while strict human approval gating is enabled. Use lunar_patch_param instead.',
+          );
+        }
+        return await vfs.runExclusiveCommit(async () => {
+          const prevSource = (await vfs.exists(entryPath)) ? await vfs.readText(entryPath) : null;
+          const precheck = lunar.compileSource(source, { sourcePath: entryPath, publish: false });
+          if (!precheck.ok || !precheck.ir) {
+            return {
+              ok: false,
+              rolledBack: true,
+              material: targetMat,
+              panel: typeof args.panel === 'string' ? args.panel : null,
+              diagnostics: precheck.diagnostics,
+            };
+          }
+          await vfs.writeText(entryPath, source);
+          const compiled = await lunar.compileFromVfs(entryPath);
+          if (!compiled.ok || !compiled.ir) {
+            if (prevSource !== null) {
+              await vfs.writeText(entryPath, prevSource);
+              await lunar.compileFromVfs(entryPath);
+            }
+            return {
+              ok: false,
+              rolledBack: true,
+              material: targetMat,
+              panel: typeof args.panel === 'string' ? args.panel : null,
+              diagnostics: compiled.diagnostics,
+            };
+          }
+          return {
+            ok: compiled.ok,
+            material: targetMat,
+            panel: typeof args.panel === 'string' ? args.panel : null,
+            diagnostics: compiled.diagnostics,
+          };
+        });
       },
     },
     {
@@ -2050,40 +2374,55 @@ export function buildLunarTools(
       async execute(args) {
         const vfs = getVfs();
         const lunar = getLunar();
+        if (proposals.isHumanApprovalTokenRequired() && args.humanApproved !== true) {
+          throw new Error(
+            'EPERM: Direct full-file source writes are blocked while strict human approval gating is enabled. Use lunar_propose_edit instead.',
+          );
+        }
         const entryPath = lunar.getActiveSourcePath() || '/src/project.lunar';
         const nextSource = typeof args.source === 'string' ? args.source.trim() : '';
         if (!nextSource) throw new Error('source must be a non-empty .lunar string.');
-        const prevSource = (await vfs.exists(entryPath)) ? await vfs.readText(entryPath) : '';
-        await vfs.writeText(entryPath, nextSource + '\n');
-        const compiled = await lunar.compileFromVfs(entryPath);
-        if (!compiled.ok || !compiled.ir) {
-          if (prevSource) {
-            await vfs.writeText(entryPath, prevSource);
-            await lunar.compileFromVfs(entryPath);
+        const candidateText = nextSource + '\n';
+        return await vfs.runExclusiveCommit(async () => {
+          const prevSource = (await vfs.exists(entryPath)) ? await vfs.readText(entryPath) : null;
+          const precheck = lunar.compileSource(candidateText, { sourcePath: entryPath, publish: false });
+          if (!precheck.ok || !precheck.ir) {
+            return { ok: false, rolledBack: true, diagnostics: precheck.diagnostics };
           }
-          return { ok: false, diagnostics: compiled.diagnostics };
-        }
-        ctx.get('patternEditor')?.clearAllOverrides();
-        ctx.get('embellishment')?.clearPlacements();
-        ctx.get('mannequin')?.setPresetOverride(null);
-        ctx.get('mannequin')?.resetMeasurementOverrides();
-        const panels = Object.values(compiled.ir.panels);
-        if (ctx.get('projector') && panels.length > 0) {
-          ctx.get('projector')?.resetNestForPieces(
-            panels.map((p) => ({
-              panelName: p.name,
-              widthMm: Math.max(20, p.width),
-              heightMm: Math.max(20, p.height),
-            })),
-          );
-        }
-        return {
-          ok: true,
-          projectName: compiled.ir.project.name || String(args.projectLabel ?? 'AI Authored Design'),
-          panelCount: panels.length,
-          seamCount: Object.keys(compiled.ir.seams).length,
-          diagnostics: compiled.diagnostics,
-        };
+          await vfs.writeText(entryPath, candidateText);
+          const compiled = await lunar.compileFromVfs(entryPath);
+          if (!compiled.ok || !compiled.ir) {
+            if (prevSource !== null) {
+              await vfs.writeText(entryPath, prevSource);
+              await lunar.compileFromVfs(entryPath);
+            }
+            return { ok: false, rolledBack: true, diagnostics: compiled.diagnostics };
+          }
+          ctx.get('patternEditor')?.clearAllOverrides();
+          ctx.get('embellishment')?.clearPlacements();
+          ctx.get('mannequin')?.setPresetOverride(null);
+          ctx.get('mannequin')?.resetMeasurementOverrides();
+          const panels = Object.values(compiled.ir.panels);
+          if (ctx.get('projector') && panels.length > 0) {
+            ctx.get('projector')?.resetNestForPieces(
+              panels.map((p) => {
+                const b = p.outline && p.outline.length > 0 ? boundsOfPointSets([p.outline]) : null;
+                return {
+                  panelName: p.name,
+                  widthMm: Math.max(12, b ? b.maxX - b.minX : p.width),
+                  heightMm: Math.max(12, b ? b.maxY - b.minY : p.height),
+                };
+              }),
+            );
+          }
+          return {
+            ok: true,
+            projectName: compiled.ir.project.name || String(args.projectLabel ?? 'AI Authored Design'),
+            panelCount: panels.length,
+            seamCount: Object.keys(compiled.ir.seams).length,
+            diagnostics: compiled.diagnostics,
+          };
+        });
       },
     },
   ];

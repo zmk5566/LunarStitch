@@ -28,7 +28,7 @@ import { buildLunarTools, GuardedProposalManager, type LunarToolSpec } from './t
  *      and compiles it so the agent immediately has live 2D/3D/projector state on Turn 1.
  *   4. Registers LunarStitch's atelier system-prompt section and live workspace context snapshot
  *      onto `ctx.systemPrompt` (when provided by `dsh`).
- *   5. Registers all 31 VFS-backed Guarded Agent tools onto `ctx.tools` via `@deepseek-ai/dsh-tools`.
+ *   5. Registers all 32 VFS-backed Guarded Agent tools onto `ctx.tools` via `@deepseek-ai/dsh-tools`.
  */
 export const name = 'lunarstitch-dsh';
 
@@ -138,11 +138,14 @@ async function maybeLoadInitialProjectFromDisk(
       await ctx.get('vfs')?.writeText(entryPath, source);
       const compiled = await ctx.get('lunar')?.compileFromVfs(entryPath);
       if (compiled?.ok && compiled.ir && ctx.get('projector')) {
-        const pieces = Object.entries(compiled.ir.panels).map(([panelName, p]) => ({
-          panelName,
-          widthMm: Math.max(12, p.width ?? 120),
-          heightMm: Math.max(12, p.height ?? 120),
-        }));
+        const pieces = Object.entries(compiled.ir.panels).map(([panelName, p]) => {
+          const b = p.outline && p.outline.length > 0 ? corePlugin.boundsOfPointSets([p.outline]) : null;
+          return {
+            panelName,
+            widthMm: Math.max(12, b ? b.maxX - b.minX : (p.width ?? 120)),
+            heightMm: Math.max(12, b ? b.maxY - b.minY : (p.height ?? 120)),
+          };
+        });
         ctx.get('projector')?.resetNestForPieces(pieces);
       }
     }
@@ -203,7 +206,7 @@ export async function apply(ctx: Context, config: LunarDshConfig = {}): Promise<
     }
   });
 
-  // Register all 31 VFS-backed Guarded Agent tools whenever DSH `tools` is available (order-independent!)
+  // Register all 32 VFS-backed Guarded Agent tools whenever DSH `tools` is available (order-independent!)
   const toolsFiber = ctx.inject(['tools' as never], async (toolsCtx) => {
     const hostTools = toolsCtx.get('tools') as DshToolsServiceLike | undefined;
     if (!hostTools || typeof hostTools.register !== 'function') {

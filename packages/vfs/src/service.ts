@@ -55,12 +55,28 @@ export interface VfsPluginConfig {
  */
 export class VfsService extends Service implements VfsWritable {
   private readonly mounts = new Map<string, MountRecord>();
+  private readonly cachedTexts = new Map<string, string>();
   private revisionCounter = 0;
+  private commitChain: Promise<void> = Promise.resolve();
 
   constructor(ctx: Context, config: VfsPluginConfig = {}) {
     super(ctx, 'vfs');
     const rootMount = new MemoryMount(config.initialFiles ?? {});
     this.mounts.set('/', { prefix: '/', mount: rootMount });
+    for (const [k, v] of Object.entries(config.initialFiles ?? {})) {
+      if (typeof v === 'string') {
+        this.cachedTexts.set(normalizeVfsPath(k), v);
+      }
+    }
+  }
+
+  /**
+   * Synchronous read of the most recently written UTF-8 text at `rawPath`
+   * (used by synchronous virtual mounts like `/out/fabrication-manifest.json`
+   * to detect uncompiled source drift).
+   */
+  getCachedText(rawPath: string): string | null {
+    return this.cachedTexts.get(normalizeVfsPath(rawPath)) ?? null;
   }
 
   get revision(): string {
@@ -153,6 +169,24 @@ export class VfsService extends Service implements VfsWritable {
     return JSON.parse(await this.readText(rawPath)) as T;
   }
 
+  /**
+   * Serializes overlay commit critical sections so concurrent commits against the
+   * same base revision cannot both pass `isStale()` and silently drop updates.
+   */
+  async runExclusiveCommit<T>(fn: () => Promise<T>): Promise<T> {
+    const previous = this.commitChain;
+    let release!: () => void;
+    this.commitChain = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
   async writeBytes(rawPath: string, data: Uint8Array): Promise<void> {
     const path = normalizeVfsPath(rawPath);
     const { record, relPath } = this.resolveMount(path);
@@ -160,6 +194,7 @@ export class VfsService extends Service implements VfsWritable {
       throw new Error(`EROFS: mount '${record.prefix}' (${record.mount.kind}) is read-only`);
     }
     await record.mount.writeFile(relPath, data);
+    this.cachedTexts.set(path, decodeUtf8(data));
     this.bumpRevision();
     this.emitChange({ type: 'write', path });
   }
@@ -175,6 +210,7 @@ export class VfsService extends Service implements VfsWritable {
       throw new Error(`EROFS: mount '${record.prefix}' (${record.mount.kind}) is read-only`);
     }
     await record.mount.deleteFile(relPath);
+    this.cachedTexts.delete(path);
     this.bumpRevision();
     this.emitChange({ type: 'delete', path });
   }
